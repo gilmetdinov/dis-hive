@@ -23,6 +23,10 @@ export interface Invite {
 
 export interface HubState {
   invites: Invite[];
+  /** Слушатель по умолчанию (лид) каждого проекта: имя агента. */
+  leads?: Record<string, string>;
+  /** Проекты, заведённые через /hive project create (Hub обслуживает их после перезапуска тоже). */
+  projects?: string[];
 }
 
 export function hashToken(token: string): string {
@@ -37,9 +41,18 @@ export class Store {
   private state: HubState;
 
   constructor(private readonly file: string) {
-    this.state = existsSync(file)
-      ? (JSON.parse(readFileSync(file, 'utf8')) as HubState)
+    this.state = this.read();
+  }
+
+  /** Файл может менять и CLI (dis-hive invite) при запущенном Hub — читаем перед каждым действием. */
+  private read(): HubState {
+    return existsSync(this.file)
+      ? (JSON.parse(readFileSync(this.file, 'utf8')) as HubState)
       : { invites: [] };
+  }
+
+  private load(): void {
+    this.state = this.read();
   }
 
   private save(): void {
@@ -51,6 +64,7 @@ export class Store {
 
   /** Выдать токен: прежние активные токены этого человека в проекте отзываются. */
   issue(input: Omit<Invite, 'hash' | 'createdAt' | 'revokedAt'>, now = new Date()): string {
+    this.load();
     for (const invite of this.state.invites) {
       if (invite.userId === input.userId && invite.project === input.project && !invite.revokedAt) {
         invite.revokedAt = now.toISOString();
@@ -63,11 +77,13 @@ export class Store {
   }
 
   resolve(token: string): Invite | undefined {
+    this.load();
     const hash = hashToken(token);
     return this.state.invites.find((invite) => invite.hash === hash && !invite.revokedAt);
   }
 
   revoke(userId: string, project: string, now = new Date()): number {
+    this.load();
     let count = 0;
     for (const invite of this.state.invites) {
       if (invite.userId === userId && invite.project === project && !invite.revokedAt) {
@@ -79,7 +95,58 @@ export class Store {
     return count;
   }
 
+  projects(): string[] {
+    this.load();
+    return [...(this.state.projects ?? [])];
+  }
+
+  addProject(project: string): void {
+    this.load();
+    const list = new Set(this.state.projects ?? []);
+    list.add(project);
+    this.state.projects = [...list].sort();
+    this.save();
+  }
+
+  /** Убрать проект: список, слушатель и все токены проекта (отзываются). */
+  removeProject(project: string, now = new Date()): void {
+    this.load();
+    this.state.projects = (this.state.projects ?? []).filter((p) => p !== project);
+    if (this.state.leads) delete this.state.leads[project];
+    for (const invite of this.state.invites) {
+      if (invite.project === project && !invite.revokedAt) invite.revokedAt = now.toISOString();
+    }
+    this.save();
+  }
+
+  lead(project: string): string | undefined {
+    this.load();
+    return this.state.leads?.[project];
+  }
+
+  setLead(project: string, agent: string | undefined): void {
+    this.load();
+    const leads = { ...this.state.leads };
+    if (agent) leads[project] = agent;
+    else delete leads[project];
+    this.state.leads = leads;
+    this.save();
+  }
+
+  /** Перенос приглашений из файлов прежнего формата (по файлу на проект). */
+  absorb(invites: Invite[]): number {
+    this.load();
+    const known = new Set(this.state.invites.map((invite) => invite.hash));
+    const fresh = invites.filter((invite) => !known.has(invite.hash));
+    if (fresh.length > 0) {
+      this.state.invites.push(...fresh);
+      this.save();
+    }
+    return fresh.length;
+  }
+
   members(project: string): Invite[] {
+    this.load();
     return this.state.invites.filter((invite) => invite.project === project && !invite.revokedAt);
   }
 }

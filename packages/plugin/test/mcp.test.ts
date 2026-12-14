@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultAgentName, formatDelivered } from '../src/mcp';
+import { claudeProjectDir, defaultAgentName, departmentSession, formatDelivered } from '../src/mcp';
 
 describe('плагин', () => {
   it('имя агента по умолчанию — харнес и папка', () => {
@@ -18,5 +18,25 @@ describe('плагин', () => {
     });
     expect(text).toContain('owner (Discord #demo-app-work)');
     expect(text).toContain('id 123');
+  });
+
+  it('пометка от чужого агента — информация, не задача', () => {
+    const text = formatDelivered({
+      id: 'note-1',
+      kind: 'note',
+      author: 'astra · друг',
+      authorId: '2',
+      text: 'API отдаёт цены в центах',
+      channel: 'note',
+    });
+    expect(text).toContain('К сведению');
+    expect(text).toContain('НЕ задача');
+  });
+
+  it('папка транскриптов Claude и имя сессии отдела', () => {
+    expect(claudeProjectDir('/Users/me/projects/demo-game', '/h')).toBe(
+      '/h/.claude/projects/-Users-me-projects-demo-game',
+    );
+    expect(departmentSession('demo-game', 'graphics')).toBe('dh-demo-game-graphics');
   });
 });

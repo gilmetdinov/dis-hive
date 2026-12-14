@@ -90,4 +90,32 @@ describe('адресация (8.4, MVP)', () => {
     );
     expect(result.unknown.sort()).toEqual(['demo-app-dept-devops', 'ghost']);
   });
+
+  it('без адресата — слушателю проекта (лиду)', () => {
+    const result = route(
+      { ...base, text: 'заведите отдел графики', defaultAgent: 'lead' },
+      agents,
+      'demo-app',
+    );
+    expect(result.targets).toEqual(['lead']);
+  });
+
+  it('явный адресат важнее слушателя', () => {
+    const result = route(
+      { ...base, text: '@helper глянь', defaultAgent: 'lead' },
+      agents,
+      'demo-app',
+    );
+    expect(result.targets).toEqual(['helper']);
+  });
+
+  it('сообщение чужого — слушатель закрыт, отказ', () => {
+    const result = route(
+      { ...base, authorId: 'friend', text: 'сделайте', defaultAgent: 'lead' },
+      agents,
+      'demo-app',
+    );
+    expect(result.targets).toEqual([]);
+    expect(result.denied[0]?.agent).toBe('lead');
+  });
 });

@@ -2,12 +2,14 @@
 /**
  * dis-hive — Hub MVP.
  *   dis-hive setup  --project <id>          роли и каналы проекта на сервере (идемпотентно)
- *   dis-hive hub    --project <id> [--tunnel] [--port 8790]
+ *   dis-hive hub    [--project <id> …] [--tunnel] [--port 8790]   все проекты из hub.json + указанные
+ *   (проекты удобнее заводить и удалять прямо в Discord: /hive project create|delete|list)
  *   dis-hive invite --project <id> --user <discordId> --name <имя> [--role operator|reader]
  * Окружение: DISCORD_TOKEN, DISCORD_SERVER_ID; данные — DISHIVE_DATA_DIR (по умолчанию ~/.dis-hive).
  */
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { REST, Routes } from 'discord.js';
 import {
@@ -33,14 +35,48 @@ function need(name: string): string {
   return value;
 }
 
+function args(name: string): string[] {
+  return process.argv.flatMap((value, index) =>
+    process.argv[index - 1] === name && value ? [value] : [],
+  );
+}
+
 const command = process.argv[2];
-const project = arg('--project') ?? process.env['DISHIVE_PROJECT'] ?? '';
-if (!/^[a-z0-9][a-z0-9-]{1,30}$/.test(project)) {
-  console.error('usage: dis-hive <setup|hub|invite> --project <id> …  (id: a-z0-9-)');
+const envProject = process.env['DISHIVE_PROJECT'];
+const projects = [...args('--project'), ...(envProject ? [envProject] : [])];
+const project = projects[0] ?? '';
+for (const id of projects) {
+  if (!/^[a-z0-9][a-z0-9-]{1,30}$/.test(id)) {
+    console.error(`неверный id проекта «${id}» (a-z0-9-)`);
+    process.exit(2);
+  }
+}
+if (command !== 'hub' && !project) {
+  console.error(
+    'usage: dis-hive <setup|invite> --project <id> …  |  dis-hive hub [--project <id> …]',
+  );
   process.exit(2);
 }
 const dataDir = process.env['DISHIVE_DATA_DIR'] ?? join(homedir(), '.dis-hive');
-const stateFile = join(dataDir, `${project}.json`);
+const stateFile = join(dataDir, 'hub.json');
+
+// Миграция: раньше было по файлу на проект (<id>.json) — приглашения и проекты переносятся в hub.json.
+{
+  const store = new Store(stateFile);
+  const files = existsSync(dataDir) ? readdirSync(dataDir) : [];
+  for (const file of files) {
+    if (!file.endsWith('.json') || file === 'hub.json') continue;
+    try {
+      const data = JSON.parse(readFileSync(join(dataDir, file), 'utf8')) as { invites?: unknown };
+      if (!Array.isArray(data.invites)) continue;
+      const moved = store.absorb(data.invites as Parameters<Store['absorb']>[0]);
+      store.addProject(file.slice(0, -'.json'.length));
+      if (moved > 0) console.error(`перенесено приглашений из ${file}: ${moved}`);
+    } catch {
+      // не файл состояния Hub (plugin.json и т.п.)
+    }
+  }
+}
 
 if (command === 'setup') {
   const token = need('DISCORD_TOKEN');
@@ -53,6 +89,7 @@ if (command === 'setup') {
     plan: planGuild(defaultGuildTemplate, { id: project }),
   });
   console.log(result.actions.length ? result.actions.join('\n') : 'изменений нет');
+  new Store(stateFile).addProject(project);
   const failed = verifyMatrix(result.guild, expectedMatrix(project)).filter((r) => !r.ok);
   console.log(failed.length === 0 ? 'права: OK' : `права: ${failed.length} расхождений`);
   process.exit(failed.length === 0 ? 0 : 1);
@@ -79,7 +116,7 @@ if (command === 'hub') {
   const hub = new Hub({
     token: need('DISCORD_TOKEN'),
     guildId: need('DISCORD_SERVER_ID'),
-    project,
+    projects,
     port,
     stateFile,
     publicUrl: () => publicUrl ?? `ws://127.0.0.1:${port}`,
@@ -117,6 +154,8 @@ if (command === 'hub') {
     process.on('SIGTERM', stopAll);
   }
 } else if (command !== 'setup' && command !== 'invite') {
-  console.error('usage: dis-hive <setup|hub|invite> --project <id>');
+  console.error(
+    'usage: dis-hive <setup|invite> --project <id>  |  dis-hive hub [--project <id> …]',
+  );
   process.exit(2);
 }

@@ -65,6 +65,31 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     to: agentNameSchema,
     text: z.string().min(1).max(8000),
   }),
+  /** Пометка «к сведению» агенту любого владельца: информация, не задача. */
+  z.object({
+    t: z.literal('note'),
+    agent: agentNameSchema,
+    to: agentNameSchema,
+    text: z.string().min(1).max(8000),
+  }),
+  /** История канала проекта или треда: work|decisions|artifacts, id треда или ссылка Discord. */
+  z.object({
+    t: z.literal('history'),
+    reqId: z.string().min(1).max(64),
+    agent: agentNameSchema,
+    where: z.string().min(1).max(200),
+    limit: z.number().int().min(1).max(100).default(30),
+  }),
+  z.object({ t: z.literal('threads'), reqId: z.string().min(1).max(64), agent: agentNameSchema }),
+  /** Запрос разрешения из сессии (канал Claude): карточка ✅/🛑 владельцу в decisions. */
+  z.object({
+    t: z.literal('permission'),
+    agent: agentNameSchema,
+    requestId: z.string().min(1).max(64),
+    tool: z.string().min(1).max(100),
+    description: z.string().max(1000).default(''),
+    preview: z.string().max(1500).default(''),
+  }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
 ]);
@@ -75,7 +100,8 @@ export type ClientMessage = z.infer<typeof clientMessageSchema>;
 export interface DeliveredMessage {
   /** Discord message id (для `replyTo`) или id сообщения шины. */
   id: string;
-  kind: 'human' | 'agent';
+  /** human — человек; agent — задача от агента того же владельца; note — «к сведению» от чужого агента. */
+  kind: 'human' | 'agent' | 'note';
   /** Отображаемое имя автора: ник Discord или имя агента. */
   author: string;
   authorId: string;
@@ -92,6 +118,23 @@ export interface AgentListing {
   online: boolean;
 }
 
+export interface HistoryMessage {
+  id: string;
+  at: string;
+  /** Ник человека или подпись вебхука агента («имя · владелец»). */
+  author: string;
+  kind: 'human' | 'agent' | 'bot';
+  text: string;
+}
+
+export interface ThreadListing {
+  id: string;
+  name: string;
+  parent: string;
+  messages: number;
+  archived: boolean;
+}
+
 export type ServerMessage =
   | {
       t: 'welcome';
@@ -104,7 +147,17 @@ export type ServerMessage =
   | { t: 'answer'; agent: string; askId: string; answer: string; author: string }
   | { t: 'list'; reqId: string; agents: AgentListing[] }
   | { t: 'stop'; agent: string; scope: 'project' | 'session'; by: string }
-  | { t: 'ack'; of: 'post' | 'ask' | 'send'; ok: boolean; error?: string }
+  | {
+      t: 'history';
+      reqId: string;
+      ok: boolean;
+      error?: string;
+      where?: string;
+      messages: HistoryMessage[];
+    }
+  | { t: 'threads'; reqId: string; threads: ThreadListing[] }
+  | { t: 'verdict'; agent: string; requestId: string; behavior: 'allow' | 'deny'; by: string }
+  | { t: 'ack'; of: 'post' | 'ask' | 'send' | 'note' | 'permission'; ok: boolean; error?: string }
   | { t: 'pong' }
   | { t: 'error'; message: string; fatal?: boolean };
 

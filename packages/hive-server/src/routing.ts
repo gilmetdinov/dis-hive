@@ -23,6 +23,11 @@ export interface IncomingContext {
   threadAgent?: string;
   /** Упомянут ли сам бот. */
   botMentioned: boolean;
+  /**
+   * Слушатель проекта по умолчанию (лид). Hub передаёт его только для сообщения верхнего уровня
+   * в `<проект>-work` без упоминаний людей: такое сообщение без адресата уходит лиду.
+   */
+  defaultAgent?: string;
 }
 
 export interface Routing {
@@ -69,6 +74,8 @@ export function route(ctx: IncomingContext, agents: OnlineAgent[], project: stri
     if (byName.has(name)) wanted.add(name);
     else if (ctx.text.includes(`@${name}`)) unknown.push(name);
   }
+
+  if (wanted.size === 0 && unknown.length === 0 && ctx.defaultAgent) wanted.add(ctx.defaultAgent);
 
   const targets: string[] = [];
   const denied: Routing['denied'] = [];
