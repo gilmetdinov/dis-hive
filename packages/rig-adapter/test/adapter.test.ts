@@ -63,7 +63,14 @@ describe('RigAdapter', () => {
   it('объявляет места агентами', async () => {
     const { adapter } = setup();
     expect(await adapter.discover()).toEqual([
-      { name: 'dev-build.tl', harness: 'openrig', open: false, attach: false, role: 'dev' },
+      {
+        name: 'dev-build.tl',
+        harness: 'openrig',
+        open: false,
+        attach: false,
+        persistent: true,
+        role: 'dev',
+      },
     ]);
   });
 

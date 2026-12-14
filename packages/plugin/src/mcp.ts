@@ -177,6 +177,7 @@ function connect(): void {
       cwd: process.cwd(),
       open: env['DISHIVE_OPEN'] === '1',
       attach: rigSeat !== undefined,
+      persistent: Boolean(process.env['DISHIVE_SESSION_ID']),
     };
     if (env['DISHIVE_ROLE']) agent['role'] = env['DISHIVE_ROLE'];
     socket.send(JSON.stringify({ t: 'hello', v: 1, token: TOKEN, agents: [agent] }));

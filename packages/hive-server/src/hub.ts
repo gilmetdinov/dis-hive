@@ -772,6 +772,28 @@ export class Hub {
     }
   }
 
+  /**
+   * Временные агенты (обычные сессии) после отключения через 10 минут исчезают из проекта —
+   * этого хватает, чтобы пережить перезапуск Hub или сессии. Остаются: места рига (их состав
+   * знает риг), отделы из реестра, слушатель проекта и те, кому ждут недоставленные сообщения.
+   */
+  private forgetLater(project: Project, names: string[]): void {
+    setTimeout(() => {
+      let changed = false;
+      for (const name of names) {
+        const agent = project.agents.get(name);
+        if (!agent || agent.conn) continue;
+        if (agent.harness === 'openrig' || agent.persistent || this.store.lead(project.id) === name)
+          continue;
+        if (agent.queue.length > 0) continue;
+        project.agents.delete(name);
+        changed = true;
+        this.log('agent_forgotten', { project: project.id, agent: name });
+      }
+      if (changed) this.scheduleOffice(project);
+    }, 10 * 60_000).unref();
+  }
+
   /** Совещание: все агенты автора в сети + открытые чужие. */
   private meetingRoute(project: Project, authorId: string) {
     const targets = [...project.agents.values()]
@@ -1834,6 +1856,7 @@ export class Hub {
         }
       }
       conn.project.rigs?.delete(conn);
+      this.forgetLater(conn.project, [...conn.agents]);
       this.scheduleOffice(conn.project);
     });
     this.log('connect', { from: req.headers['cf-connecting-ip'] ?? req.socket.remoteAddress });

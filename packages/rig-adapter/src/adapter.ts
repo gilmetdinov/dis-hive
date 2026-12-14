@@ -81,7 +81,13 @@ export class RigAdapter {
     const decls: AgentDecl[] = [];
     for (const [seatId, name] of names) {
       const seat = this.seats.get(seatId);
-      const decl: AgentDecl = { name, harness: 'openrig', open: false, attach: false };
+      const decl: AgentDecl = {
+        name,
+        harness: 'openrig',
+        open: false,
+        attach: false,
+        persistent: true,
+      };
       if (seat?.role) decl.role = seat.role;
       if (seat?.cwd) decl.cwd = seat.cwd.slice(0, 300);
       decls.push(decl);

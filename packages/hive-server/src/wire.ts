@@ -36,6 +36,8 @@ export const agentDeclSchema = z.object({
    * действуют от имени агента, но доставка остаётся у его основного подключения (адаптера рига).
    */
   attach: z.boolean().default(false),
+  /** Постоянный агент (отдел из реестра): остаётся в офисе и не в сети — с кнопкой перезапуска. */
+  persistent: z.boolean().default(false),
 });
 export type AgentDecl = z.infer<typeof agentDeclSchema>;
 
