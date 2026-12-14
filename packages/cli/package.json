@@ -23,5 +23,14 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "dependencies": {
+    "bridge": "workspace:*",
+    "hub": "workspace:*",
+    "core": "workspace:*"
+  },
+  "bin": {
+    "dis-hive-hub": "./dist/hub.js",
+    "dis-hive-bridge": "./dist/bridge.js"
   }
 }
