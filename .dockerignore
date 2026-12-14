@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+dist
+**/dist
+.git
+.github
+coverage
+**/coverage
+data
+.env
+.env.*
+*.db
+*.log
+.deploy-test

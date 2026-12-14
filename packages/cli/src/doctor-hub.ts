@@ -37,7 +37,9 @@ export function doctorHub(options: HubDoctorOptions): DoctorReport {
       name: configName,
       status: 'FAIL',
       detail: formatIssues(config.issues),
-      fix: 'исправьте поля конфига по путям выше',
+      fix: config.issues.some((issue) => issue.path === '(file)')
+        ? 'проверьте путь к конфигу (--config)'
+        : 'исправьте поля конфига по путям выше',
     });
   }
 

@@ -12,7 +12,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "migrations"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -23,13 +24,13 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "better-sqlite3": "catalog:",
     "@types/better-sqlite3": "^7.6.13"
   },
   "dependencies": {
     "protocol": "workspace:*",
     "yaml": "catalog:",
     "core": "workspace:*",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "better-sqlite3": "catalog:"
   }
 }
