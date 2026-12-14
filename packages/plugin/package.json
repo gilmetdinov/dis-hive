@@ -1,0 +1,19 @@
+{
+  "name": "plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit && esbuild src/mcp.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/dis-hive-mcp.mjs --banner:js=\"#!/usr/bin/env node\"",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "bundle": "pnpm build && node scripts/bundle.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "esbuild": "^0.28.2",
+    "hive-server": "workspace:*",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

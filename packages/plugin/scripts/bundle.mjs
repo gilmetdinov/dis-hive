@@ -1,0 +1,98 @@
+/* global console */
+// Собирает раздаваемый пакет dist/dis-hive-plugin (+ zip): маркетплейсы Claude Code и Codex
+// с одним и тем же MCP-сервером. Кросс-платформенно: только Node, пути через path.join.
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const out = join(root, 'dist', 'dis-hive-plugin');
+const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
+const server = join(root, 'dist', 'dis-hive-mcp.mjs');
+const json = (file, data) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+};
+const description =
+  'Подключает сессию к Discord-проекту dis-hive: задачи из Discord, ответы, вопросы кнопками, связь агентов.';
+const author = { name: 'dis-hive' };
+
+rmSync(out, { recursive: true, force: true });
+
+// ── Claude Code: /plugin marketplace add <папка>; /plugin install dis-hive@dis-hive
+const claude = join(out, 'plugins', 'claude', 'dis-hive');
+cpSync(server, join(claude, 'server', 'dis-hive-mcp.mjs'));
+json(join(claude, '.claude-plugin', 'plugin.json'), {
+  name: 'dis-hive',
+  version,
+  description,
+  author,
+});
+json(join(claude, '.mcp.json'), {
+  mcpServers: {
+    'dis-hive': { command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/server/dis-hive-mcp.mjs'] },
+  },
+});
+json(join(out, '.claude-plugin', 'marketplace.json'), {
+  name: 'dis-hive',
+  owner: author,
+  plugins: [{ name: 'dis-hive', source: './plugins/claude/dis-hive', description, version }],
+});
+
+// ── Codex: codex plugin marketplace add <папка>; codex plugin add dis-hive@dis-hive
+const codex = join(out, 'plugins', 'codex', 'dis-hive');
+cpSync(server, join(codex, 'server', 'dis-hive-mcp.mjs'));
+json(join(codex, '.codex-plugin', 'plugin.json'), {
+  name: 'dis-hive',
+  version,
+  description,
+  author,
+  mcpServers: './.mcp.json',
+  interface: {
+    displayName: 'dis-hive',
+    shortDescription: 'Агенты в Discord',
+    category: 'Productivity',
+    developerName: 'dis-hive',
+  },
+});
+json(join(codex, '.mcp.json'), {
+  mcpServers: {
+    'dis-hive': {
+      command: 'node',
+      args: ['./server/dis-hive-mcp.mjs'],
+      cwd: '.',
+      env_vars: [
+        'DISHIVE_HUB_URL',
+        'DISHIVE_TOKEN',
+        'DISHIVE_AGENT',
+        'DISHIVE_ROLE',
+        'DISHIVE_OPEN',
+        'HOME',
+        'USERPROFILE',
+        'APPDATA',
+      ],
+      tool_timeout_sec: 1800,
+    },
+  },
+});
+json(join(out, '.agents', 'plugins', 'marketplace.json'), {
+  name: 'dis-hive',
+  interface: { displayName: 'dis-hive' },
+  plugins: [
+    {
+      name: 'dis-hive',
+      source: { source: 'local', path: './plugins/codex/dis-hive' },
+      policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+      category: 'Productivity',
+    },
+  ],
+});
+
+cpSync(server, join(out, 'dis-hive-mcp.mjs'));
+cpSync(join(root, 'README.plugin.md'), join(out, 'README.md'));
+
+const zip = join(root, 'dist', `dis-hive-plugin-${version}.zip`);
+rmSync(zip, { force: true });
+execFileSync('zip', ['-qr', zip, 'dis-hive-plugin'], { cwd: join(root, 'dist') });
+console.log(`собрано: ${out}\nархив: ${zip}`);

@@ -1,0 +1,249 @@
+import { TranscriptTail } from 'connector-openrig';
+import type { AgentDecl, DeliveredMessage } from 'hive-server/wire';
+import { formatDelivery, formatStop, QUEUE_NOTICE, truncateReply } from './format.js';
+import { ReplyGate, REPLY_WINDOW_MS } from './gate.js';
+import { assignAgentNames } from './names.js';
+import { decideReadiness, screenShowsCompacting } from './readiness.js';
+import type { RigPort } from './rig.js';
+import type { Seat } from './seats.js';
+
+export const RETRY_MS = 15_000;
+/** Сколько держим недоставленное сообщение, прежде чем сдаться. */
+export const QUEUE_TTL_MS = REPLY_WINDOW_MS;
+const SEATS_CACHE_MS = 3_000;
+
+interface QueueItem {
+  kind: 'deliver' | 'stop';
+  seatId: string;
+  agent: string;
+  text: string;
+  /** Discord msg id (для deliver) — по нему ловим начало хода. */
+  msgId?: string;
+  enqueuedAt: number;
+  nextTryAt: number;
+  noticed: boolean;
+}
+
+interface SeatRuntime {
+  tail: TranscriptTail;
+  gate: ReplyGate;
+}
+
+export interface AdapterOptions {
+  rig: RigPort;
+  /** Отправка `post` в Hub. */
+  post: (agent: string, text: string, replyTo?: string) => void;
+  dryRun?: boolean;
+  now?: () => number;
+  log?: (line: string) => void;
+  /** Управляемая компакция по файлам проекта (подменяется в тестах). */
+  compactionActive?: (seat: Seat) => boolean;
+  makeTail?: (path: string) => TranscriptTail;
+}
+
+/** Склейка: Hub-события ↔ `rig` CLI. Вся ветвящаяся логика — в чистых модулях. */
+export class RigAdapter {
+  private readonly rig: RigPort;
+  private readonly post: AdapterOptions['post'];
+  private readonly dryRun: boolean;
+  private readonly now: () => number;
+  private readonly log: (line: string) => void;
+  private readonly compactionActive: (seat: Seat) => boolean;
+  private readonly makeTail: (path: string) => TranscriptTail;
+
+  /** имя агента → место */
+  private agentToSeat = new Map<string, string>();
+  private seats = new Map<string, Seat>();
+  private seatsAt = 0;
+  private queue: QueueItem[] = [];
+  private runtimes = new Map<string, SeatRuntime>();
+  private warnedNoTranscript = new Set<string>();
+  private ticking = false;
+
+  constructor(options: AdapterOptions) {
+    this.rig = options.rig;
+    this.post = options.post;
+    this.dryRun = options.dryRun ?? false;
+    this.now = options.now ?? (() => Date.now());
+    this.log = options.log ?? (() => undefined);
+    this.compactionActive = options.compactionActive ?? (() => false);
+    this.makeTail = options.makeTail ?? ((path) => new TranscriptTail(path));
+  }
+
+  /** Обнаружение мест и декларации агентов для `hello`. */
+  async discover(): Promise<AgentDecl[]> {
+    await this.refreshSeats(true);
+    const names = assignAgentNames([...this.seats.keys()]);
+    this.agentToSeat = new Map([...names].map(([seat, name]) => [name, seat]));
+    const decls: AgentDecl[] = [];
+    for (const [seatId, name] of names) {
+      const seat = this.seats.get(seatId);
+      const decl: AgentDecl = { name, harness: 'openrig', open: false };
+      if (seat?.role) decl.role = seat.role;
+      if (seat?.cwd) decl.cwd = seat.cwd.slice(0, 300);
+      decls.push(decl);
+    }
+    return decls;
+  }
+
+  onDeliver(agent: string, msg: DeliveredMessage): void {
+    const seatId = this.agentToSeat.get(agent);
+    if (!seatId) return this.log(`deliver для неизвестного агента ${agent}`);
+    this.enqueue({
+      kind: 'deliver',
+      seatId,
+      agent,
+      text: formatDelivery(msg.author, msg.id, msg.text),
+      msgId: msg.id,
+    });
+  }
+
+  onStop(agent: string, by: string): void {
+    const seatId = this.agentToSeat.get(agent);
+    if (!seatId) return this.log(`stop для неизвестного агента ${agent}`);
+    // Ещё не доставленные задачи этому месту теряют смысл: стоп их отменяет.
+    this.queue = this.queue.filter((q) => !(q.seatId === seatId && q.kind === 'deliver'));
+    this.enqueue({ kind: 'stop', seatId, agent, text: formatStop(by) });
+  }
+
+  private enqueue(item: Pick<QueueItem, 'kind' | 'seatId' | 'agent' | 'text' | 'msgId'>): void {
+    const t = this.now();
+    this.queue.push({ ...item, enqueuedAt: t, nextTryAt: t, noticed: false });
+  }
+
+  get queued(): number {
+    return this.queue.length;
+  }
+
+  /** Один шаг: очередь доставки + хвосты транскриптов. Не реентерабелен. */
+  async tick(): Promise<void> {
+    if (this.ticking) return;
+    this.ticking = true;
+    try {
+      const needsRig =
+        this.queue.length > 0 || [...this.runtimes.values()].some((r) => r.gate.active);
+      if (needsRig) await this.refreshSeats(false);
+      await this.processQueue();
+      this.pollTails();
+    } catch (error) {
+      this.log(`tick: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async refreshSeats(force: boolean): Promise<void> {
+    const t = this.now();
+    if (!force && t - this.seatsAt < SEATS_CACHE_MS) return;
+    const list = await this.rig.listSeats();
+    this.seats = new Map(list.map((s) => [s.id, s]));
+    this.seatsAt = t;
+    // Транскрипт мог смениться (компакция/рестарт места).
+    for (const [seatId, rt] of this.runtimes) {
+      const path = this.seats.get(seatId)?.transcriptPath;
+      if (path && path !== rt.tail.currentPath()) rt.tail.switchPath(path);
+    }
+  }
+
+  private async processQueue(): Promise<void> {
+    const blocked = new Set<string>();
+    const remaining: QueueItem[] = [];
+    for (const item of this.queue) {
+      const t = this.now();
+      if (t - item.enqueuedAt > QUEUE_TTL_MS) {
+        this.post(item.agent, '⚠️ не доставлено: место недоступно более 30 минут');
+        continue;
+      }
+      // Порядок внутри места сохраняем: пока первое не ушло, остальные ждут.
+      if (blocked.has(item.seatId) || t < item.nextTryAt) {
+        blocked.add(item.seatId);
+        remaining.push(item);
+        continue;
+      }
+      const seat = this.seats.get(item.seatId);
+      const compacting = await this.isCompacting(seat);
+      const readiness = decideReadiness(seat, compacting);
+      if (!readiness.ready) {
+        this.log(
+          `${item.seatId}: ${readiness.state} (${readiness.reason ?? ''}), повтор через 15 с`,
+        );
+        if (!item.noticed) {
+          item.noticed = true;
+          this.post(item.agent, QUEUE_NOTICE);
+        }
+        item.nextTryAt = t + RETRY_MS;
+        blocked.add(item.seatId);
+        remaining.push(item);
+        continue;
+      }
+      if (!(await this.sendOut(item, seat))) {
+        item.nextTryAt = t + RETRY_MS;
+        blocked.add(item.seatId);
+        remaining.push(item);
+      }
+    }
+    this.queue = remaining;
+  }
+
+  private async isCompacting(seat: Seat | undefined): Promise<boolean> {
+    if (!seat || seat.lifecycleState !== 'running') return false;
+    if (this.compactionActive(seat)) return true;
+    try {
+      return screenShowsCompacting(await this.rig.capture(seat.id));
+    } catch {
+      // не смогли прочитать экран — не блокируем по догадке
+      return false;
+    }
+  }
+
+  private async sendOut(item: QueueItem, seat: Seat | undefined): Promise<boolean> {
+    const runtime =
+      item.kind === 'deliver' && !this.dryRun ? this.runtimeFor(item.seatId, seat) : undefined;
+    // База хвоста — до отправки, чтобы не пропустить свой ввод.
+    runtime?.tail.seekEnd();
+    if (this.dryRun) {
+      this.log(`[dry-run] rig send ${item.seatId} ${JSON.stringify(item.text)}`);
+      return true;
+    }
+    try {
+      await this.rig.send(item.seatId, item.text);
+    } catch (error) {
+      this.log(
+        `rig send ${item.seatId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
+    if (item.kind === 'deliver' && item.msgId) runtime?.gate.armed(item.msgId, this.now());
+    return true;
+  }
+
+  private runtimeFor(seatId: string, seat: Seat | undefined): SeatRuntime | undefined {
+    const existing = this.runtimes.get(seatId);
+    if (existing) return existing;
+    const path = seat?.transcriptPath;
+    if (!path) {
+      if (!this.warnedNoTranscript.has(seatId)) {
+        this.warnedNoTranscript.add(seatId);
+        this.log(
+          `${seatId}: нет транскрипта (${seat?.runtime ?? '?'}), ответы в Discord не зеркалятся`,
+        );
+      }
+      return undefined;
+    }
+    const runtime = { tail: this.makeTail(path), gate: new ReplyGate() };
+    this.runtimes.set(seatId, runtime);
+    return runtime;
+  }
+
+  private pollTails(): void {
+    const t = this.now();
+    for (const [seatId, rt] of this.runtimes) {
+      if (!rt.gate.active) continue;
+      const out = rt.gate.feed(rt.tail.poll(), t);
+      if (!out) continue;
+      const agent = [...this.agentToSeat].find(([, id]) => id === seatId)?.[0];
+      const text = truncateReply(out.turn.final || out.turn.interim);
+      if (agent && text) this.post(agent, text, out.replyTo);
+    }
+  }
+}

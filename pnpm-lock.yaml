@@ -431,6 +431,34 @@ importers:
         specifier: 'catalog:'
         version: 3.2.7(@types/node@22.20.8)(supports-color@7.2.0)(tsx@4.23.16)(yaml@2.9.1)
 
+  packages/hive-server:
+    dependencies:
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
+      discord:
+        specifier: workspace:*
+        version: link:../discord
+      discord.js:
+        specifier: 'catalog:'
+        version: 14.28.1
+      ws:
+        specifier: ^8.23.2
+        version: 8.23.2
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/node@22.20.8)(supports-color@7.2.0)(tsx@4.23.16)(yaml@2.9.1)
+
   packages/hub:
     dependencies:
       better-sqlite3:
@@ -462,6 +490,24 @@ importers:
         specifier: 'catalog:'
         version: 3.2.7(@types/node@22.20.8)(supports-color@7.2.0)(tsx@4.23.16)(yaml@2.9.1)
 
+  packages/plugin:
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      hive-server:
+        specifier: workspace:*
+        version: link:../hive-server
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/node@22.20.8)(supports-color@7.2.0)(tsx@4.23.16)(yaml@2.9.1)
+
   packages/protocol:
     dependencies:
       zod:
@@ -474,6 +520,31 @@ importers:
       tsx:
         specifier: 'catalog:'
         version: 4.23.16
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 3.2.7(@types/node@22.20.8)(supports-color@7.2.0)(tsx@4.23.16)(yaml@2.9.1)
+
+  packages/rig-adapter:
+    dependencies:
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
+      connector-openrig:
+        specifier: workspace:*
+        version: link:../connector-openrig
+      hive-server:
+        specifier: workspace:*
+        version: link:../hive-server
+      ws:
+        specifier: ^8.23.2
+        version: 8.23.2
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 22.20.8
       typescript:
         specifier: 'catalog:'
         version: 5.9.3

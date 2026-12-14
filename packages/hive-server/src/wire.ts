@@ -1,0 +1,121 @@
+import { z } from 'zod';
+
+/**
+ * Протокол MVP «плагин ↔ Hub» (wire v1): JSON-объект на WebSocket-сообщение.
+ *
+ * Отклонение от spec 6.2 на время MVP: Bridge не отдельный демон устройства, а MCP-сервер
+ * внутри каждой сессии (плагин Claude/Codex) или адаптер OpenRig, объявляющий несколько
+ * агентов. Поля названы так, чтобы позже лечь на конверт `protocol` без потерь.
+ */
+
+export const WIRE_VERSION = 1;
+
+export const harnessSchema = z.enum(['claude', 'codex', 'openrig', 'other']);
+export type Harness = z.infer<typeof harnessSchema>;
+
+/** Имя агента: видно в Discord и используется для адресации (`@имя`, `send_to_agent`). */
+export const agentNameSchema = z
+  .string()
+  .min(2)
+  .max(40)
+  .regex(/^[a-z0-9][a-z0-9._-]*$/, 'имя агента: строчные латинские буквы, цифры, . _ -');
+
+export const agentDeclSchema = z.object({
+  name: agentNameSchema,
+  harness: harnessSchema,
+  /** Департамент для упоминания ролью `<проект>-dept-<role>` (вариант A, 8.4). */
+  role: z
+    .string()
+    .regex(/^[a-z0-9-]{2,24}$/)
+    .optional(),
+  cwd: z.string().max(300).optional(),
+  /** Принимать задачи не только от владельца, но и от других операторов проекта. */
+  open: z.boolean().default(false),
+});
+export type AgentDecl = z.infer<typeof agentDeclSchema>;
+
+// ── плагин → Hub ─────────────────────────────────────────────────────────────
+
+export const clientMessageSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('hello'),
+    v: z.literal(WIRE_VERSION),
+    token: z.string().min(16),
+    agents: z.array(agentDeclSchema).min(1).max(50),
+  }),
+  z.object({
+    t: z.literal('post'),
+    agent: agentNameSchema,
+    text: z.string().min(1).max(8000),
+    /** Discord message id, на который отвечаем (иначе — в последний тред агента). */
+    replyTo: z.string().optional(),
+    /** Публиковать в основной канал проекта, а не в тред. */
+    channel: z.enum(['work', 'decisions', 'artifacts']).optional(),
+  }),
+  z.object({
+    t: z.literal('ask'),
+    agent: agentNameSchema,
+    askId: z.string().min(1).max(64),
+    question: z.string().min(1).max(1500),
+    options: z.array(z.string().min(1).max(80)).min(1).max(5),
+  }),
+  z.object({
+    t: z.literal('send'),
+    agent: agentNameSchema,
+    to: agentNameSchema,
+    text: z.string().min(1).max(8000),
+  }),
+  z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
+  z.object({ t: z.literal('ping') }),
+]);
+export type ClientMessage = z.infer<typeof clientMessageSchema>;
+
+// ── Hub → плагин ─────────────────────────────────────────────────────────────
+
+export interface DeliveredMessage {
+  /** Discord message id (для `replyTo`) или id сообщения шины. */
+  id: string;
+  kind: 'human' | 'agent';
+  /** Отображаемое имя автора: ник Discord или имя агента. */
+  author: string;
+  authorId: string;
+  text: string;
+  channel: string;
+  threadId?: string;
+}
+
+export interface AgentListing {
+  name: string;
+  owner: string;
+  harness: Harness;
+  role?: string;
+  online: boolean;
+}
+
+export type ServerMessage =
+  | {
+      t: 'welcome';
+      v: typeof WIRE_VERSION;
+      project: string;
+      user: { id: string; name: string };
+      agents: string[];
+    }
+  | { t: 'deliver'; agent: string; msg: DeliveredMessage }
+  | { t: 'answer'; agent: string; askId: string; answer: string; author: string }
+  | { t: 'list'; reqId: string; agents: AgentListing[] }
+  | { t: 'stop'; agent: string; scope: 'project' | 'session'; by: string }
+  | { t: 'ack'; of: 'post' | 'ask' | 'send'; ok: boolean; error?: string }
+  | { t: 'pong' }
+  | { t: 'error'; message: string; fatal?: boolean };
+
+export function parseClientMessage(raw: string): ClientMessage | { error: string } {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { error: 'не JSON' };
+  }
+  const parsed = clientMessageSchema.safeParse(data);
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'неверное сообщение' };
+  return parsed.data;
+}
