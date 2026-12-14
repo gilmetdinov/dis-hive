@@ -1,0 +1,2 @@
+{"type":"user","message":{"role":"user","content":"Ответь без turn_duration"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Готово"}],"stop_reason":"end_turn"}}
