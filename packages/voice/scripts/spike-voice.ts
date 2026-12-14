@@ -6,7 +6,7 @@
  *   tsx --env-file=../../.env scripts/spike-voice.ts --channel demo-voice --minutes 30 --log <file>
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdtempSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -19,6 +19,7 @@ import {
   type VoiceConnection,
 } from '@discordjs/voice';
 import { ChannelType, Client, Events, GatewayIntentBits } from 'discord.js';
+import prism from 'prism-media';
 
 function arg(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -34,6 +35,8 @@ if (!token || !guildId) {
 const channelName = arg('--channel') ?? 'demo-voice';
 const minutes = Number(arg('--minutes') ?? '30');
 const logFile = arg('--log');
+const recordDir = arg('--record');
+if (recordDir) mkdirSync(recordDir, { recursive: true });
 const startedAt = Date.now();
 
 function log(event: string, data: Record<string, unknown> = {}) {
@@ -93,19 +96,62 @@ function watch(connection: VoiceConnection) {
   });
 
   // Приём: кто начал говорить — подписка на поток до тишины, считаем пакеты.
+  // receiver.subscribe отдаёт уже открытый поток, если он есть: без этого повторный
+  // 'start' до тишины вешал второй декодер на тот же поток (дубли записей в спайке).
+  const active = new Set<string>();
   connection.receiver.speaking.on('start', (userId) => {
     counters.speakingEvents += 1;
+    if (active.has(userId)) return;
+    active.add(userId);
     const stream = connection.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: 800 },
     });
+    const started = Date.now();
     let packets = 0;
     let bytes = 0;
     stream.on('data', (chunk: Buffer) => {
       packets += 1;
       bytes += chunk.length;
     });
-    stream.on('end', () => log('received', { userId, packets, bytes }));
     stream.on('error', (error) => log('receive_error', { userId, error: String(error) }));
+
+    // Opus → PCM s16le 48 кГц стерео: если DAVE не расшифровал, декодер падает или даёт тишину.
+    const decoder = new prism.opus.Decoder({ rate: 48_000, channels: 2, frameSize: 960 });
+    const pcm: Buffer[] = [];
+    let decodeErrors = 0;
+    decoder.on('data', (chunk: Buffer) => pcm.push(chunk));
+    decoder.on('error', () => {
+      decodeErrors += 1;
+    });
+    stream.pipe(decoder);
+    stream.on('end', () => {
+      active.delete(userId);
+      const audio = Buffer.concat(pcm);
+      const samples = audio.length / 2;
+      let sumSquares = 0;
+      let peak = 0;
+      for (let i = 0; i < samples; i += 1) {
+        const value = audio.readInt16LE(i * 2);
+        sumSquares += value * value;
+        peak = Math.max(peak, Math.abs(value));
+      }
+      const rms = samples > 0 ? Math.round(Math.sqrt(sumSquares / samples)) : 0;
+      let file: string | null = null;
+      if (recordDir && audio.length > 0) {
+        file = join(recordDir, `${userId}-${started}.wav`);
+        writeFileSync(file, Buffer.concat([wavHeader(audio.length), audio]));
+      }
+      log('received', {
+        userId,
+        packets,
+        bytes,
+        seconds: Math.round((audio.length / (48_000 * 4)) * 10) / 10,
+        rms,
+        peak,
+        decodeErrors,
+        file,
+      });
+    });
   });
 }
 
@@ -174,6 +220,24 @@ function daveInfo(connection: VoiceConnection): Record<string, unknown> | null {
   const dave = state.networking?.state?.dave;
   if (!dave) return { present: false };
   return { present: true, protocolVersion: dave.protocolVersion ?? null };
+}
+
+function wavHeader(dataLength: number): Buffer {
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + dataLength, 4);
+  header.write('WAVE', 8);
+  header.write('fmt ', 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(2, 22);
+  header.writeUInt32LE(48_000, 24);
+  header.writeUInt32LE(48_000 * 4, 28);
+  header.writeUInt16LE(4, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(dataLength, 40);
+  return header;
 }
 
 process.on('unhandledRejection', (error) => log('unhandled', { error: String(error) }));
