@@ -1,5 +1,5 @@
 {
-  "name": "@dis-hive/connector-openrig",
+  "name": "connector-openrig",
   "version": "0.0.0",
   "private": true,
   "type": "module",
