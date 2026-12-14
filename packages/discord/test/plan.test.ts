@@ -134,6 +134,17 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     }
   });
 
+  it('бот может выставить каждое право канала и дочерних каналов категории (спайк 2, 50013)', () => {
+    for (const item of plan.channels) {
+      const children = plan.channels.filter((candidate) => candidate.parentName === item.name);
+      const needed = [item, ...children].flatMap((candidate) =>
+        candidate.overwrites.flatMap((entry) => [...entry.allow, ...entry.deny]),
+      );
+      const botAllow = overwrite(plan, item.name, '@bot')?.allow ?? [];
+      for (const name of needed) expect(botAllow, `${item.name}: ${name}`).toContain(name);
+    }
+  });
+
   it('#audit и #control не зависят от проектов: только роли сервера', () => {
     for (const name of ['control', 'audit', 'usage']) {
       const roles = channel(plan, name)?.overwrites.map((item) => item.role) ?? [];

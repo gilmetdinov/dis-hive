@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import type { ChannelAccess, ChannelTemplate, GuildTemplate } from './template.js';
+import { BOT, type ChannelAccess, type ChannelTemplate, type GuildTemplate } from './template.js';
 
 export interface RolePlan {
   name: string;
@@ -52,6 +52,8 @@ const ACCESS_TO_PERMISSIONS: Array<[keyof ChannelAccess, string]> = [
   ['connect', 'Connect'],
   ['speak', 'Speak'],
   ['mentionEveryone', 'MentionEveryone'],
+  ['threads', 'SendMessagesInThreads'],
+  ['threads', 'CreatePublicThreads'],
 ];
 
 function overwriteFor(role: string, access: ChannelAccess): OverwritePlan {
@@ -114,7 +116,34 @@ export function planGuild(
     ...template.serverChannels.map((channel) => planChannel(channel, same)),
   ];
 
-  return { roles, channels };
+  return { roles, channels: withBotAccess(channels) };
+}
+
+/**
+ * Discord не даёт выставлять в overwrites права, которых у бота нет в этом канале,
+ * а при создании канала в категории — в самой категории. Поэтому allow у `@bot`
+ * расширяется до всех прав, которые канал (для категории — и её дочерние каналы)
+ * разрешает или запрещает. Найдено в спайке 2: без этого `POST /channels` → 50013.
+ */
+function withBotAccess(channels: ChannelPlan[]): ChannelPlan[] {
+  const namesIn = (channel: ChannelPlan) =>
+    channel.overwrites.flatMap((overwrite) => [...overwrite.allow, ...overwrite.deny]);
+
+  return channels.map((channel) => {
+    const bot = channel.overwrites.find((overwrite) => overwrite.role === BOT);
+    if (!bot) return channel;
+    const children =
+      channel.type === 'category'
+        ? channels.filter((candidate) => candidate.parentName === channel.name)
+        : [];
+    const allow = [...new Set([...namesIn(channel), ...children.flatMap(namesIn)])].sort();
+    return {
+      ...channel,
+      overwrites: channel.overwrites.map((overwrite) =>
+        overwrite === bot ? { ...overwrite, allow, deny: [] } : overwrite,
+      ),
+    };
+  });
 }
 
 /** Все overwrites шаблона, без подстановки проекта. */

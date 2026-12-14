@@ -17,6 +17,8 @@ export interface ChannelAccess {
   speak?: boolean;
   /** `@everyone`/`@here` и упоминание неупоминаемых ролей. Только для deny. */
   mentionEveryone?: boolean;
+  /** Писать в треды и создавать публичные треды (ответы агентов — в тредах, 8.4). */
+  threads?: boolean;
 }
 
 export interface RoleTemplate {
@@ -53,17 +55,22 @@ export const EVERYONE = '@everyone';
 export const BOT = '@bot';
 
 const reader: ChannelAccess = { view: true, history: true };
-const readerSend: ChannelAccess = { view: true, history: true, send: true };
+const readerSend: ChannelAccess = { view: true, history: true, send: true, threads: true };
 const silentVoice: ChannelAccess = { view: true, connect: true };
 const speaking: ChannelAccess = { view: true, connect: true, speak: true };
 
 /** Закрытый текстовый канал: `@everyone` не видит, не пишет и не зовёт всех. */
-const everyoneText: ChannelAccess = { view: false, send: false, mentionEveryone: false };
+const everyoneText: ChannelAccess = {
+  view: false,
+  send: false,
+  mentionEveryone: false,
+  threads: false,
+};
 /** Закрытый голосовой канал: `@everyone` не видит, не подключается и не говорит. */
 const everyoneVoice: ChannelAccess = { view: false, connect: false, speak: false, send: false };
 
 /** Бот должен видеть закрытые каналы, которые сам создаёт, иначе потеряет к ним доступ. */
-const botText: ChannelAccess = { view: true, history: true, send: true };
+const botText: ChannelAccess = { view: true, history: true, send: true, threads: true };
 const botVoice: ChannelAccess = { view: true, connect: true, speak: true };
 
 /**
