@@ -1,0 +1,367 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 1`] = `
+{
+  "channels": [
+    {
+      "name": "proj-x",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-voice",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-reader",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "type": "category",
+    },
+    {
+      "name": "proj-x-work",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+            "MentionEveryone",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-reader",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "text",
+    },
+    {
+      "name": "proj-x-decisions",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-reader",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "text",
+    },
+    {
+      "name": "proj-x-artifacts",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-reader",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "text",
+    },
+    {
+      "name": "proj-x-voice",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+            "Connect",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "Connect",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "Connect",
+            "Speak",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-voice",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "Connect",
+            "Speak",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "voice",
+    },
+    {
+      "name": "control",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+      ],
+      "type": "text",
+    },
+    {
+      "name": "audit",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+      ],
+      "type": "text",
+    },
+    {
+      "name": "usage",
+      "overwrites": [
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-usage",
+        },
+      ],
+      "type": "text",
+    },
+  ],
+  "roles": [
+    {
+      "name": "guest",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-reader",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-listener",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-speaker",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-operator-text",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-operator-voice",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-approver",
+      "permissions": [],
+    },
+    {
+      "name": "proj-x-usage",
+      "permissions": [],
+    },
+  ],
+}
+`;
