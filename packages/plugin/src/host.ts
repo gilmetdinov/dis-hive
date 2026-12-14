@@ -50,6 +50,8 @@ interface ProjectLink {
   ws?: WebSocket;
   sessionsKey?: string;
   retry: number;
+  /** Hub прислал welcome на текущее подключение. */
+  welcomed?: boolean;
 }
 
 type Log = (text: string) => void;
@@ -319,7 +321,13 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const connect = (link: ProjectLink) => {
     const ws = new WebSocket(link.hubUrl);
     link.ws = ws;
-    ws.addEventListener('open', () =>
+    link.welcomed = false;
+    ws.addEventListener('open', () => {
+      // Брошенная (зависшая) попытка всё-таки открылась — закрыть, у ссылки уже новая.
+      if (link.ws !== ws) {
+        ws.close();
+        return;
+      }
       ws.send(
         JSON.stringify({
           t: 'hello',
@@ -328,9 +336,10 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
           agents: [],
           host: capabilities(link),
         }),
-      ),
-    );
+      );
+    });
     ws.addEventListener('message', (event) => {
+      if (link.ws !== ws) return;
       let msg: ServerMessage;
       try {
         msg = JSON.parse(String(event.data)) as ServerMessage;
@@ -341,6 +350,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         const first = !link.project;
         link.project = msg.project;
         link.retry = 0;
+        link.welcomed = true;
         log(`${msg.project}: на связи (${link.config})`);
         if (first) revive(link);
         reportSessions(link, true);
@@ -348,16 +358,40 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       } else if (msg.t === 'control') onControl(link, msg);
       else if (msg.t === 'error') log(`${link.project ?? link.config}: ${msg.message}`);
     });
+    // Встроенный WebSocket Node при неудачном подключении шлёт только `error`, без `close`:
+    // повтор планируем из обоих, но один раз.
+    let retrying = false;
+    const retry = () => {
+      if (retrying) return;
+      retrying = true;
+      if (link.ws === ws) link.ws = undefined;
+      link.retry = Math.min(link.retry + 1, 5);
+      setTimeout(() => connect(link), 1000 * 2 ** link.retry);
+    };
+    // Попытка может зависнуть без событий — через 15 с без приветствия Hub начинаем заново.
+    const stuck = setTimeout(() => {
+      if (link.ws === ws && !link.welcomed) {
+        log(`${link.config}: Hub не ответил, пробую снова`);
+        retry();
+      }
+    }, 15_000);
     ws.addEventListener('close', (event) => {
-      link.ws = undefined;
+      clearTimeout(stuck);
+      if (link.ws !== ws) return; // брошенная попытка: повтор уже запланирован
+      link.welcomed = false;
       if (event.code === 4003) {
+        retrying = true;
+        if (link.ws === ws) link.ws = undefined;
         log(`${link.config}: Hub не принял токен — пропускаю`);
         return;
       }
-      link.retry = Math.min(link.retry + 1, 6);
-      setTimeout(() => connect(link), 1000 * 2 ** link.retry).unref();
+      if (link.project) log(`${link.project}: связь с Hub потеряна, переподключаюсь`);
+      retry();
     });
-    ws.addEventListener('error', () => undefined);
+    // close() на сокете в CONNECTING снова шлёт error — не вызываем, просто бросаем его.
+    ws.addEventListener('error', () => {
+      if (ws.readyState !== WebSocket.OPEN) retry();
+    });
   };
 
   for (const link of links) connect(link);

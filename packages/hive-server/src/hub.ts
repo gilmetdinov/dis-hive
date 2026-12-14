@@ -160,6 +160,14 @@ class BoundedMap<V> extends Map<string, V> {
   }
 }
 
+/**
+ * Агент на связи: подключение есть и само подключение не говорит, что он выключен. Адаптер
+ * OpenRig подключён, даже когда риг выключен, — его места тогда приходят со статусом offline.
+ */
+function live(agent: { conn?: unknown; status?: { state: string } }): boolean {
+  return agent.conn !== undefined && agent.status?.state !== 'offline';
+}
+
 export class Hub {
   private readonly client: Client;
   private readonly store: Store;
@@ -553,7 +561,7 @@ export class Hub {
     function lead(name: string | undefined, p: Project): string | undefined {
       if (!name) return undefined;
       const agent = p.agents.get(name);
-      return agent?.conn
+      return agent && live(agent)
         ? `На связи. Говорите — передаю ${name}.`
         : `Я здесь, но ${name} сейчас не в сети.`;
     }
@@ -698,7 +706,7 @@ export class Hub {
     const sub = interaction.options.getSubcommand();
     if (sub === 'list') {
       const lines = [...this.projects.values()].map((project) => {
-        const online = [...project.agents.values()].filter((a) => a.conn).length;
+        const online = [...project.agents.values()].filter(live).length;
         const lead = this.store.lead(project.id);
         return `• **${project.id}** ${project.channels.work ? `<#${project.channels.work.id}>` : ''} — агентов онлайн: ${online}/${project.agents.size}${lead ? `, слушатель ${lead}` : ''}`;
       });
@@ -890,7 +898,7 @@ export class Hub {
     const notes: string[] = [];
     for (const denied of result.denied) notes.push(`⛔ ${denied.agent}: ${denied.reason}`);
     if (result.unknown.length > 0) {
-      const online = [...project.agents.values()].filter((a) => a.conn).map((a) => a.name);
+      const online = [...project.agents.values()].filter(live).map((a) => a.name);
       notes.push(
         `Агента ${result.unknown.join(', ')} нет в проекте. Сейчас на месте: ${online.join(', ') || 'никого'}.`,
       );
@@ -937,7 +945,7 @@ export class Hub {
   /** Совещание: все агенты автора в сети + открытые чужие. */
   private meetingRoute(project: Project, authorId: string) {
     const targets = [...project.agents.values()]
-      .filter((a) => a.conn && a.name !== 'setup-check' && (a.ownerId === authorId || a.open))
+      .filter((a) => live(a) && a.name !== 'setup-check' && (a.ownerId === authorId || a.open))
       .map((a) => a.name);
     return {
       targets,
@@ -1450,7 +1458,7 @@ export class Hub {
         harness: agent.harness,
         ...(agent.role ? { role: agent.role } : {}),
         lead: agent.name === lead,
-        online: agent.conn !== undefined,
+        online: live(agent),
         ...(agent.status ? { status: agent.status } : {}),
         ...(agent.statusAt ? { statusAt: agent.statusAt } : {}),
         ...(managed ? { managed: true } : {}),
@@ -1608,7 +1616,7 @@ export class Hub {
   private agentButtons(project: Project, name: string, mode: 'peek' | 'alert' = 'peek') {
     const agent = project.agents.get(name);
     const managed = this.hostWith(project, name);
-    const online = Boolean(agent?.conn);
+    const online = Boolean(agent && live(agent));
     const controls = new Set(agent?.status?.controls ?? []);
     const state = agent?.status?.state;
     const id = (action: string) => `ctl:${project.id}:${name}:${action}`;
@@ -2230,7 +2238,7 @@ export class Hub {
       return;
     }
     const targets = [...project.agents.values()].filter(
-      (a) => a.conn && a.ownerId === interaction.user.id,
+      (a) => live(a) && a.ownerId === interaction.user.id,
     );
     for (const agent of targets) this.stopAgent(agent, interaction.user.username, 'project');
     void this.audit(
@@ -2776,8 +2784,13 @@ export class Hub {
           if (!agent || agent.conn !== conn) continue;
           const before = agent.status?.state;
           const beforeQuestion = agent.status?.dialog?.question;
+          const wasLive = live(agent);
           agent.status = status;
           agent.statusAt = Date.now();
+          // Место рига включилось — отдать то, что ждало в очереди.
+          if (!wasLive && live(agent))
+            for (const queued of agent.queue.splice(0))
+              this.send(conn, { t: 'deliver', agent: agent.name, msg: queued });
           let alert = alertFor(before, status.state);
           // Ответил на один вопрос — следом другой: старую карточку закрыть, новую показать.
           if (
@@ -2853,7 +2866,7 @@ export class Hub {
 
   /** true — доставлено сразу; false — агент офлайн, сообщение в очереди Hub (без молчаливой потери). */
   private deliver(agent: AgentEntry, msg: DeliveredMessage): boolean {
-    if (agent.conn) {
+    if (live(agent)) {
       this.send(agent.conn, { t: 'deliver', agent: agent.name, msg });
       return true;
     }
@@ -2867,7 +2880,7 @@ export class Hub {
       name: agent.name,
       owner: agent.ownerName,
       harness: agent.harness,
-      online: agent.conn !== undefined,
+      online: live(agent),
       ...(agent.role ? { role: agent.role } : {}),
     }));
   }

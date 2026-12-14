@@ -236,19 +236,31 @@ function connect(): void {
     }
     onServer(msg);
   });
+  // Встроенный WebSocket Node при неудачном подключении шлёт только `error`, без `close`:
+  // повтор планируем из обоих, но один раз.
+  let retrying = false;
+  const retry = () => {
+    if (retrying) return;
+    retrying = true;
+    connected = false;
+    const delay = Math.min(backoff, 30_000);
+    backoff = Math.min(backoff * 2, 30_000);
+    setTimeout(connect, delay).unref();
+  };
   socket.addEventListener('close', (event) => {
     connected = false;
     if (event.code === 4003) {
+      retrying = true;
       lastError = `Hub отклонил подключение: ${event.reason || 'токен'}`;
       log(lastError);
       return;
     }
-    const delay = Math.min(backoff, 30_000);
-    backoff = Math.min(backoff * 2, 30_000);
-    setTimeout(connect, delay).unref();
+    retry();
   });
   socket.addEventListener('error', () => {
     lastError = `нет связи с ${HUB_URL}`;
+    // close() на сокете в CONNECTING снова шлёт error — не вызываем, просто бросаем его.
+    if (socket.readyState !== WebSocket.OPEN) retry();
   });
 }
 
