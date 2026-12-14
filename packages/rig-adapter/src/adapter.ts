@@ -2,7 +2,7 @@ import { TranscriptTail } from 'connector-openrig';
 import type { AgentDecl, AgentStatus, DeliveredMessage } from 'hive-server/wire';
 import { existsSync } from 'node:fs';
 import { activityOf } from 'hive-server/activity';
-import { cleanScreen, screenWaits } from 'hive-server/terminal';
+import { cleanScreen, screenDialog, type Key } from 'hive-server/terminal';
 import { formatDelivery, formatStop, QUEUE_NOTICE, truncateReply } from './format.js';
 import { ReplyGate, REPLY_WINDOW_MS } from './gate.js';
 import { assignAgentNames } from './names.js';
@@ -146,9 +146,9 @@ export class RigAdapter {
       if (seat.needsAttention) {
         status.state = 'waiting';
         try {
-          status.reason = (
-            screenWaits(cleanScreen(await this.rig.capture(seat.id))) ?? 'ждёт ответа'
-          ).slice(0, 300);
+          const dialog = screenDialog(cleanScreen(await this.rig.capture(seat.id)));
+          status.reason = (dialog?.reason ?? 'ждёт ответа').slice(0, 300);
+          if (dialog) status.dialog = { question: dialog.question, options: dialog.options };
         } catch {
           status.reason = 'ждёт ответа';
         }
@@ -164,7 +164,17 @@ export class RigAdapter {
     return cleanScreen(await this.rig.screen(seatId, 45));
   }
 
-  async key(agent: string, key: 'enter' | 'escape'): Promise<void> {
+  /** Вариант диалога: цифрой или стрелками по меню без номеров (`p2`). */
+  async choose(agent: string, key: string): Promise<void> {
+    if (/^\d$/.test(key)) return this.key(agent, key as `${number}`);
+    const n = Number(/^p(\d)$/.exec(key)?.[1] ?? NaN);
+    if (!Number.isFinite(n)) throw new Error(`вариант ${key} не распознан`);
+    for (let i = 0; i < 8; i += 1) await this.key(agent, 'up');
+    for (let i = 0; i < n; i += 1) await this.key(agent, 'down');
+    await this.key(agent, 'enter');
+  }
+
+  async key(agent: string, key: Key): Promise<void> {
     const seatId = this.agentToSeat.get(agent);
     if (!seatId) throw new Error(`нет места для ${agent}`);
     await this.rig.key(seatId, key);

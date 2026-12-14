@@ -17,7 +17,30 @@ import { basename, join } from 'node:path';
 import type { DeliveredMessage, Harness, ServerMessage } from 'hive-server/wire';
 import { activityOf, readTailLines, transcriptScreen } from 'hive-server/activity';
 import { downloadAttachments } from 'hive-server/attachments';
-import { ownTerminal, pressKey, readScreen, screenWaits } from 'hive-server/terminal';
+import {
+  chooseOption,
+  ownTerminal,
+  pressKey,
+  readScreen,
+  screenDialog,
+  typeLine,
+} from 'hive-server/terminal';
+import { runHost } from './host.js';
+import { recordClaudeStatusline, statuslineText } from 'hive-server/usage';
+import {
+  hasTmux,
+  newSession,
+  readRegistry,
+  relaunchSession,
+  removeSession,
+  sessionAlive,
+  sessionCommand,
+  sessionName,
+  startSession,
+  statuslineSettings,
+  upsertSession,
+  type ManagedSession,
+} from 'hive-server/sessions';
 
 const VERSION = '0.1.0';
 /**
@@ -60,7 +83,6 @@ const SESSION_TAG = randomUUID().slice(0, 8);
 /** Сессии-отделы, запущенные отсюда (их транскрипты — копии истории лида, их пропускаем). */
 const CHILDREN_FILE = join(homedir(), '.dis-hive', 'children.json');
 /** Реестр отделов: из него отдел перезапускается кнопкой ♻️ (и после перезагрузки машины). */
-const DEPARTMENTS_FILE = join(homedir(), '.dis-hive', 'departments.json');
 const STARTED_AT = Date.now();
 const HUB_URL = env['DISHIVE_HUB_URL'] ?? '';
 const TOKEN = env['DISHIVE_TOKEN'] ?? '';
@@ -145,9 +167,7 @@ export function claudeProjectDir(cwd: string, home = homedir()): string {
   return join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
 }
 
-export function departmentSession(project: string, name: string): string {
-  return `dh-${project}-${name}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60);
-}
+export const departmentSession = sessionName;
 
 function pushInbox(text: string, meta: Record<string, string>): void {
   inbox.push(text);
@@ -158,7 +178,32 @@ function pushInbox(text: string, meta: Record<string, string>): void {
       meta: { ...meta, hive_tag: SESSION_TAG },
     });
   }
+  const waiting = waiters.length > 0;
   for (const wake of waiters.splice(0)) wake();
+  if (!waiting && !channelCapable) wakeCodex();
+}
+
+/**
+ * Codex сам сообщения не получает — только внутри wait_for_messages. Сессию, которую
+ * запустил dis-hive (DISHIVE_WAKE, своя плитка tmux), будим строкой в её терминал.
+ */
+let wakeTimer: NodeJS.Timeout | undefined;
+function wakeCodex(): void {
+  const term = ownTerminal();
+  if (!process.env['DISHIVE_WAKE'] || term?.kind !== 'tmux' || wakeTimer) return;
+  wakeTimer = setTimeout(() => {
+    wakeTimer = undefined;
+    if (inbox.length === 0 || waiters.length > 0) return;
+    try {
+      typeLine(
+        term,
+        'Пришло сообщение в Discord: забери его инструментом check_messages и ответь.',
+      );
+    } catch (error) {
+      log(`будильник: ${String(error)}`);
+    }
+  }, 2_000);
+  wakeTimer.unref();
 }
 
 // ── Hub ──────────────────────────────────────────────────────────────────────
@@ -177,7 +222,7 @@ function connect(): void {
       cwd: process.cwd(),
       open: env['DISHIVE_OPEN'] === '1',
       attach: rigSeat !== undefined,
-      persistent: Boolean(process.env['DISHIVE_SESSION_ID']),
+      persistent: Boolean(process.env['DISHIVE_SESSION_ID'] || process.env['DISHIVE_MANAGED']),
     };
     if (env['DISHIVE_ROLE']) agent['role'] = env['DISHIVE_ROLE'];
     socket.send(JSON.stringify({ t: 'hello', v: 1, token: TOKEN, agents: [agent] }));
@@ -358,127 +403,33 @@ function departments(): string[] {
   }
 }
 
-/** Стартовый экран dev-канала («I am using this for local development») — подтверждаем Enter. */
-function confirmDevChannel(session: string, deadline = Date.now() + 40_000): void {
-  const tick = () => {
-    let screen = '';
-    try {
-      screen = tmux(['capture-pane', '-p', '-t', session]);
-    } catch {
-      return;
-    }
-    if (/I am using this for local development/.test(screen)) {
-      tmux(['send-keys', '-t', session, 'Enter']);
-      log(`${session}: подтверждён dev-канал`);
-      return;
-    }
-    if (Date.now() < deadline) setTimeout(tick, 1000).unref();
-  };
-  setTimeout(tick, 1500).unref();
-}
-
-interface Department {
-  project: string;
-  name: string;
-  role: string;
-  model: string;
-  session: string;
-  sessionId: string;
-  cwd: string;
-  channel: string;
-  env: Record<string, string>;
-  startedAt: string;
-}
-
-function registry(): Department[] {
-  try {
-    return JSON.parse(readFileSync(DEPARTMENTS_FILE, 'utf8')) as Department[];
-  } catch {
-    return [];
-  }
-}
-
-function saveRegistry(list: Department[]): void {
-  mkdirSync(join(homedir(), '.dis-hive'), { recursive: true });
-  writeFileSync(DEPARTMENTS_FILE, `${JSON.stringify(list, null, 2)}\n`, { mode: 0o600 });
-}
-
-function findDepartment(name: string): Department | undefined {
+function findDepartment(name: string): ManagedSession | undefined {
   const project = welcome?.project;
-  return registry().find((d) => d.name === name && (!project || d.project === project));
+  return readRegistry().find((d) => d.name === name && (!project || d.project === project));
 }
 
-function departmentEnv(dep: Department): string[] {
-  const envs: string[] = [];
-  for (const [key, value] of Object.entries({ ...dep.env, DISHIVE_SESSION_ID: dep.sessionId }))
-    if (value) envs.push('-e', `${key}=${value}`);
-  return envs;
-}
-
-/** Команда claude отдела; флаг канала первым — он принимает несколько значений. */
-function departmentCommand(dep: Department, extra: string[], prompt: string): string[] {
-  return [
-    'claude',
-    '--dangerously-load-development-channels',
-    dep.channel,
-    '--model',
-    dep.model,
-    '--permission-mode',
-    'auto',
-    ...extra,
-    prompt,
-  ];
-}
-
-/** Поднять отдел заново: та же сессия Claude (--resume), тот же tmux. */
+/** Поднять отдел заново: та же сессия (Claude --resume), тот же tmux. */
 function restartDepartment(name: string): string {
   const dep = findDepartment(name);
-  if (!dep) throw new Error(`отдела ${name} нет в реестре (запускали до обновления dis-hive?)`);
-  return relaunch(dep);
+  if (!dep) throw new Error(`сессии ${name} нет в реестре (её запускал человек в терминале?)`);
+  relaunch(dep);
+  return `перезапускаю ${name} (та же сессия)`;
 }
 
-function relaunch(dep: Department): string {
-  const name = dep.name;
-  const prompt =
-    'Тебя перезапустили из Discord (♻️). Продолжай с того места, где остановился; коротко отпишись в Discord, на чём ты.';
-  const command = departmentCommand(dep, ['--resume', dep.sessionId], prompt);
-  const alive = spawnSync('tmux', ['has-session', '-t', dep.session]).status === 0;
-  if (alive)
-    // respawn-pane выполняет сервер tmux: старый процесс (может быть и этот) убивается, новый стартует.
-    tmux([
-      'respawn-pane',
-      '-k',
-      '-t',
-      dep.session,
-      '-c',
-      dep.cwd,
-      ...departmentEnv(dep),
-      ...command,
-    ]);
-  else
-    tmux([
-      'new-session',
-      '-d',
-      '-s',
-      dep.session,
-      '-x',
-      '200',
-      '-y',
-      '50',
-      '-c',
-      dep.cwd,
-      ...departmentEnv(dep),
-      ...command,
-    ]);
-  confirmDevChannel(dep.session);
-  log(`отдел ${name} перезапущен (${dep.session})`);
-  return `перезапускаю ${name} (tmux ${dep.session}, та же сессия)`;
+function relaunch(dep: ManagedSession): void {
+  if (dep.stopped) upsertSession({ ...dep, stopped: false });
+  relaunchSession(dep, selfServer(), log);
+  log(`отдел ${dep.name} перезапущен (${dep.session})`);
+}
+
+/** Этот же сервер MCP — для Codex, которому dis-hive передаётся флагами. */
+function selfServer(): { command: string; args: string[] } {
+  return { command: process.execPath, args: [process.argv[1] ?? ''] };
 }
 
 function spawnDepartment(args: Json): string {
   if (harness !== 'claude') throw new Error('отделы-форки пока только для Claude Code');
-  if (process.platform === 'win32') throw new Error('отделы запускаются в tmux: нужен macOS/Linux');
-  if (spawnSync('tmux', ['-V']).status !== 0) throw new Error('нет tmux (brew install tmux)');
+  if (!hasTmux()) throw new Error('отделы запускаются в tmux: нужен macOS/Linux и tmux');
   const name = String(args['name'] ?? '').toLowerCase();
   if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(name)) throw new Error('name: латиница, цифры, . _ -');
   const role = String(args['role'] ?? name)
@@ -489,20 +440,17 @@ function spawnDepartment(args: Json): string {
   const fork = args['fork'] !== false;
   const brief = String(args['brief'] ?? '');
   const project = welcome?.project ?? 'project';
-  const session = departmentSession(project, name);
-  if (departments().includes(session)) throw new Error(`отдел ${name} уже запущен (${session})`);
+  if (departments().includes(departmentSession(project, name)))
+    throw new Error(`отдел ${name} уже запущен`);
 
-  const resume: string[] = [];
-  const child = randomUUID();
+  let from: string | undefined;
   if (fork) {
-    const id = leadSessionId();
-    if (!id)
+    from = leadSessionId();
+    if (!from)
       throw new Error(
         'не нашёл транскрипт сессии лида для форка (форк работает в сессии с живым каналом, после первого сообщения из Discord); запусти с fork: false',
       );
-    rememberChild(child);
-    resume.push('--resume', id, '--fork-session', '--session-id', child);
-  } else resume.push('--session-id', child);
+  }
   const channel = process.env['CLAUDE_PLUGIN_ROOT']
     ? 'plugin:dis-hive@dis-hive'
     : 'server:dis-hive';
@@ -516,36 +464,25 @@ function spawnDepartment(args: Json): string {
     const value = process.env[key];
     if (value) pass[key] = value;
   }
-  const dep: Department = {
+  const dep = newSession({
     project,
     name,
     role,
     model,
-    session,
-    sessionId: child,
     cwd: process.cwd(),
     channel,
     env: pass,
-    startedAt: new Date().toISOString(),
-  };
-  saveRegistry([...registry().filter((d) => !(d.project === project && d.name === name)), dep]);
-  tmux([
-    'new-session',
-    '-d',
-    '-s',
-    session,
-    '-x',
-    '200',
-    '-y',
-    '50',
-    '-c',
-    process.cwd(),
-    ...departmentEnv(dep),
-    ...departmentCommand(dep, resume, prompt),
-  ]);
-  confirmDevChannel(session);
-  log(`отдел ${name}: ${session}, модель ${model}${fork ? ', форк' : ''}`);
-  return `отдел ${name} запущен: tmux ${session}, модель ${model}${fork ? ', форк твоей сессии' : ''}. Через ~20 с появится в Discord (list_agents); задачи ему — send_to_agent.`;
+    settings: statuslineSettings(selfServer()),
+  });
+  if (fork) rememberChild(dep.sessionId);
+  upsertSession(dep);
+  startSession(
+    dep,
+    sessionCommand(dep, from ? { kind: 'fork', from } : { kind: 'new' }, prompt),
+    log,
+  );
+  log(`отдел ${name}: ${dep.session}, модель ${model}${fork ? ', форк' : ''}`);
+  return `отдел ${name} запущен, модель ${model}${fork ? ', форк твоей сессии' : ''}. Через ~20 с появится в Discord (list_agents) и на доске офиса; задачи ему — send_to_agent.`;
 }
 
 // ── статус и управление из Discord (офис) ────────────────────────────────────
@@ -579,15 +516,11 @@ function transcriptPath(): string | undefined {
   return fresh ? join(dir, fresh.f) : undefined;
 }
 
-function hasTmux(): boolean {
-  return process.platform !== 'win32' && spawnSync('tmux', ['-V']).status === 0;
-}
-
 function computeStatus(): Json {
   const term = ownTerminal();
   const controls = ['peek'];
   if (term) controls.push('keys');
-  if (harness === 'claude' && hasTmux()) controls.push('restart');
+  if (findDepartment(agentName) && hasTmux()) controls.push('restart');
   const status: Json = { agent: agentName, state: 'idle', controls };
   const path = transcriptPath();
   if (path && existsSync(path)) {
@@ -602,10 +535,11 @@ function computeStatus(): Json {
   }
   if (term) {
     try {
-      const reason = screenWaits(readScreen(term, 30));
-      if (reason) {
+      const dialog = screenDialog(readScreen(term, 30));
+      if (dialog) {
         status['state'] = 'waiting';
-        status['reason'] = reason.slice(0, 300);
+        status['reason'] = dialog.reason.slice(0, 300);
+        status['dialog'] = { question: dialog.question, options: dialog.options };
       }
     } catch {
       // экран не прочитался — статус по транскрипту
@@ -656,6 +590,14 @@ async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise
         if (!term) throw new Error('терминал сессии недоступен (сессия не в tmux/herdr)');
         pressKey(term, msg.action);
         out = 'нажато';
+        break;
+      }
+      case 'key': {
+        const term = ownTerminal();
+        if (!term) throw new Error('терминал сессии недоступен (сессия не в tmux/herdr)');
+        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
+        chooseOption(term, msg.target);
+        out = `выбран вариант ${msg.target}`;
         break;
       }
       case 'restart': {
@@ -969,11 +911,7 @@ async function callTool(name: string, args: Json): Promise<Json> {
         if (!departments().includes(session))
           return text(`отдела ${String(args['name'])} нет`, true);
         tmux(['kill-session', '-t', session]);
-        saveRegistry(
-          registry().filter(
-            (d) => !(d.project === welcome?.project && d.name === String(args['name'])),
-          ),
-        );
+        removeSession(welcome?.project ?? 'x', String(args['name']));
         return text(`отдел ${String(args['name'])} остановлен`);
       }
       case 'list_departments': {
@@ -1125,16 +1063,52 @@ function main(): void {
 
 /** `--revive`: поднять отделы из реестра, чьих tmux-сессий нет (после перезагрузки машины). */
 function revive(): void {
-  for (const dep of registry()) {
-    if (spawnSync('tmux', ['has-session', '-t', dep.session]).status === 0) continue;
+  for (const dep of readRegistry()) {
+    if (dep.stopped || sessionAlive(dep.session)) continue;
     try {
-      console.log(`${dep.project}/${dep.name}: ${relaunch(dep)}`);
+      relaunch(dep);
+      console.log(`${dep.project}/${dep.name}: поднят`);
     } catch (error) {
       console.error(
         `${dep.project}/${dep.name}: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   }
+}
+
+/**
+ * `--statusline`: строка состояния Claude Code для сессий, запущенных dis-hive. Сохраняет
+ * лимиты подписки (их Claude Code передаёт сюда сам) и показывает собственную строку
+ * состояния человека, если она настроена в ~/.claude/settings.json.
+ */
+function statusline(): void {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk: string) => (raw += chunk));
+  process.stdin.on('end', () => {
+    let input: unknown = null;
+    try {
+      input = JSON.parse(raw);
+      recordClaudeStatusline(input);
+    } catch {
+      // не JSON — просто ничего не сохраняем
+    }
+    let own: string | undefined;
+    try {
+      const settings = JSON.parse(
+        readFileSync(join(homedir(), '.claude', 'settings.json'), 'utf8'),
+      ) as { statusLine?: { command?: string } };
+      own = settings.statusLine?.command;
+    } catch {
+      // своих настроек нет
+    }
+    if (own && !own.includes('--statusline')) {
+      const result = spawnSync('sh', ['-c', own], { input: raw, encoding: 'utf8', timeout: 5000 });
+      process.stdout.write(result.stdout ?? '');
+      return;
+    }
+    process.stdout.write(statuslineText(input));
+  });
 }
 
 function setup(argv: string[]): void {
@@ -1212,5 +1186,8 @@ if (!process.env['VITEST']) {
     revive();
     // Подождать стартовые экраны dev-канала (их подтверждает confirmDevChannel), потом выйти.
     setTimeout(() => process.exit(0), 45_000);
-  } else main();
+  } else if (process.argv[2] === '--statusline') statusline();
+  else if (process.argv[2] === '--host')
+    runHost(selfServer(), (text) => console.log(`${new Date().toISOString()} ${text}`));
+  else main();
 }

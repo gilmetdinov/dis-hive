@@ -7,8 +7,10 @@ import {
   ChannelType,
   Client,
   EmbedBuilder,
-  PermissionsBitField,
+  ModalBuilder,
   StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   Events,
   GatewayIntentBits,
   MessageFlags,
@@ -21,6 +23,7 @@ import {
   type GuildMember,
   type Message,
   type MessageComponentInteraction,
+  type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
   type TextChannel,
   type VoiceBasedChannel,
@@ -29,6 +32,8 @@ import {
 } from 'discord.js';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  CHANNEL_NAMES,
+  LEGACY_CHANNEL_NAMES,
   applyGuildPlan,
   defaultGuildTemplate,
   ensureMentionableRole,
@@ -49,22 +54,30 @@ import {
   type ThreadListing,
 } from './wire.js';
 import { VoiceRoom, speakerFor, voiceVocabulary } from './voice.js';
+import { renderLimits, type PersonUsage } from './limits.js';
 import {
   STATE_ICON,
   alertFor,
+  detailsText,
   effectiveState,
   renderOffice,
-  shortModel,
+  stateText,
   type OfficeAgent,
   type OfficeRig,
 } from './office.js';
 import { isMeeting } from './routing.js';
-import type { AgentStatus, ControlAction } from './wire.js';
+import type {
+  AgentStatus,
+  ControlAction,
+  HostInfo,
+  LaunchRequest,
+  ManagedSessionInfo,
+} from './wire.js';
 
 export interface HubOptions {
   token: string;
   guildId: string;
-  /** Проекты, которые обслуживает этот Hub (у каждого — свои каналы `<id>-work|decisions|artifacts`). */
+  /** Проекты, которые обслуживает этот Hub (у каждого — категория с каналами чат/офис/решения/голос). */
   projects: string[];
   port: number;
   stateFile: string;
@@ -75,8 +88,8 @@ export interface HubOptions {
   voice?: { sttUrl: string; ttsUrl: string; silenceMs?: number };
 }
 
-type ChannelKind = 'work' | 'decisions' | 'artifacts';
-const KINDS: ChannelKind[] = ['work', 'decisions', 'artifacts'];
+type ChannelKind = 'work' | 'decisions';
+const KINDS: ChannelKind[] = ['work', 'decisions'];
 
 interface Project {
   id: string;
@@ -89,6 +102,13 @@ interface Project {
   officeTimer?: NodeJS.Timeout;
   /** Риги проекта: подключение адаптера → имя и состояние. */
   rigs?: Map<Connection, OfficeRig>;
+  /** Сервисы запуска на компьютерах людей: что умеют и какие сессии держат. */
+  hosts?: Map<Connection, HostState>;
+}
+
+interface HostState {
+  info: HostInfo;
+  sessions: ManagedSessionInfo[];
 }
 
 interface Connection {
@@ -97,6 +117,8 @@ interface Connection {
   project: Project;
   agents: Set<string>;
   alive: boolean;
+  /** Ник владельца в Discord (подпись агентов, «владелец …»). */
+  ownerName: string;
 }
 
 interface AgentEntry extends OnlineAgent {
@@ -152,10 +174,17 @@ export class Hub {
     string,
     { conn: Connection; resolve: (r: { ok: boolean; text: string }) => void }
   >();
-  /** Общие каналы сервера из шаблона. */
-  private common: { audit?: TextChannel; control?: TextChannel; usage?: TextChannel } = {};
-  private panels: { control?: Message; controlKey?: string; usage?: Message; usageKey?: string } =
-    {};
+  /** Журнал сервера: события всех проектов (только владельцу). */
+  private journal?: TextChannel;
+  /** Канал «лимиты»: панель лимитов подписок. */
+  private limits: {
+    channel?: TextChannel;
+    message?: Message;
+    key?: string;
+    timer?: NodeJS.Timeout;
+    /** Последние цифры по людям (от их сервисов запуска). */
+    byUser: Map<string, PersonUsage>;
+  } = { byUser: new Map() };
   private wss?: WebSocketServer;
   private guild?: Guild;
   private readonly log: NonNullable<HubOptions['log']>;
@@ -216,6 +245,10 @@ export class Hub {
         void this.onSelect(interaction).catch((error) =>
           this.log('select_error', { error: String(error) }),
         );
+      else if (interaction.isModalSubmit())
+        void this.onModal(interaction).catch((error) =>
+          this.log('modal_error', { error: String(error) }),
+        );
     });
     await this.client.login(this.options.token);
 
@@ -227,10 +260,9 @@ export class Hub {
     });
     this.wss.on('connection', (ws, req) => this.onConnection(ws, req));
     setInterval(() => this.heartbeat(), 30_000).unref();
-    // Офис и расход: «N мин назад» стареет, расход копится — перерисовка раз в минуту.
+    // Офис: «свободен N мин» стареет — перерисовка раз в минуту (без изменений не трогаем).
     setInterval(() => {
       for (const project of this.projects.values()) this.scheduleOffice(project, 0);
-      void this.renderUsage().catch((error) => this.log('usage_error', { error: String(error) }));
     }, 60_000).unref();
     this.log('listening', { port: this.options.port });
   }
@@ -245,22 +277,51 @@ export class Hub {
   private async onReady(): Promise<void> {
     const guild = await this.client.guilds.fetch(this.options.guildId);
     this.guild = guild;
+    await this.migrateLayout().catch((error) =>
+      this.log('migrate_error', { error: String(error) }),
+    );
     for (const project of [...this.projects.values()]) {
       await this.loadChannels(project);
       if (!project.channels.work) {
         this.log('project_missing', {
           project: project.id,
-          hint: `нет канала ${project.id}-work: /hive project create name:${project.id}`,
+          hint: `нет канала «${CHANNEL_NAMES.work}» в категории ${project.id}: /setup project:${project.id}`,
         });
         this.projects.delete(project.id);
       }
     }
+    // Права каналов — по шаблону (идемпотентно: меняется только то, что разошлось).
+    if (this.client.user && this.projects.size > 0)
+      await applyGuildPlan(this.client.rest, {
+        guildId: guild.id,
+        botUserId: this.client.user.id,
+        plan: planGuild(
+          defaultGuildTemplate,
+          [...this.projects.keys()].map((id) => ({ id })),
+        ),
+      })
+        .then((result) => {
+          if (result.actions.length > 0) this.log('layout_applied', { actions: result.actions });
+        })
+        .catch((error) => this.log('layout_error', { error: String(error) }));
     const all = await guild.channels.fetch();
-    for (const name of ['audit', 'control', 'usage'] as const) {
-      const channel = all.find((c) => c?.type === ChannelType.GuildText && c.name === name);
-      if (channel) this.common[name] = channel as TextChannel;
+    const journal = all.find(
+      (c) => c?.type === ChannelType.GuildText && c.name === CHANNEL_NAMES.journal && !c.parentId,
+    );
+    if (journal) this.journal = journal as TextChannel;
+    const limits = all.find(
+      (c) => c?.type === ChannelType.GuildText && c.name === CHANNEL_NAMES.limits && !c.parentId,
+    );
+    if (limits) {
+      this.limits.channel = limits as TextChannel;
+      const recent = await this.limits.channel.messages.fetch({ limit: 20 });
+      this.limits.message = [...recent.values()].find(
+        (m) => m.author.id === this.client.user?.id && m.content.startsWith('**Лимиты'),
+      );
+      this.scheduleLimits(0);
     }
     for (const project of this.projects.values()) {
+      await this.loadChannels(project);
       await this.ensureOffice(project).catch((error) =>
         this.log('office_error', { project: project.id, error: String(error) }),
       );
@@ -320,10 +381,20 @@ export class Hub {
         .addSubcommand((s) =>
           s
             .setName('lead')
-            .setDescription('Слушатель проекта: сообщения без адресата в -work уходят ему')
+            .setDescription('Главный агент: сообщения в чате без адресата уходят ему')
             .addStringOption((o) =>
               o.setName('agent').setDescription('Имя агента; пусто — показать, «-» — снять'),
             ),
+        )
+        .toJSON(),
+      new SlashCommandBuilder()
+        .setName('setup')
+        .setDescription('Завести проект: каналы чат, офис, решения и голос')
+        .addStringOption((o) =>
+          o
+            .setName('project')
+            .setDescription('Название проекта: латиница, цифры, дефис (my-game)')
+            .setRequired(true),
         )
         .toJSON(),
       new SlashCommandBuilder()
@@ -337,10 +408,6 @@ export class Hub {
         .addStringOption((o) => o.setName('agent').setDescription('Только этот агент'))
         .toJSON(),
     ]);
-    await this.renderControl().catch((error) =>
-      this.log('control_error', { error: String(error) }),
-    );
-    await this.renderUsage().catch((error) => this.log('usage_error', { error: String(error) }));
     this.log('ready', {
       bot: this.client.user?.tag,
       guild: guild.name,
@@ -348,20 +415,77 @@ export class Hub {
     });
   }
 
+  /**
+   * Каналы проекта — в категории с его id: «чат», «офис», «решения», «голос».
+   * Старые имена (`<id>-work` …) тоже узнаём: переезд мог не пройти (нет прав).
+   */
   private async loadChannels(project: Project): Promise<void> {
     const all = await this.guild?.channels.fetch();
+    const category = all?.find(
+      (c) => c?.type === ChannelType.GuildCategory && c.name === project.id,
+    );
+    const find = (type: ChannelType, key: keyof typeof CHANNEL_NAMES) =>
+      all?.find(
+        (c) =>
+          c?.type === type &&
+          ((c.name === CHANNEL_NAMES[key] && category && c.parentId === category.id) ||
+            c.name === LEGACY_CHANNEL_NAMES[key].replace('{proj}', project.id)),
+      ) ?? undefined;
     for (const kind of KINDS) {
-      const channel = all?.find(
-        (c) => c?.type === ChannelType.GuildText && c.name === `${project.id}-${kind}`,
-      );
+      const channel = find(ChannelType.GuildText, kind);
       if (channel) project.channels[kind] = channel as TextChannel;
       else delete project.channels[kind];
     }
-    const voice = all?.find(
-      (c) => c?.type === ChannelType.GuildVoice && c.name === `${project.id}-voice`,
-    );
+    const office = find(ChannelType.GuildText, 'office');
+    if (office) project.office = office as TextChannel;
+    else delete project.office;
+    const voice = find(ChannelType.GuildVoice, 'voice');
     if (voice?.isVoiceBased()) project.voiceChannel = voice;
     else delete project.voiceChannel;
+  }
+
+  /**
+   * Переезд со старой раскладки (8 каналов) на простую: `<id>-work|office|decisions|voice` →
+   * «чат|офис|решения|голос» в категории проекта, `audit` → «журнал». Пустые `<id>-artifacts`
+   * и панели бота `control`/`usage` удаляются; если в них писали люди или агенты — остаются.
+   */
+  private async migrateLayout(): Promise<void> {
+    if (!this.guild) return;
+    const all = await this.guild.channels.fetch();
+    const onlyBot = async (channel: TextChannel) => {
+      const recent = await channel.messages.fetch({ limit: 50 });
+      return [...recent.values()].every(
+        (m) => m.author.id === this.client.user?.id && !m.webhookId,
+      );
+    };
+    for (const id of this.projects.keys()) {
+      for (const key of ['work', 'office', 'decisions', 'voice'] as const) {
+        const legacy = all.find((c) => c?.name === LEGACY_CHANNEL_NAMES[key].replace('{proj}', id));
+        if (!legacy) continue;
+        await legacy.setName(CHANNEL_NAMES[key], 'dis-hive: простая раскладка каналов');
+        this.log('channel_renamed', { from: legacy.name, to: CHANNEL_NAMES[key], project: id });
+      }
+      const artifacts = all.find((c) => c?.name === `${id}-artifacts`);
+      if (artifacts?.type === ChannelType.GuildText && (await onlyBot(artifacts as TextChannel))) {
+        await artifacts.delete('dis-hive: файлы теперь в чате');
+        this.log('channel_removed', { name: artifacts.name });
+      }
+    }
+    const audit = all.find((c) => c?.type === ChannelType.GuildText && c.name === 'audit');
+    if (audit) await audit.setName(CHANNEL_NAMES.journal, 'dis-hive: простая раскладка каналов');
+    const usage = all.find((c) => c?.type === ChannelType.GuildText && c.name === 'usage');
+    if (usage) await usage.setName(CHANNEL_NAMES.limits, 'dis-hive: лимиты подписок');
+    for (const name of ['control']) {
+      const panel = all.find((c) => c?.type === ChannelType.GuildText && c.name === name);
+      if (panel && (await onlyBot(panel as TextChannel))) {
+        await panel.delete('dis-hive: пульт и расход теперь в офисе проекта');
+        this.log('channel_removed', { name });
+      }
+    }
+    const roles = await this.guild.roles.fetch();
+    for (const role of roles.values())
+      if (role.name === 'hive-control' || role.name === 'hive-usage')
+        await role.delete('dis-hive: роль больше не нужна').catch(() => undefined);
   }
 
   // ── Голос ────────────────────────────────────────────────────────────────
@@ -494,8 +618,9 @@ export class Hub {
       roles: defaultGuildTemplate.projectRoles.map((role) => sub(role.name)),
       channels: [
         ...defaultGuildTemplate.projectChannels.map((channel) => sub(channel.name)),
-        `${id}-office`,
-      ],
+        ...Object.values(LEGACY_CHANNEL_NAMES).map(sub),
+        `${id}-artifacts`,
+      ].filter((name) => name !== CHANNEL_NAMES.journal && name !== 'audit'),
     };
   }
 
@@ -513,14 +638,21 @@ export class Hub {
     await this.ensureOffice(project);
     this.scheduleOffice(project, 0);
     this.store.addProject(id);
-    void this.audit(`🏗 проект **${id}** создан`);
+    void this.audit(`проект **${id}** создан`);
     this.log('project_create', {
       project: id,
       actions: result.actions.length,
       failed: failed.length,
     });
-    return `Проект **${id}** готов: ${project.channels.work ? `<#${project.channels.work.id}>` : `#${id}-work`}. Изменений: ${result.actions.length}; права: ${failed.length === 0 ? 'OK' : `${failed.length} расхождений`}.
-Дальше: \`/hive invite\` людям (в канале проекта), \`/hive lead\` — кто слушает сообщения без адресата.`;
+    if (failed.length > 0) this.log('matrix_mismatch', { project: id, failed: failed.length });
+    return [
+      `Проект **${id}** готов.`,
+      `• ${project.office ? `<#${project.office.id}>` : 'офис'} — кто из агентов чем занят; там же кнопка **Запустить агента**.`,
+      `• ${project.channels.work ? `<#${project.channels.work.id}>` : 'чат'} — пиши агентам, как в обычный чат.`,
+      `• ${project.channels.decisions ? `<#${project.channels.decisions.id}>` : 'решения'} — вопросы агентов к тебе, ответ — кнопкой.`,
+      '',
+      'Позвать человека в проект: `/hive invite` в чате проекта.',
+    ].join('\n');
   }
 
   private async deleteProject(id: string): Promise<string> {
@@ -553,7 +685,7 @@ export class Hub {
     }
     this.projects.delete(id);
     this.store.removeProject(id);
-    void this.audit(`🗑 проект **${id}** удалён`);
+    void this.audit(`проект **${id}** удалён`);
     this.log('project_delete', { project: id, channels: removedChannels, roles: removedRoles });
     return `🗑 Проект **${id}** удалён: каналов ${removedChannels}, ролей ${removedRoles}, токены отозваны.`;
   }
@@ -744,7 +876,7 @@ export class Hub {
         author: member?.displayName ?? message.author.username,
         authorId: message.author.id,
         text: meeting ? `${message.content}\n\n${MEETING_HINT}` : message.content,
-        channel: `${project.id}-${kind}`,
+        channel: `${project.id} · ${kind === 'work' ? CHANNEL_NAMES.work : CHANNEL_NAMES.decisions}`,
         ...(threadId ? { threadId } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       };
@@ -757,13 +889,13 @@ export class Hub {
     if (result.unknown.length > 0) {
       const online = [...project.agents.values()].filter((a) => a.conn).map((a) => a.name);
       notes.push(
-        `❓ не найдено: ${result.unknown.join(', ')}. Онлайн: ${online.join(', ') || 'никого'}`,
+        `Агента ${result.unknown.join(', ')} нет в проекте. Сейчас на месте: ${online.join(', ') || 'никого'}.`,
       );
     }
     if (offline.length > 0)
-      notes.push(`⏳ офлайн: ${offline.join(', ')} — доставлю, когда подключится`);
-    if (result.targets.length > 0)
-      await message.react(offline.length > 0 ? '⏳' : '📨').catch(() => undefined);
+      notes.push(
+        `${offline.join(', ')} сейчас выключен — передам, когда включится. Включить можно в ${project.office ? `<#${project.office.id}>` : 'офисе'}.`,
+      );
     if (notes.length > 0) {
       const where = threadId ? await this.client.channels.fetch(threadId).catch(() => null) : null;
       const content = notes.join('\n');
@@ -783,7 +915,12 @@ export class Hub {
       for (const name of names) {
         const agent = project.agents.get(name);
         if (!agent || agent.conn) continue;
-        if (agent.harness === 'openrig' || agent.persistent || this.store.lead(project.id) === name)
+        if (
+          agent.harness === 'openrig' ||
+          agent.persistent ||
+          this.store.lead(project.id) === name ||
+          this.hostWith(project, name)
+        )
           continue;
         if (agent.queue.length > 0) continue;
         project.agents.delete(name);
@@ -825,6 +962,29 @@ export class Hub {
       await this.onProjectCommand(interaction);
       return;
     }
+    if (interaction.commandName === 'setup') {
+      if (!this.isAdmin(interaction.member as GuildMember | null)) {
+        await interaction.reply({
+          content: 'Заводить проекты может владелец сервера.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const id = interaction.options.getString('project', true).trim().toLowerCase();
+      if (!PROJECT_ID.test(id)) {
+        await interaction.reply({
+          content: 'Название: латиница в нижнем регистре, цифры и дефис, 2–31 символ (my-game).',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.editReply({
+        content: await this.createProject(id),
+        allowedMentions: { parse: [] },
+      });
+      return;
+    }
     const member = interaction.member as GuildMember | null;
     const project = this.commandProject(interaction);
     const ephemeral = async (content: string) => {
@@ -836,7 +996,7 @@ export class Hub {
     };
     if (!project) {
       await ephemeral(
-        `Команду выполняют в канале проекта: ${[...this.projects.keys()].map((p) => `#${p}-work`).join(', ')}.`,
+        `Команду выполняют в канале проекта (чат или офис): ${[...this.projects.keys()].join(', ')}.`,
       );
       return;
     }
@@ -844,7 +1004,7 @@ export class Hub {
 
     if (interaction.commandName === 'peek') {
       const name = interaction.options.getString('agent', true).toLowerCase();
-      await this.showPeek(interaction, project, project.agents.get(name), name);
+      await this.showPeek(interaction, project, name);
       return;
     }
 
@@ -895,7 +1055,7 @@ export class Hub {
       this.log('lead', { project: p, agent });
       await interaction.reply({
         content: agent
-          ? `👂 Слушатель **${p}**: **${agent}** — сообщения без адресата в #${p}-work уходят ему.${project.agents.has(agent) ? '' : ' (пока не подключался)'}`
+          ? `👂 Слушатель **${p}**: **${agent}** — сообщения в чате без адресата уходят ему.${project.agents.has(agent) ? '' : ' (пока не подключался)'}`
           : `Слушатель ${p} снят.`,
         allowedMentions: { parse: [] },
       });
@@ -973,8 +1133,36 @@ export class Hub {
   private async onButton(interaction: ButtonInteraction): Promise<void> {
     if (interaction.customId.startsWith('ctl:')) return this.onAgentControl(interaction);
     if (interaction.customId.startsWith('rig:')) return this.onRigButton(interaction);
-    if (interaction.customId.startsWith('office:stopall:'))
-      return this.stopMine(interaction, interaction.customId.split(':')[2] ?? '');
+    if (interaction.customId === 'limits:show' || interaction.customId === 'limits:hide') {
+      const show = interaction.customId === 'limits:show';
+      this.store.setShareUsage(interaction.user.id, show);
+      const has = this.limits.byUser.has(interaction.user.id);
+      await interaction.reply({
+        content: show
+          ? `Твои лимиты теперь видны на сервере.${has ? '' : ' Цифры появятся, когда сервис dis-hive на твоём компьютере их пришлёт (после работы агента).'}`
+          : 'Твои лимиты скрыты.',
+        flags: MessageFlags.Ephemeral,
+      });
+      this.scheduleLimits(0);
+      return;
+    }
+    if (interaction.customId.startsWith('office:')) {
+      const [, what = '', projectId = ''] = interaction.customId.split(':');
+      const project = this.projects.get(projectId);
+      if (!project) return;
+      if (what === 'stopall') return this.stopMine(interaction, projectId);
+      if (what === 'launch') return this.onLaunchButton(interaction, project);
+      if (what === 'manage') return this.onManage(interaction, project);
+      if (what === 'details') {
+        await interaction.reply({
+          content: detailsText(this.officeAgents(project), Date.now()),
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      return;
+    }
     const [kind, key, value] = interaction.customId.split(':');
     if (!key || value === undefined) return;
     if (kind === 'pdel') {
@@ -1036,13 +1224,12 @@ export class Hub {
         behavior: allow ? 'allow' : 'deny',
         by: interaction.user.username,
       });
-      if (!allow) this.stopAgent(agent, interaction.user.username, 'session');
       this.log('permission', { agent: agent.name, tool: request.tool, allow });
       void this.audit(
-        `🔐 ${allow ? '✅ разрешено' : '🛑 стоп'}: **${agent.name}** — ${request.tool} (${interaction.user.username})`,
+        `разрешение ${allow ? 'дано' : 'не дано'}: **${agent.name}** — ${request.tool} (${interaction.user.username})`,
       );
       await interaction.update({
-        content: `${interaction.message.content}\n\n${allow ? '✅ разрешено' : '🛑 стоп'} — ${interaction.user.username}`,
+        content: `${interaction.message.content.split('\n-#')[0]}\n${allow ? '✅ разрешено' : '⛔ запрещено'} — ${interaction.user.username}`,
         components: [],
       });
       return;
@@ -1116,7 +1303,15 @@ export class Hub {
     project: Project,
     where: string,
   ): Promise<TextChannel | AnyThreadChannel | undefined> {
-    const named = project.channels[where.replace(`${project.id}-`, '') as ChannelKind];
+    const alias: Record<string, ChannelKind> = {
+      work: 'work',
+      artifacts: 'work',
+      decisions: 'decisions',
+      [CHANNEL_NAMES.work]: 'work',
+      [CHANNEL_NAMES.decisions]: 'decisions',
+    };
+    const kind = alias[where.replace(`${project.id}-`, '').replace(/^#/, '')];
+    const named = kind ? project.channels[kind] : undefined;
     if (named) return named;
     const link = LINK.exec(where);
     const ids = link ? [link[2], link[1]] : [where.replace(/\D/g, '')];
@@ -1182,51 +1377,26 @@ export class Hub {
   // ── Офис, терминалы, тревоги, пульт ───────────────────────────────────────
 
   /** Канал `<проект>-office`: доска отделов; людям только читать и жать кнопки. */
+  /** Офис — канал из шаблона; здесь только находим сообщение доски. */
   private async ensureOffice(project: Project): Promise<void> {
-    const work = project.channels.work;
-    if (!this.guild || !work || !this.client.user) return;
-    const name = `${project.id}-office`;
-    const all = await this.guild.channels.fetch();
-    let channel = all.find((c) => c?.type === ChannelType.GuildText && c.name === name) as
-      TextChannel | undefined;
-    if (!channel) {
-      const send = PermissionsBitField.Flags.SendMessages;
-      const threads =
-        PermissionsBitField.Flags.CreatePublicThreads |
-        PermissionsBitField.Flags.CreatePrivateThreads;
-      channel = await this.guild.channels.create({
-        name,
-        type: ChannelType.GuildText,
-        parent: work.parentId,
-        topic: 'Офис проекта: кто чем занят — обновляется само. 👀 — терминал агента.',
-        permissionOverwrites: [
-          ...work.permissionOverwrites.cache.map((o) => ({
-            id: o.id,
-            type: o.type,
-            allow: new PermissionsBitField(o.allow).remove(send, threads),
-            deny: new PermissionsBitField(o.deny).add(send, threads),
-          })),
-          {
-            id: this.client.user.id,
-            allow: [
-              PermissionsBitField.Flags.ViewChannel,
-              send,
-              PermissionsBitField.Flags.EmbedLinks,
-              PermissionsBitField.Flags.ReadMessageHistory,
-            ],
-          },
-        ],
-      });
-      await channel.setPosition(0, { relative: false }).catch(() => undefined);
-      this.log('office_created', { project: project.id });
-    }
-    project.office = channel;
+    const channel = project.office;
+    if (!channel) return;
     const recent = await channel.messages.fetch({ limit: 20 });
     const board = [...recent.values()].find(
-      (m) => m.author.id === this.client.user?.id && m.embeds[0]?.title?.startsWith('🏢'),
+      (m) =>
+        m.author.id === this.client.user?.id &&
+        (m.embeds[0]?.title?.startsWith('Офис') || m.embeds[0]?.title?.startsWith('🏢')),
     );
     if (board) project.officeMessage = board;
     else delete project.officeMessage;
+    // Старые служебные сообщения бота (кроме доски) убираем, чтобы в офисе была одна доска.
+    for (const message of recent.values())
+      if (
+        message.author.id === this.client.user?.id &&
+        message.id !== board?.id &&
+        !message.webhookId
+      )
+        await message.delete().catch(() => undefined);
   }
 
   private scheduleOffice(project: Project, delay = 2_000): void {
@@ -1236,24 +1406,61 @@ export class Hub {
       void this.renderOfficeBoard(project).catch((error) =>
         this.log('office_error', { project: project.id, error: String(error) }),
       );
-      void this.renderControl().catch((error) =>
-        this.log('control_error', { error: String(error) }),
-      );
     }, delay);
+  }
+
+  /** Сервис запуска человека в проекте (на его компьютере). */
+  private hostFor(
+    project: Project,
+    userId: string,
+  ): { conn: Connection; host: HostState } | undefined {
+    for (const [conn, host] of project.hosts ?? [])
+      if (conn.invite.userId === userId && conn.ws.readyState === 1) return { conn, host };
+    return undefined;
+  }
+
+  /** Сервис запуска, который держит сессию с этим именем. */
+  private hostWith(
+    project: Project,
+    name: string,
+  ): { conn: Connection; host: HostState } | undefined {
+    for (const [conn, host] of project.hosts ?? [])
+      if (conn.ws.readyState === 1 && host.sessions.some((s) => s.name === name))
+        return { conn, host };
+    return undefined;
   }
 
   private officeAgents(project: Project): OfficeAgent[] {
     const lead = this.store.lead(project.id);
-    return [...project.agents.values()].map((agent) => ({
-      name: agent.name,
-      owner: agent.ownerName,
-      harness: agent.harness,
-      ...(agent.role ? { role: agent.role } : {}),
-      lead: agent.name === lead,
-      online: agent.conn !== undefined,
-      ...(agent.status ? { status: agent.status } : {}),
-      ...(agent.statusAt ? { statusAt: agent.statusAt } : {}),
-    }));
+    const out: OfficeAgent[] = [...project.agents.values()].map((agent) => {
+      const managed = this.hostWith(project, agent.name);
+      return {
+        name: agent.name,
+        owner: agent.ownerName,
+        harness: agent.harness,
+        ...(agent.role ? { role: agent.role } : {}),
+        lead: agent.name === lead,
+        online: agent.conn !== undefined,
+        ...(agent.status ? { status: agent.status } : {}),
+        ...(agent.statusAt ? { statusAt: agent.statusAt } : {}),
+        ...(managed ? { managed: true } : {}),
+        ...(agent.harness === 'openrig' ? { rigSeat: true } : {}),
+      };
+    });
+    for (const [conn, host] of project.hosts ?? [])
+      for (const session of host.sessions)
+        if (!project.agents.has(session.name) && !out.some((a) => a.name === session.name))
+          out.push({
+            name: session.name,
+            owner: conn.ownerName,
+            harness: session.harness,
+            ...(session.role ? { role: session.role } : {}),
+            lead: session.name === lead,
+            online: false,
+            managed: true,
+            ...(session.model ? { model: session.model } : {}),
+          });
+    return out;
   }
 
   private rigOf(project: Project): { conn: Connection; rig: OfficeRig } | undefined {
@@ -1265,65 +1472,51 @@ export class Hub {
   private officeComponents(project: Project) {
     const rows: Array<ActionRowBuilder<StringSelectMenuBuilder> | ActionRowBuilder<ButtonBuilder>> =
       [];
-    const peekable = [...project.agents.values()]
+    const agents = this.officeAgents(project)
       .filter((a) => a.name !== 'setup-check')
-      .sort((a, b) => Number(Boolean(b.conn)) - Number(Boolean(a.conn)))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name))
       .slice(0, 25);
-    if (peekable.length > 0)
+    const now = Date.now();
+    if (agents.length > 0)
       rows.push(
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
           new StringSelectMenuBuilder()
             .setCustomId(`office:peek:${project.id}`)
-            .setPlaceholder('👀 Терминал агента…')
+            .setPlaceholder('Что у агента на экране…')
             .addOptions(
-              peekable.map((a) => ({
-                label: `${a.name} · ${a.ownerName}`.slice(0, 100),
+              agents.map((a) => ({
+                label: a.name.slice(0, 100),
                 value: a.name,
-                description: (a.status?.activity ?? (a.conn ? 'в сети' : 'не в сети')).slice(
-                  0,
-                  100,
-                ),
-                emoji:
-                  STATE_ICON[
-                    effectiveState({
-                      name: a.name,
-                      owner: '',
-                      harness: a.harness,
-                      lead: false,
-                      online: a.conn !== undefined,
-                      ...(a.status ? { status: a.status } : {}),
-                    })
-                  ],
+                description: stateText(a, now).slice(0, 100),
+                emoji: STATE_ICON[effectiveState(a)],
               })),
             ),
         ),
       );
     const buttons = [
       new ButtonBuilder()
-        .setCustomId(`office:stopall:${project.id}`)
-        .setLabel('Стоп моих агентов')
-        .setEmoji('🛑')
-        .setStyle(ButtonStyle.Danger),
+        .setCustomId(`office:launch:${project.id}`)
+        .setLabel('Запустить агента')
+        .setStyle(ButtonStyle.Primary),
     ];
     const rig = this.rigOf(project);
-    if (rig) {
-      const running = rig.rig.running > 0;
+    if (rig && rig.rig.running === 0)
       buttons.push(
         new ButtonBuilder()
-          .setCustomId(`rig:${project.id}:${running ? 'rig_down' : 'rig_up'}`)
-          .setLabel(running ? `Остановить риг ${rig.rig.name}` : `Поднять риг ${rig.rig.name}`)
-          .setEmoji(running ? '⏹️' : '▶️')
-          .setStyle(running ? ButtonStyle.Secondary : ButtonStyle.Success),
+          .setCustomId(`rig:${project.id}:rig_up`)
+          .setLabel(`Запустить команду ${rig.rig.name}`)
+          .setStyle(ButtonStyle.Secondary),
       );
-      if (running)
-        buttons.push(
-          new ButtonBuilder()
-            .setCustomId(`rig:${project.id}:rig_restart`)
-            .setLabel('Перезапустить риг')
-            .setEmoji('♻️')
-            .setStyle(ButtonStyle.Secondary),
-        );
-    }
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`office:details:${project.id}`)
+        .setLabel('Подробнее')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`office:manage:${project.id}`)
+        .setLabel('Управление')
+        .setStyle(ButtonStyle.Secondary),
+    );
     rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons));
     return rows;
   }
@@ -1331,10 +1524,11 @@ export class Hub {
   private async renderOfficeBoard(project: Project): Promise<void> {
     const office = project.office;
     if (!office) return;
+    const rig = this.rigOf(project);
     const board = renderOffice(
       project.id,
       this.officeAgents(project),
-      this.rigOf(project) ? [this.rigOf(project)!.rig] : [],
+      rig ? [rig.rig] : [],
       Date.now(),
     );
     const components = this.officeComponents(project);
@@ -1343,11 +1537,9 @@ export class Hub {
     project.officeKey = key;
     const embed = new EmbedBuilder()
       .setTitle(board.title)
-      .setDescription(board.summary)
+      .setDescription(board.description)
       .setColor(board.color)
-      .setFooter({ text: 'обновляется само · 👀 — терминал агента · /peek имя' })
-      .setTimestamp(new Date());
-    if (board.fields.length > 0) embed.addFields(board.fields);
+      .setFooter({ text: 'Обновляется само. Писать агентам — в «чате».' });
     if (project.officeMessage) {
       try {
         await project.officeMessage.edit({ embeds: [embed], components });
@@ -1359,20 +1551,21 @@ export class Hub {
     project.officeMessage = await office.send({ embeds: [embed], components });
   }
 
-  /** Запрос к подключению агента (терминал, клавиша, перезапуск, риг) и ожидание ответа. */
-  private control(
-    agent: AgentEntry,
+  /** Запрос подключению (агенту, адаптеру рига, сервису запуска) и ожидание ответа. */
+  private controlConn(
+    conn: Connection | undefined,
+    agent: string,
     action: ControlAction,
     by: string,
     options: { target?: string; timeoutMs?: number } = {},
   ): Promise<{ ok: boolean; text: string }> {
-    const conn = agent.conn;
-    if (!conn) return Promise.resolve({ ok: false, text: 'агент не в сети' });
+    if (!conn || conn.ws.readyState !== 1)
+      return Promise.resolve({ ok: false, text: 'агент не подключён' });
     const reqId = randomUUID().slice(0, 12);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingControls.delete(reqId);
-        resolve({ ok: false, text: 'подключение агента не ответило (обнови плагин/адаптер)' });
+        resolve({ ok: false, text: 'не ответил вовремя (обнови dis-hive на компьютере агента)' });
       }, options.timeoutMs ?? 20_000);
       this.pendingControls.set(reqId, {
         conn,
@@ -1384,7 +1577,7 @@ export class Hub {
       this.send(conn, {
         t: 'control',
         reqId,
-        agent: agent.name,
+        agent,
         action,
         by,
         ...(options.target ? { target: options.target } : {}),
@@ -1392,57 +1585,113 @@ export class Hub {
     });
   }
 
-  private agentButtons(project: Project, agent: AgentEntry, extra: ControlAction[] = []) {
-    const controls = new Set(agent.status?.controls ?? []);
-    const id = (action: string) => `ctl:${project.id}:${agent.name}:${action}`;
-    const buttons = [
-      new ButtonBuilder()
-        .setCustomId(id('peek'))
-        .setLabel('Обновить экран')
-        .setEmoji('👀')
-        .setStyle(ButtonStyle.Secondary),
-    ];
-    if (controls.has('keys') || extra.includes('enter'))
+  private control(
+    agent: AgentEntry,
+    action: ControlAction,
+    by: string,
+    options: { target?: string; timeoutMs?: number } = {},
+  ): Promise<{ ok: boolean; text: string }> {
+    return this.controlConn(agent.conn, agent.name, action, by, options);
+  }
+
+  /** Кнопки под экраном агента и в карточке «ждёт ответа». Владельцу — управление. */
+  private agentButtons(project: Project, name: string, mode: 'peek' | 'alert' = 'peek') {
+    const agent = project.agents.get(name);
+    const managed = this.hostWith(project, name);
+    const online = Boolean(agent?.conn);
+    const controls = new Set(agent?.status?.controls ?? []);
+    const state = agent?.status?.state;
+    const id = (action: string) => `ctl:${project.id}:${name}:${action}`;
+    const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
+    const dialog = online && state === 'waiting' ? agent?.status?.dialog : undefined;
+    if (dialog && dialog.options.length > 0 && controls.has('keys'))
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          dialog.options.slice(0, 5).map((o, i) =>
+            new ButtonBuilder()
+              .setCustomId(id(`key:${o.key}`))
+              .setLabel(`${o.key}. ${o.label}`.slice(0, 80))
+              .setStyle(i === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+          ),
+        ),
+      );
+    const buttons: ButtonBuilder[] = [];
+    if (mode === 'alert')
       buttons.push(
         new ButtonBuilder()
-          .setCustomId(id('enter'))
-          .setLabel('Enter (да)')
-          .setEmoji('⏎')
-          .setStyle(ButtonStyle.Success),
-        new ButtonBuilder()
-          .setCustomId(id('escape'))
-          .setLabel('Esc (отмена)')
-          .setEmoji('⎋')
+          .setCustomId(id('peek'))
+          .setLabel('Показать экран')
           .setStyle(ButtonStyle.Secondary),
       );
-    if (controls.has('restart') || !agent.conn || extra.includes('restart'))
+    else
+      buttons.push(
+        new ButtonBuilder()
+          .setCustomId(id('peek'))
+          .setLabel('Обновить')
+          .setStyle(ButtonStyle.Secondary),
+      );
+    if (online && controls.has('keys')) {
+      if (state === 'waiting' && !(dialog && dialog.options.length > 0))
+        buttons.push(
+          new ButtonBuilder()
+            .setCustomId(id('enter'))
+            .setLabel('Подтвердить (Enter)')
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(id('escape'))
+            .setLabel('Отменить (Esc)')
+            .setStyle(ButtonStyle.Secondary),
+        );
+      else if (state === 'working' || state === 'compacting')
+        buttons.push(
+          new ButtonBuilder()
+            .setCustomId(id('escape'))
+            .setLabel('Прервать (Esc)')
+            .setStyle(ButtonStyle.Secondary),
+        );
+    }
+    if (managed && !online)
+      buttons.push(
+        new ButtonBuilder()
+          .setCustomId(id('start'))
+          .setLabel('Включить')
+          .setStyle(ButtonStyle.Primary),
+      );
+    if (managed || controls.has('restart') || (mode === 'alert' && state === 'error'))
       buttons.push(
         new ButtonBuilder()
           .setCustomId(id('restart'))
           .setLabel('Перезапустить')
-          .setEmoji('♻️')
           .setStyle(ButtonStyle.Secondary),
       );
-    if (agent.conn)
+    if (mode === 'peek' && managed && online)
       buttons.push(
         new ButtonBuilder()
-          .setCustomId(id('stop'))
-          .setLabel('Стоп')
-          .setEmoji('🛑')
+          .setCustomId(id('shutdown'))
+          .setLabel('Выключить')
           .setStyle(ButtonStyle.Danger),
       );
-    return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(0, 5))];
+    if (mode === 'peek' && managed && !online)
+      buttons.push(
+        new ButtonBuilder()
+          .setCustomId(id('forget'))
+          .setLabel('Убрать из офиса')
+          .setStyle(ButtonStyle.Danger),
+      );
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(0, 5)));
+    return rows;
   }
 
   private async showPeek(
     interaction: ChatInputCommandInteraction | MessageComponentInteraction,
     project: Project,
-    agent: AgentEntry | undefined,
     name: string,
     update = false,
   ): Promise<void> {
     const member = interaction.member as GuildMember | null;
-    if (!agent) {
+    const agent = project.agents.get(name);
+    const managed = this.hostWith(project, name);
+    if (!agent && !managed) {
       await interaction.reply({
         content: `Агента ${name} нет в проекте ${project.id}.`,
         flags: MessageFlags.Ephemeral,
@@ -1451,89 +1700,167 @@ export class Hub {
     }
     if (!(await this.isOperator(member, project.id))) {
       await interaction.reply({
-        content: 'Нужна роль оператора проекта.',
+        content: 'Смотреть экраны агентов могут участники проекта.',
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
     if (update && interaction.isMessageComponent()) await interaction.deferUpdate();
     else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    const result = await this.control(agent, 'peek', interaction.user.username);
-    const state = effectiveState({
-      name: agent.name,
-      owner: agent.ownerName,
-      harness: agent.harness,
-      lead: false,
-      online: agent.conn !== undefined,
-      ...(agent.status ? { status: agent.status } : {}),
-    });
-    const screen = result.text.replace(/```/g, "'''").slice(-1750) || '(пусто)';
-    const meta = [
-      agent.status?.activity,
-      agent.status?.model ? shortModel(agent.status.model) : undefined,
-      agent.status?.subagents ? `🧩 ${agent.status.subagents}` : undefined,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const ownerId = agent?.ownerId ?? managed?.conn.invite.userId;
+    const office = this.officeAgents(project).find((a) => a.name === name);
+    const head = office
+      ? `${STATE_ICON[effectiveState(office)]} **${name}** — ${stateText(office, Date.now())}`
+      : `**${name}**`;
+    let body: string;
+    if (agent?.conn) {
+      const result = await this.control(agent, 'peek', interaction.user.username);
+      const screen = result.text.replace(/```/g, "'''").slice(-1700) || '(пусто)';
+      body = `\`\`\`\n${screen}\n\`\`\`\n-# Экран агента прямо сейчас.`;
+    } else
+      body = managed
+        ? 'Сессия выключена. **Включить** — продолжит тот же разговор; **Убрать из офиса** — забыть её.'
+        : 'Агент не подключён: его сессию запускали вручную в терминале, включить её отсюда нельзя.';
     await interaction.editReply({
-      content: `${STATE_ICON[state]} **${agent.name} · ${agent.ownerName}**${meta ? ` — ${meta}` : ''}\n\`\`\`\n${screen}\n\`\`\``,
-      components: interaction.user.id === agent.ownerId ? this.agentButtons(project, agent) : [],
+      content: `${head}\n${body}`.slice(0, 1990),
+      components: interaction.user.id === ownerId ? this.agentButtons(project, name) : [],
       allowedMentions: { parse: [] },
     });
   }
 
-  /** Кнопки `ctl:<проект>:<агент>:<действие>` — в /peek, тревогах. */
+  private static readonly CONFIRM: Record<string, { ask: string; yes: string }> = {
+    restart: {
+      ask: 'Перезапустить **{name}**? Текущее действие прервётся, разговор сохранится — агент продолжит с того же места.',
+      yes: 'Да, перезапустить',
+    },
+    shutdown: {
+      ask: 'Выключить **{name}**? Сессия завершится. Агент останется в офисе выключенным — включишь кнопкой, разговор сохранится.',
+      yes: 'Да, выключить',
+    },
+    forget: {
+      ask: 'Убрать **{name}** из офиса? Сессия и запись о ней будут удалены; файлы проекта не трогаются.',
+      yes: 'Да, убрать',
+    },
+  };
+
+  /** Кнопки `ctl:<проект>:<агент>:<действие>[:<аргумент>]` — под экраном и в карточках. */
   private async onAgentControl(interaction: ButtonInteraction): Promise<void> {
-    const [, projectId = '', name = '', action = ''] = interaction.customId.split(':');
+    const [, projectId = '', name = '', action = '', arg = ''] = interaction.customId.split(':');
     const project = this.projects.get(projectId);
     const agent = project?.agents.get(name);
-    if (!project || !agent) {
-      await interaction.reply({ content: 'Агента уже нет.', flags: MessageFlags.Ephemeral });
+    const managed = project ? this.hostWith(project, name) : undefined;
+    if (!project || (!agent && !managed)) {
+      await interaction.reply({ content: 'Этого агента уже нет.', flags: MessageFlags.Ephemeral });
       return;
     }
     if (action === 'peek') {
       await this.showPeek(
         interaction,
         project,
-        agent,
         name,
         interaction.message.flags.has(MessageFlags.Ephemeral),
       );
       return;
     }
-    if (interaction.user.id !== agent.ownerId) {
+    const ownerId = agent?.ownerId ?? managed?.conn.invite.userId;
+    if (interaction.user.id !== ownerId) {
       await interaction.reply({
-        content: `Управляет агентом его владелец (${agent.ownerName}).`,
+        content: `Управляет агентом его владелец (${agent?.ownerName ?? managed?.conn.ownerName}).`,
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
     const by = interaction.user.username;
-    if (action === 'stop') {
+    const confirm = Hub.CONFIRM[action];
+    if (confirm && arg !== 'yes') {
+      await interaction.reply({
+        content: confirm.ask.replace('{name}', name),
+        components: [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`ctl:${projectId}:${name}:${action}:yes`)
+              .setLabel(confirm.yes)
+              .setStyle(action === 'restart' ? ButtonStyle.Primary : ButtonStyle.Danger),
+          ),
+        ],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const fromAlert = !interaction.message.flags.has(MessageFlags.Ephemeral);
+    const done = async (text: string) => {
+      if (fromAlert && agent?.alert?.id === interaction.message.id) {
+        delete agent.alert;
+        await interaction.update({
+          content: `~~${interaction.message.content.split('\n')[0]}~~\n${text}`.slice(0, 1990),
+          components: [],
+          allowedMentions: { parse: [] },
+        });
+      } else if (interaction.deferred || interaction.replied) await interaction.editReply(text);
+      else await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
+    };
+    if (action === 'stop' && agent) {
       this.stopAgent(agent, by, 'session');
-      void this.audit(`🛑 стоп **${agent.name}** (${by})`);
-      await interaction.reply({
-        content: `🛑 Стоп отправлен ${agent.name}.`,
-        flags: MessageFlags.Ephemeral,
+      void this.audit(`прервать: **${name}** (${by})`);
+      await done(`${name}: попросил прервать работу.`);
+      return;
+    }
+    if (action === 'key' && !agent?.conn && managed) {
+      const result = await this.controlConn(managed.conn, name, 'key', by, { target: arg });
+      const label =
+        managed.host.sessions
+          .find((s) => s.name === name)
+          ?.dialog?.options.find((o) => o.key === arg)?.label ?? arg;
+      void this.audit(`ответ при запуске **${name}**: ${label} (${by})`);
+      if (!result.ok) {
+        await interaction.reply({
+          content: `Не вышло: ${result.text}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      this.hostAlerts.delete(`${project.id}/${name}`);
+      await interaction.update({
+        content: `~~${interaction.message.content.split('\n')[0]}~~\n✅ ${label} — ${by}`.slice(
+          0,
+          1990,
+        ),
+        components: [],
+        allowedMentions: { parse: [] },
       });
       return;
     }
-    if (action === 'enter' || action === 'escape') {
-      const result = await this.control(agent, action, by);
-      void this.audit(
-        `${action === 'enter' ? '⏎ Enter' : '⎋ Esc'} в терминал **${agent.name}** (${by})`,
-      );
-      await interaction.reply({
-        content: result.ok
-          ? `${action === 'enter' ? '⏎' : '⎋'} нажато у ${agent.name}.`
-          : `Не вышло: ${result.text}`,
-        flags: MessageFlags.Ephemeral,
-      });
+    if ((action === 'enter' || action === 'escape' || action === 'key') && agent) {
+      const result = await this.control(agent, action, by, action === 'key' ? { target: arg } : {});
+      const label =
+        action === 'key'
+          ? (agent.status?.dialog?.options.find((o) => o.key === arg)?.label ?? arg)
+          : action === 'enter'
+            ? 'подтверждено'
+            : 'отменено';
+      void this.audit(`ответ в терминал **${name}**: ${label} (${by})`);
+      await done(result.ok ? `✅ ${label} — ${by}` : `Не вышло: ${result.text}`);
       return;
     }
-    if (action === 'restart') {
-      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      // Сам агент жив — перезапускается сам; упал — поднимает его другая сессия того же владельца.
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (managed && ['start', 'restart', 'shutdown', 'forget'].includes(action)) {
+      const result =
+        action === 'start'
+          ? await this.controlConn(managed.conn, name, 'launch', by, {
+              target: JSON.stringify({ name, harness: 'claude' }),
+              timeoutMs: 60_000,
+            })
+          : await this.controlConn(managed.conn, name, action as ControlAction, by, {
+              target: name,
+              timeoutMs: 60_000,
+            });
+      void this.audit(`${action} **${name}** (${by}): ${result.ok ? 'ок' : result.text}`);
+      await interaction.editReply(result.ok ? `${result.text}.` : `Не вышло: ${result.text}`);
+      this.scheduleOffice(project, 1000);
+      return;
+    }
+    if (action === 'restart' && agent) {
+      // Отдел без сервиса запуска: живой перезапускается сам, упавшего поднимает сессия владельца.
       const helper = agent.conn
         ? agent
         : [...project.agents.values()].find(
@@ -1541,38 +1868,283 @@ export class Hub {
           );
       if (!helper) {
         await interaction.editReply(
-          'Некому перезапустить: нет живой сессии владельца с dis-hive в этом проекте.',
+          'Перезапустить отсюда нельзя: эту сессию запускали вручную в терминале. Запускай агентов кнопкой «Запустить агента» — тогда ими можно управлять из Discord.',
         );
         return;
       }
-      const result = await this.control(helper, 'restart', by, {
-        target: agent.name,
-        timeoutMs: 90_000,
-      });
-      void this.audit(`♻️ перезапуск **${agent.name}** (${by}): ${result.ok ? 'ок' : result.text}`);
+      const result = await this.control(helper, 'restart', by, { target: name, timeoutMs: 90_000 });
+      void this.audit(`перезапуск **${name}** (${by}): ${result.ok ? 'ок' : result.text}`);
       await interaction.editReply(
-        result.ok
-          ? `♻️ ${agent.name}: ${result.text || 'перезапускаю'}`
-          : `Не вышло: ${result.text}`,
+        result.ok ? `${result.text || 'перезапускаю'}.` : `Не вышло: ${result.text}`,
       );
+      return;
     }
+    await interaction.editReply('Это действие сейчас недоступно.');
   }
 
-  /** Кнопки рига: `rig:<проект>:rig_up|rig_down|rig_restart`. */
+  /** «Запустить агента»: выбор, кого запускать (новый или выключенный). */
+  private async onLaunchButton(interaction: ButtonInteraction, project: Project): Promise<void> {
+    if (!(await this.isOperator(interaction.member as GuildMember | null, project.id))) {
+      await interaction.reply({
+        content: 'Запускать агентов могут участники проекта.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const host = this.hostFor(project, interaction.user.id);
+    if (!host) {
+      await interaction.reply({
+        content: [
+          'Агенты запускаются на твоём компьютере, а там сейчас не работает сервис dis-hive.',
+          'Включи его один раз командой `dis-hive up` — дальше он стартует сам при входе в систему.',
+        ].join('\n'),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (!host.host.info.canLaunch) {
+      await interaction.reply({
+        content: `На твоём компьютере запуск недоступен: ${host.host.info.why ?? 'нет tmux'}.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const stopped = host.host.sessions.filter((s) => !s.running).slice(0, 10);
+    const options = [
+      { label: 'Claude Opus', value: 'claude:opus', description: 'Главный агент и сложные задачи' },
+      {
+        label: 'Claude Sonnet',
+        value: 'claude:sonnet',
+        description: 'Обычная работа — оптимально',
+      },
+      {
+        label: 'Claude Haiku',
+        value: 'claude:haiku',
+        description: 'Быстрые простые задачи, дёшево',
+      },
+      { label: 'Codex (ChatGPT)', value: 'codex:', description: 'Агент на подписке ChatGPT' },
+      ...stopped.map((s) => ({
+        label: `Включить снова: ${s.name}`.slice(0, 100),
+        value: `again:${s.name}`,
+        description: 'Продолжит тот же разговор',
+      })),
+    ];
+    await interaction.reply({
+      content: 'Кого запустить? Агент начнёт работу в папке проекта на твоём компьютере.',
+      components: [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(`launchpick:${project.id}`)
+            .setPlaceholder('Выбери агента…')
+            .addOptions(options),
+        ),
+      ],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  private async onLaunchPick(
+    interaction: StringSelectMenuInteraction,
+    project: Project,
+  ): Promise<void> {
+    const value = interaction.values[0] ?? '';
+    const host = this.hostFor(project, interaction.user.id);
+    if (!host) {
+      await interaction.update({
+        content: 'Сервис dis-hive на твоём компьютере отключился.',
+        components: [],
+      });
+      return;
+    }
+    if (value.startsWith('again:')) {
+      const name = value.slice('again:'.length);
+      await interaction.update({ content: `Включаю **${name}**…`, components: [] });
+      const result = await this.controlConn(host.conn, name, 'launch', interaction.user.username, {
+        target: JSON.stringify({ name, harness: 'claude' }),
+        timeoutMs: 60_000,
+      });
+      void this.audit(
+        `включить **${name}** (${interaction.user.username}): ${result.ok ? 'ок' : result.text}`,
+      );
+      await interaction.editReply({
+        content: result.ok
+          ? `${result.text}. Через полминуты он появится в офисе.`
+          : `Не вышло: ${result.text}`,
+      });
+      this.scheduleOffice(project, 1000);
+      return;
+    }
+    const [harness = 'claude', model = ''] = value.split(':');
+    const lead = this.store.lead(project.id);
+    const names = new Set([...project.agents.keys(), ...host.host.sessions.map((s) => s.name)]);
+    let suggestion = lead ? (harness === 'codex' ? 'codex' : 'helper') : 'lead';
+    for (let n = 2; names.has(suggestion); n += 1)
+      suggestion = `${suggestion.replace(/-\d+$/, '')}-${n}`;
+    const modal = new ModalBuilder()
+      .setCustomId(`launchform:${project.id}:${harness}:${model}`)
+      .setTitle('Запуск агента')
+      .addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId('name')
+            .setLabel('Имя (латиница, так его зовут в чате)')
+            .setStyle(TextInputStyle.Short)
+            .setMinLength(2)
+            .setMaxLength(40)
+            .setValue(suggestion)
+            .setRequired(true),
+        ),
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId('cwd')
+            .setLabel('Папка проекта на твоём компьютере')
+            .setStyle(TextInputStyle.Short)
+            .setMaxLength(500)
+            .setPlaceholder('/Users/me/projects/game')
+            .setValue(host.host.info.cwd ?? '')
+            .setRequired(!host.host.info.cwd),
+        ),
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId('task')
+            .setLabel('Что сделать (можно пусто — напишешь в чате)')
+            .setStyle(TextInputStyle.Paragraph)
+            .setMaxLength(2000)
+            .setRequired(false),
+        ),
+      );
+    await interaction.showModal(modal);
+  }
+
+  private async onModal(interaction: ModalSubmitInteraction): Promise<void> {
+    const [kind, projectId = '', harness = 'claude', model = ''] = interaction.customId.split(':');
+    if (kind !== 'launchform') return;
+    const project = this.projects.get(projectId);
+    const host = project ? this.hostFor(project, interaction.user.id) : undefined;
+    if (!project || !host) {
+      await interaction.reply({
+        content: 'Сервис dis-hive на твоём компьютере отключился.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const name = interaction.fields.getTextInputValue('name').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{1,39}$/.test(name)) {
+      await interaction.reply({
+        content: `Имя «${name}» не подходит: латиница, цифры, точка, дефис, подчёркивание; 2–40 символов.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (project.agents.get(name)?.conn) {
+      await interaction.reply({
+        content: `**${name}** уже работает.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const isLead = !this.store.lead(project.id);
+    const request: LaunchRequest = {
+      name,
+      harness: harness === 'codex' ? 'codex' : 'claude',
+      ...(model ? { model } : {}),
+      lead: isLead,
+      ...(interaction.fields.getTextInputValue('cwd').trim()
+        ? { cwd: interaction.fields.getTextInputValue('cwd').trim() }
+        : {}),
+      ...(interaction.fields.getTextInputValue('task').trim()
+        ? { task: interaction.fields.getTextInputValue('task').trim() }
+        : {}),
+    };
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const result = await this.controlConn(host.conn, name, 'launch', interaction.user.username, {
+      target: JSON.stringify(request),
+      timeoutMs: 60_000,
+    });
+    if (result.ok && isLead) this.store.setLead(project.id, name);
+    void this.audit(
+      `запуск **${name}** (${harness}${model ? ` ${model}` : ''}, ${interaction.user.username}): ${result.ok ? 'ок' : result.text}`,
+    );
+    await interaction.editReply(
+      result.ok
+        ? [
+            `Запускаю **${name}**: ${result.text}.`,
+            'Через полминуты он появится в офисе и поздоровается в чате.',
+            isLead
+              ? 'Он главный: сообщения в чате без адресата уходят ему.'
+              : `Писать ему — в чате, упомянув **${name}**.`,
+            `Если он о чём-то спросит (например, доверять ли папке) — карточка придёт в ${project.channels.decisions ? `<#${project.channels.decisions.id}>` : '«решения»'}.`,
+          ].join('\n')
+        : `Не вышло: ${result.text}`,
+    );
+    this.scheduleOffice(project, 1000);
+  }
+
+  /** «Управление»: действия, которые что-то останавливают, — с объяснением. */
+  private async onManage(interaction: ButtonInteraction, project: Project): Promise<void> {
+    const lines = [
+      '**Прервать работу моих агентов** — все твои агенты в проекте бросят текущее дело и коротко отчитаются в чате. Сессии не выключаются.',
+    ];
+    const buttons = [
+      new ButtonBuilder()
+        .setCustomId(`office:stopall:${project.id}`)
+        .setLabel('Прервать работу моих агентов')
+        .setStyle(ButtonStyle.Secondary),
+    ];
+    const rig = this.rigOf(project);
+    if (rig) {
+      const running = rig.rig.running > 0;
+      if (running) {
+        lines.push(
+          `**Перезапустить команду ${rig.rig.name}** — все места OpenRig перезапустятся и продолжат свои разговоры.`,
+          `**Выключить команду ${rig.rig.name}** — все места OpenRig завершат работу; разговоры сохранятся до следующего запуска.`,
+        );
+        buttons.push(
+          new ButtonBuilder()
+            .setCustomId(`rig:${project.id}:rig_restart`)
+            .setLabel(`Перезапустить команду ${rig.rig.name}`)
+            .setStyle(ButtonStyle.Secondary),
+          new ButtonBuilder()
+            .setCustomId(`rig:${project.id}:rig_down`)
+            .setLabel(`Выключить команду ${rig.rig.name}`)
+            .setStyle(ButtonStyle.Danger),
+        );
+      } else {
+        lines.push(`**Запустить команду ${rig.rig.name}** — поднимет все места OpenRig.`);
+        buttons.push(
+          new ButtonBuilder()
+            .setCustomId(`rig:${project.id}:rig_up`)
+            .setLabel(`Запустить команду ${rig.rig.name}`)
+            .setStyle(ButtonStyle.Primary),
+        );
+      }
+    }
+    lines.push(
+      '',
+      'Отдельного агента включают, перезапускают и выключают из его экрана: меню «Что у агента на экране» на доске.',
+    );
+    await interaction.reply({
+      content: lines.join('\n'),
+      components: [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  /** Кнопки команды OpenRig: `rig:<проект>:rig_up|rig_down|rig_restart[:yes]`. */
   private async onRigButton(interaction: ButtonInteraction): Promise<void> {
     const [, projectId = '', action = '', confirmed] = interaction.customId.split(':');
     const project = this.projects.get(projectId);
     const rig = project ? this.rigOf(project) : undefined;
     if (!project || !rig) {
       await interaction.reply({
-        content: 'Адаптер рига не в сети.',
+        content: 'Связи с OpenRig сейчас нет (сервис dis-hive для команды не запущен).',
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
     if (interaction.user.id !== rig.conn.invite.userId) {
       await interaction.reply({
-        content: `Ригом управляет его владелец (${rig.conn.invite.userName}).`,
+        content: `Командой управляет её владелец (${rig.conn.ownerName}).`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -1582,12 +2154,12 @@ export class Hub {
         (a) => a.conn === rig.conn && a.status?.state === 'working',
       );
       await interaction.reply({
-        content: `${action === 'rig_down' ? 'Остановить' : 'Перезапустить'} риг **${rig.rig.name}**?${busy.length ? ` Сейчас работают: ${busy.map((a) => a.name).join(', ')} — незавершённый ход прервётся.` : ''} Разговоры мест сохранятся (снапшот OpenRig).`,
+        content: `${action === 'rig_down' ? 'Выключить' : 'Перезапустить'} команду **${rig.rig.name}**?${busy.length ? ` Сейчас работают: ${busy.map((a) => a.name).join(', ')} — начатое действие прервётся.` : ''} Разговоры мест сохранятся.`,
         components: [
           new ActionRowBuilder<ButtonBuilder>().addComponents(
             new ButtonBuilder()
               .setCustomId(`rig:${projectId}:${action}:yes`)
-              .setLabel(action === 'rig_down' ? 'Да, остановить' : 'Да, перезапустить')
+              .setLabel(action === 'rig_down' ? 'Да, выключить' : 'Да, перезапустить')
               .setStyle(ButtonStyle.Danger),
           ),
         ],
@@ -1599,39 +2171,42 @@ export class Hub {
       .map((n) => project.agents.get(n))
       .find((a) => a?.conn === rig.conn);
     if (!first) {
-      await interaction.reply({ content: 'У адаптера нет мест.', flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: 'В команде нет мест.', flags: MessageFlags.Ephemeral });
       return;
     }
     const verb =
-      { rig_up: 'поднимаю', rig_down: 'останавливаю', rig_restart: 'перезапускаю' }[action] ??
-      action;
+      { rig_up: 'Запускаю', rig_down: 'Выключаю', rig_restart: 'Перезапускаю' }[action] ?? action;
     await interaction.reply({
-      content: `🛠 ${verb} риг **${rig.rig.name}** — ${interaction.user.username}…`,
+      content: `${verb} команду **${rig.rig.name}**… это займёт до пары минут.`,
+      flags: MessageFlags.Ephemeral,
     });
     const result = await this.control(first, action as ControlAction, interaction.user.username, {
       timeoutMs: 10 * 60_000,
     });
     void this.audit(
-      `🛠 риг ${rig.rig.name}: ${action} (${interaction.user.username}) — ${result.ok ? 'ок' : 'ошибка'}`,
+      `команда ${rig.rig.name}: ${action} (${interaction.user.username}) — ${result.ok ? 'ок' : 'ошибка'}`,
     );
-    const out = result.text.replace(/```/g, "'''").slice(-1500);
+    const out = result.text.replace(/```/g, "'''").slice(-1200);
     await interaction.editReply({
-      content:
-        `${result.ok ? '✅' : '❌'} риг **${rig.rig.name}**: ${verb.replace(/ю$/, 'ено')}${out ? `\n\`\`\`\n${out}\n\`\`\`` : ''}`.slice(
-          0,
-          1990,
-        ),
+      content: (result.ok
+        ? `Готово: команда **${rig.rig.name}** ${{ rig_up: 'запущена', rig_down: 'выключена', rig_restart: 'перезапущена' }[action] ?? ''}.`
+        : `Не вышло.${out ? `\n\`\`\`\n${out}\n\`\`\`` : ''}`
+      ).slice(0, 1990),
     });
     this.scheduleOffice(project, 0);
   }
 
   private async onSelect(interaction: StringSelectMenuInteraction): Promise<void> {
     const [kind, action, projectId = ''] = interaction.customId.split(':');
+    if (kind === 'launchpick') {
+      const project = this.projects.get(action ?? '');
+      if (project) await this.onLaunchPick(interaction, project);
+      return;
+    }
     if (kind !== 'office' || action !== 'peek') return;
     const project = this.projects.get(projectId);
-    const name = interaction.values[0] ?? '';
     if (!project) return;
-    await this.showPeek(interaction, project, project.agents.get(name), name);
+    await this.showPeek(interaction, project, interaction.values[0] ?? '');
   }
 
   private async stopMine(interaction: ButtonInteraction, projectId: string): Promise<void> {
@@ -1639,7 +2214,7 @@ export class Hub {
     const member = interaction.member as GuildMember | null;
     if (!project || !(await this.isOperator(member, projectId))) {
       await interaction.reply({
-        content: 'Нет права на стоп в этом проекте.',
+        content: 'Это могут участники проекта.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -1649,15 +2224,17 @@ export class Hub {
     );
     for (const agent of targets) this.stopAgent(agent, interaction.user.username, 'project');
     void this.audit(
-      `🛑 стоп всех своих (${interaction.user.username}, ${projectId}): ${targets.map((a) => a.name).join(', ') || '—'}`,
+      `прервать всех своих (${interaction.user.username}, ${projectId}): ${targets.map((a) => a.name).join(', ') || '—'}`,
     );
     await interaction.reply({
-      content: `🛑 Стоп: ${targets.map((a) => a.name).join(', ') || 'своих агентов в сети нет'}.`,
+      content: targets.length
+        ? `Попросил прервать работу: ${targets.map((a) => a.name).join(', ')}.`
+        : 'Твоих агентов сейчас нет в сети.',
       flags: MessageFlags.Ephemeral,
     });
   }
 
-  /** Тревога в decisions: агент ждёт человека в терминале или упал. */
+  /** Карточка в «решениях»: агент ждёт ответа в терминале или упал. Снимается сама. */
   private async raiseAlert(
     project: Project,
     agent: AgentEntry,
@@ -1672,141 +2249,145 @@ export class Hub {
       const message = await channel.messages.fetch(alert.id).catch(() => null);
       if (message)
         await message.edit({
-          content: `~~${message.content.split('\n')[0]}~~ ✅ продолжил`,
+          content: `~~${message.content.split('\n')[0]}~~\n✅ продолжил работу`,
           components: [],
+          allowedMentions: { parse: [] },
         });
       return;
     }
-    if (agent.alert && Date.now() - agent.alert.at < 120_000) return;
-    const reason = agent.status?.reason ? `: ${agent.status.reason}` : '';
+    if (agent.alert && Date.now() - agent.alert.at < 60_000) return;
+    const dialog = agent.status?.dialog;
+    const quote = dialog?.question
+      ? `\n${dialog.question
+          .split('\n')
+          .map((l) => `> ${l}`)
+          .join('\n')}`
+      : agent.status?.reason
+        ? `\n> ${agent.status.reason}`
+        : '';
     const head =
       kind === 'waiting'
-        ? `⚠️ **${agent.name} · ${agent.ownerName}** ждёт тебя в терминале (<@${agent.ownerId}>)${reason}`
-        : `💥 **${agent.name} · ${agent.ownerName}** упал (<@${agent.ownerId}>)${reason}`;
+        ? `🟡 **${agent.name}** ждёт твоего ответа в терминале (<@${agent.ownerId}>)`
+        : `🔴 **${agent.name}** упал (<@${agent.ownerId}>)`;
     const sent = await channel.send({
-      content: head.slice(0, 1900),
-      components: this.agentButtons(project, agent, kind === 'error' ? ['restart'] : []),
+      content: `${head}${quote}`.slice(0, 1900),
+      components: this.agentButtons(project, agent.name, 'alert'),
       allowedMentions: { users: [agent.ownerId] },
     });
     agent.alert = { id: sent.id, at: Date.now() };
     void this.audit(
-      `${kind === 'waiting' ? '⚠️ ждёт' : '💥 упал'}: **${agent.name}** (${project.id})${reason}`,
+      `${kind === 'waiting' ? 'ждёт ответа' : 'упал'}: **${agent.name}** (${project.id})`,
     );
   }
 
+  /** Карточки вопросов сессий, которые ещё не подключились (доверие папке и т.п.). */
+  private readonly hostAlerts = new Map<string, { id: string; question: string }>();
+
+  private async hostDialogs(
+    project: Project,
+    conn: Connection,
+    sessions: ManagedSessionInfo[],
+  ): Promise<void> {
+    const channel = project.channels.decisions ?? project.channels.work;
+    if (!channel) return;
+    for (const session of sessions) {
+      const key = `${project.id}/${session.name}`;
+      const alert = this.hostAlerts.get(key);
+      const dialog = project.agents.get(session.name)?.conn ? undefined : session.dialog;
+      if (alert && (!dialog || dialog.question !== alert.question)) {
+        this.hostAlerts.delete(key);
+        const message = await channel.messages.fetch(alert.id).catch(() => null);
+        if (message?.components.length)
+          await message.edit({
+            content: `~~${message.content.split('\n')[0]}~~\n✅ ответ дан`,
+            components: [],
+            allowedMentions: { parse: [] },
+          });
+      }
+      if (!dialog || this.hostAlerts.has(key)) continue;
+      const quote = dialog.question
+        .split('\n')
+        .map((l) => `> ${l}`)
+        .join('\n');
+      const buttons = dialog.options.slice(0, 5).map((o, i) =>
+        new ButtonBuilder()
+          .setCustomId(`ctl:${project.id}:${session.name}:key:${o.key}`)
+          .setLabel(o.label.slice(0, 80))
+          .setStyle(i === 0 ? ButtonStyle.Secondary : ButtonStyle.Primary),
+      );
+      const sent = await channel.send({
+        content:
+          `🟡 **${session.name}** запускается и спрашивает (<@${conn.invite.userId}>)\n${quote}`.slice(
+            0,
+            1900,
+          ),
+        components: buttons.length
+          ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)]
+          : [],
+        allowedMentions: { users: [conn.invite.userId] },
+      });
+      this.hostAlerts.set(key, { id: sent.id, question: dialog.question });
+    }
+  }
+
+  private scheduleLimits(delay = 3_000): void {
+    if (this.limits.timer) return;
+    this.limits.timer = setTimeout(() => {
+      delete this.limits.timer;
+      void this.renderLimitsPanel().catch((error) =>
+        this.log('limits_error', { error: String(error) }),
+      );
+    }, delay);
+  }
+
+  /** Показывает ли человек свои лимиты: решил сам, иначе — только владелец сервера. */
+  private sharesUsage(userId: string): boolean {
+    return this.store.shareUsage(userId) ?? userId === this.guild?.ownerId;
+  }
+
+  private async renderLimitsPanel(): Promise<void> {
+    const channel = this.limits.channel;
+    if (!channel) return;
+    const entries = [...this.limits.byUser.entries()];
+    const shown = entries.filter(([id]) => this.sharesUsage(id)).map(([, p]) => p);
+    const content = renderLimits(
+      shown,
+      entries.length - shown.length,
+      Math.floor(Date.now() / 1000),
+    );
+    const components = [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId('limits:show')
+          .setLabel('Показывать мои')
+          .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+          .setCustomId('limits:hide')
+          .setLabel('Скрыть мои')
+          .setStyle(ButtonStyle.Secondary),
+      ),
+    ];
+    if (content === this.limits.key && this.limits.message) return;
+    this.limits.key = content;
+    if (this.limits.message) {
+      try {
+        await this.limits.message.edit({ content, components, allowedMentions: { parse: [] } });
+        return;
+      } catch {
+        delete this.limits.message;
+      }
+    }
+    this.limits.message = await channel.send({
+      content,
+      components,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   private async audit(text: string): Promise<void> {
-    await this.common.audit
+    await this.journal
       ?.send({ content: `${text}`.slice(0, 1900), allowedMentions: { parse: [] } })
       .catch(() => undefined);
-  }
-
-  /** `#control`: пульт по всем проектам — стоп своих, риг. */
-  private async renderControl(): Promise<void> {
-    const channel = this.common.control;
-    if (!channel) return;
-    const projects = [...this.projects.values()].slice(0, 5);
-    const rows = projects.map((project) => {
-      const buttons = [
-        new ButtonBuilder()
-          .setCustomId(`office:stopall:${project.id}`)
-          .setLabel(`Стоп моих: ${project.id}`.slice(0, 80))
-          .setEmoji('🛑')
-          .setStyle(ButtonStyle.Danger),
-      ];
-      const rig = this.rigOf(project);
-      if (rig) {
-        const running = rig.rig.running > 0;
-        buttons.push(
-          new ButtonBuilder()
-            .setCustomId(`rig:${project.id}:${running ? 'rig_down' : 'rig_up'}`)
-            .setLabel(`${running ? 'Остановить' : 'Поднять'} риг ${rig.rig.name}`)
-            .setEmoji(running ? '⏹️' : '▶️')
-            .setStyle(running ? ButtonStyle.Secondary : ButtonStyle.Success),
-        );
-      }
-      return new ActionRowBuilder<ButtonBuilder>().addComponents(buttons);
-    });
-    const lines = projects.map((project) => {
-      const agents = this.officeAgents(project);
-      const working = agents.filter((a) => effectiveState(a) === 'working').length;
-      const waiting = agents.filter((a) => effectiveState(a) === 'waiting').length;
-      const online = agents.filter((a) => effectiveState(a) !== 'offline').length;
-      return `**${project.id}** — в сети ${online}, работают ${working}${waiting ? `, ⚠️ ждут ${waiting}` : ''}${project.office ? ` · <#${project.office.id}>` : ''}`;
-    });
-    const embed = new EmbedBuilder()
-      .setTitle('🎛 Пульт dis-hive')
-      .setDescription(lines.join('\n') || 'проектов нет')
-      .setColor(0x5865f2)
-      .setFooter({ text: '🛑 останавливает только твоих агентов · риг — владелец рига' });
-    const key = JSON.stringify([lines, rows.map((r) => r.toJSON())]);
-    if (key === this.panels.controlKey && this.panels.control) return;
-    this.panels.controlKey = key;
-    if (!this.panels.control) {
-      const recent = await channel.messages.fetch({ limit: 20 });
-      const found = [...recent.values()].find(
-        (m) => m.author.id === this.client.user?.id && m.embeds[0]?.title?.startsWith('🎛'),
-      );
-      if (found) this.panels.control = found;
-    }
-    if (this.panels.control) {
-      try {
-        await this.panels.control.edit({ embeds: [embed], components: rows });
-        return;
-      } catch {
-        delete this.panels.control;
-      }
-    }
-    this.panels.control = await channel.send({ embeds: [embed], components: rows });
-  }
-
-  /** `#usage`: модель, контекст и вывод по агентам — из статусов. */
-  private async renderUsage(): Promise<void> {
-    const channel = this.common.usage;
-    if (!channel) return;
-    const blocks: string[] = [];
-    for (const project of this.projects.values()) {
-      const rows = [...project.agents.values()]
-        .filter((a) => a.status && a.name !== 'setup-check')
-        .map((a) => {
-          const s = a.status!;
-          const ctx =
-            s.contextPct !== undefined
-              ? `${Math.round(s.contextPct)}%`
-              : s.contextTokens
-                ? `${Math.round(s.contextTokens / 1000)}k`
-                : '—';
-          const out = s.outputTokens ? `${Math.round(s.outputTokens / 1000)}k` : '—';
-          return `${a.name.padEnd(22).slice(0, 22)} ${(s.model ? shortModel(s.model) : '—').padEnd(12).slice(0, 12)} ${ctx.padStart(6)} ${out.padStart(6)} ${a.ownerName}`;
-        });
-      if (rows.length === 0) continue;
-      blocks.push(
-        `**${project.id}**\n\`\`\`\n${'агент'.padEnd(22)} ${'модель'.padEnd(12)} ${'контекст'.padStart(6)} ${'вывод'.padStart(6)} владелец\n${rows.join('\n')}\n\`\`\``,
-      );
-    }
-    const content =
-      `📊 **Расход** · ${new Date().toISOString().slice(11, 16)} UTC — контекст по последнему ответу, вывод — токены ответа за видимую сессию\n\n${blocks.join('\n') || 'статусов пока нет'}`.slice(
-        0,
-        1990,
-      );
-    const key = content.replace(/\d\d:\d\d UTC/, '');
-    if (key === this.panels.usageKey && this.panels.usage) return;
-    this.panels.usageKey = key;
-    if (!this.panels.usage) {
-      const recent = await channel.messages.fetch({ limit: 20 });
-      const found = [...recent.values()].find(
-        (m) => m.author.id === this.client.user?.id && m.content.startsWith('📊'),
-      );
-      if (found) this.panels.usage = found;
-    }
-    if (this.panels.usage) {
-      try {
-        await this.panels.usage.edit({ content });
-        return;
-      } catch {
-        delete this.panels.usage;
-      }
-    }
-    this.panels.usage = await channel.send({ content, allowedMentions: { parse: [] } });
   }
 
   // ── WebSocket ─────────────────────────────────────────────────────────────
@@ -1856,6 +2437,7 @@ export class Hub {
         }
       }
       conn.project.rigs?.delete(conn);
+      conn.project.hosts?.delete(conn);
       this.forgetLater(conn.project, [...conn.agents]);
       this.scheduleOffice(conn.project);
     });
@@ -1878,7 +2460,8 @@ export class Hub {
     // Подпись агентов — ник в Discord, а не имя токена («owner» у выданных из CLI).
     const member = await this.guild?.members.fetch(invite.userId).catch(() => null);
     const ownerName = member?.displayName ?? invite.userName;
-    const conn: Connection = { ws, invite, project, agents: new Set(), alive: true };
+    const conn: Connection = { ws, invite, project, agents: new Set(), alive: true, ownerName };
+    if (hello.host) (project.hosts ??= new Map()).set(conn, { info: hello.host, sessions: [] });
     this.connections.set(ws, conn);
     const hands: string[] = [];
     for (const original of hello.agents) {
@@ -1941,20 +2524,6 @@ export class Hub {
     });
     this.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
     this.scheduleOffice(project);
-    const announced = [...conn.agents].filter(
-      (name) => name !== 'setup-check' && !hands.includes(name),
-    );
-    const lead = this.store.lead(project.id);
-    if (announced.length > 0 && project.channels.work) {
-      const names = announced.map((a) => {
-        const entry = project.agents.get(a);
-        return `**${a}**${a === lead ? ' 👂' : ''}${entry?.open ? ' (открыт для задач операторов)' : ''}`;
-      });
-      await project.channels.work.send({
-        content: `🟢 ${names.join(', ')} · ${ownerName} — онлайн`,
-        allowedMentions: { parse: [] },
-      });
-    }
   }
 
   private owns(conn: Connection, agent: string): AgentEntry {
@@ -1975,7 +2544,9 @@ export class Hub {
         return;
       case 'post': {
         const agent = this.owns(conn, msg.agent);
-        const channel = project.channels[msg.channel ?? 'work'] ?? project.channels.work;
+        const channel =
+          project.channels[msg.channel === 'decisions' ? 'decisions' : 'work'] ??
+          project.channels.work;
         if (!channel) throw new Error('нет канала проекта');
         let threadId: string | undefined;
         if (!msg.channel) {
@@ -2012,7 +2583,7 @@ export class Hub {
           ),
         );
         await channel.send({
-          content: `❔ **${agent.name} · ${agent.ownerName}** спрашивает (отвечает <@${agent.ownerId}>):\n${msg.question}`,
+          content: `❔ **${agent.name}** спрашивает (<@${agent.ownerId}>):\n${msg.question}`,
           components: [row],
           allowedMentions: { users: [agent.ownerId] },
         });
@@ -2034,20 +2605,18 @@ export class Hub {
           new ButtonBuilder()
             .setCustomId(`perm:${key}:allow`)
             .setLabel('Разрешить')
-            .setEmoji('✅')
-            .setStyle(ButtonStyle.Success),
+            .setStyle(ButtonStyle.Primary),
           new ButtonBuilder()
-            .setCustomId(`perm:${key}:stop`)
-            .setLabel('Стоп')
-            .setEmoji('🛑')
-            .setStyle(ButtonStyle.Danger),
+            .setCustomId(`perm:${key}:deny`)
+            .setLabel('Запретить')
+            .setStyle(ButtonStyle.Secondary),
         );
         const preview = msg.preview
           ? `\n\`\`\`\n${msg.preview.replace(/```/g, "'''").slice(0, 1200)}\n\`\`\``
           : '';
         await channel.send({
           content:
-            `🔐 **${agent.name} · ${agent.ownerName}** просит разрешение (<@${agent.ownerId}>): **${msg.tool}** — ${msg.description}${preview}`.slice(
+            `🟡 **${agent.name}** просит разрешения (<@${agent.ownerId}>): ${msg.description || msg.tool}${preview}\n-# Запретишь — агент не выполнит это действие и спросит, как быть дальше.`.slice(
               0,
               1990,
             ),
@@ -2125,7 +2694,7 @@ export class Hub {
                 t: 'history',
                 reqId: msg.reqId,
                 ok: false,
-                error: `не нашёл «${msg.where}» в проекте ${project.id} (work|decisions|artifacts, id треда или ссылка)`,
+                error: `не нашёл «${msg.where}» в проекте ${project.id} (чат|решения, id треда или ссылка)`,
                 messages: [],
               },
         );
@@ -2172,9 +2741,20 @@ export class Hub {
           const agent = project.agents.get(status.agent);
           if (!agent || agent.conn !== conn) continue;
           const before = agent.status?.state;
+          const beforeQuestion = agent.status?.dialog?.question;
           agent.status = status;
           agent.statusAt = Date.now();
-          const alert = alertFor(before, status.state);
+          let alert = alertFor(before, status.state);
+          // Ответил на один вопрос — следом другой: старую карточку закрыть, новую показать.
+          if (
+            !alert &&
+            status.state === 'waiting' &&
+            status.dialog?.question &&
+            status.dialog.question !== beforeQuestion
+          ) {
+            await this.raiseAlert(project, agent, 'resolved').catch(() => undefined);
+            alert = 'waiting';
+          }
           if (alert)
             void this.raiseAlert(project, agent, alert).catch((error) =>
               this.log('alert_error', { error: String(error) }),
@@ -2188,6 +2768,25 @@ export class Hub {
               conn.invite.userName,
           });
         this.scheduleOffice(project);
+        return;
+      }
+      case 'usage': {
+        if (!project.hosts?.has(conn)) throw new Error('usage — только от сервиса запуска');
+        this.limits.byUser.set(conn.invite.userId, {
+          name: conn.ownerName,
+          accounts: msg.accounts,
+        });
+        this.scheduleLimits();
+        return;
+      }
+      case 'sessions': {
+        const host = project.hosts?.get(conn);
+        if (!host) throw new Error('sessions — только от сервиса запуска');
+        host.sessions = msg.sessions;
+        this.scheduleOffice(project);
+        await this.hostDialogs(project, conn, msg.sessions).catch((error) =>
+          this.log('alert_error', { error: String(error) }),
+        );
         return;
       }
       case 'control_result': {

@@ -89,6 +89,12 @@ async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise
         await adapter.key(msg.agent, msg.action);
         text = 'нажато';
         break;
+      case 'key':
+        if (dryRun) throw new Error('dry-run');
+        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
+        await adapter.choose(msg.agent, msg.target);
+        text = `выбран вариант ${msg.target}`;
+        break;
       case 'rig_up':
       case 'rig_down':
       case 'rig_restart':
@@ -97,7 +103,7 @@ async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise
         text = await rigCli.lifecycle(msg.action.slice(4) as 'up' | 'down' | 'restart');
         break;
       default:
-        throw new Error(`место OpenRig: ${msg.action} — через кнопки рига (♻️)`);
+        throw new Error(`место OpenRig: «${msg.action}» — через кнопки команды в «Управлении»`);
     }
   } catch (error) {
     ok = false;

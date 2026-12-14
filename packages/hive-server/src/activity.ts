@@ -83,8 +83,12 @@ function file(value: unknown): string {
 export function describeTool(name: string, input: Record<string, unknown> = {}): string {
   const bare = name.replace(/^mcp__[^_]+(?:_[^_]+)*__/, '');
   if (name.startsWith('mcp__dis-hive__') || name.startsWith('mcp__plugin_dis-hive')) {
-    if (bare === 'wait_for_messages') return 'слушает Discord';
-    return `Discord: ${bare.replace(/_/g, ' ')}`;
+    if (bare === 'wait_for_messages' || bare === 'check_messages') return 'ждёт сообщений';
+    if (bare === 'discord_post') return 'пишет в Discord';
+    if (bare === 'ask_user') return 'задаёт вопрос';
+    if (bare === 'send_to_agent' || bare === 'send_note') return 'пишет другому агенту';
+    if (bare === 'spawn_department') return 'запускает отдел';
+    return 'работает с Discord';
   }
   switch (name) {
     case 'Read':
@@ -95,22 +99,24 @@ export function describeTool(name: string, input: Record<string, unknown> = {}):
     case 'Write':
       return `пишет ${file(input.file_path)}`;
     case 'Bash':
-      return `$ ${short(input.description ?? input.command, 80)}`;
+      return `выполняет: ${short(input.description ?? input.command, 80)}`;
     case 'Grep':
       return `ищет «${short(input.pattern, 40)}»`;
     case 'Glob':
       return `ищет файлы ${short(input.pattern, 40)}`;
     case 'Task':
     case 'Agent':
-      return `субагент: ${short(input.description ?? input.prompt, 60)}`;
+      return `поручил помощнику: ${short(input.description ?? input.prompt, 60)}`;
     case 'WebSearch':
-      return `гуглит «${short(input.query, 50)}»`;
+      return `ищет в интернете «${short(input.query, 50)}»`;
     case 'WebFetch':
       return `читает ${short(input.url, 60)}`;
     case 'TodoWrite':
       return 'обновляет план';
     default:
-      return name.startsWith('mcp__') ? `${name.split('__')[1] ?? 'mcp'}: ${bare}` : name;
+      return name.startsWith('mcp__')
+        ? `инструмент ${name.split('__')[1] ?? ''}`
+        : `инструмент ${name}`;
   }
 }
 
@@ -175,7 +181,7 @@ export function parseActivity(lines: string[]): AgentActivity {
       activity = isToolResult ? (activity ?? 'думает') : 'читает сообщение';
     }
   }
-  if (state === 'working' && activity === 'слушает Discord') {
+  if (state === 'working' && activity === 'ждёт сообщений') {
     state = 'listening';
     activity = undefined;
   }

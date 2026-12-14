@@ -46,13 +46,12 @@ describe('planGuild (spec 8.1, 8.5)', () => {
   it('создаёт категорию, каналы проекта и общие каналы', () => {
     expect(plan.channels.map((channel) => channel.name)).toEqual([
       'proj-x',
-      'proj-x-work',
-      'proj-x-decisions',
-      'proj-x-artifacts',
-      'proj-x-voice',
-      'control',
-      'audit',
-      'usage',
+      'чат',
+      'офис',
+      'решения',
+      'голос',
+      'журнал',
+      'лимиты',
     ]);
     expect(plan.channels[4]?.type).toBe('voice');
     expect(plan.channels[1]?.parentName).toBe('proj-x');
@@ -62,8 +61,6 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(plan.roles.map((role) => role.name)).toEqual([
       'guest',
       'hive-owner',
-      'hive-control',
-      'hive-usage',
       'proj-x-reader',
       'proj-x-listener',
       'proj-x-speaker',
@@ -79,7 +76,7 @@ describe('planGuild (spec 8.1, 8.5)', () => {
 
   it('@everyone не видит категорию проекта и не подключается к голосу', () => {
     const category = plan.channels.find((channel) => channel.name === 'proj-x');
-    const voice = plan.channels.find((channel) => channel.name === 'proj-x-voice');
+    const voice = plan.channels.find((channel) => channel.name === 'голос');
     expect(
       category?.overwrites.find((overwrite) => overwrite.role === '@everyone')?.deny,
     ).toContain('ViewChannel');
@@ -89,27 +86,24 @@ describe('planGuild (spec 8.1, 8.5)', () => {
   });
 
   it('reader видит каналы решений, но не пишет в них', () => {
-    const decisions = plan.channels.find((channel) => channel.name === 'proj-x-decisions');
+    const decisions = plan.channels.find((channel) => channel.name === 'решения');
     const reader = decisions?.overwrites.find((overwrite) => overwrite.role === 'proj-x-reader');
     expect(reader?.allow).toEqual(['ViewChannel', 'ReadMessageHistory']);
     expect(reader?.deny).toEqual([]);
   });
 
   it('operator-text пишет, но не получает @everyone/@here', () => {
-    expect(effective(plan, 'proj-x-work', 'proj-x-operator-text', 'SendMessages')).toBe(true);
-    expect(effective(plan, 'proj-x-work', 'proj-x-operator-text', 'MentionEveryone')).toBe(false);
+    expect(effective(plan, 'чат', 'proj-x-operator-text', 'SendMessages')).toBe(true);
+    expect(effective(plan, 'чат', 'proj-x-operator-text', 'MentionEveryone')).toBe(false);
   });
 
-  it('#usage виден только hive-usage (и боту), писать никто не может', () => {
-    const visible = channel(plan, 'usage')
-      ?.overwrites.filter((item) => item.allow.includes('ViewChannel'))
-      .map((item) => item.role);
-    expect(visible).toEqual(['@bot', 'hive-usage']);
-    expect(effective(plan, 'usage', 'hive-usage', 'SendMessages')).toBe(false);
+  it('офис — доска бота: операторы видят, но не пишут', () => {
+    expect(effective(plan, 'офис', 'proj-x-operator-text', 'ViewChannel')).toBe(true);
+    expect(effective(plan, 'офис', 'proj-x-operator-text', 'SendMessages')).toBe(false);
   });
 
   it('матрица 9.1 с учётом прав @everyone: reader не пишет, listener не говорит (ревью P1.5)', () => {
-    for (const name of ['proj-x-work', 'proj-x-decisions', 'proj-x-artifacts']) {
+    for (const name of ['чат', 'решения', 'офис']) {
       for (const role of [
         'proj-x-reader',
         'proj-x-listener',
@@ -120,11 +114,11 @@ describe('planGuild (spec 8.1, 8.5)', () => {
         expect(effective(plan, name, role, 'SendMessages')).toBe(false);
       }
     }
-    expect(effective(plan, 'proj-x-voice', 'proj-x-listener', 'Connect')).toBe(true);
-    expect(effective(plan, 'proj-x-voice', 'proj-x-listener', 'Speak')).toBe(false);
-    expect(effective(plan, 'proj-x-voice', 'proj-x-speaker', 'Speak')).toBe(true);
-    expect(effective(plan, 'proj-x-voice', 'proj-x-reader', 'Connect')).toBe(false);
-    expect(effective(plan, 'proj-x-voice', 'guest', 'Speak')).toBe(false);
+    expect(effective(plan, 'голос', 'proj-x-listener', 'Connect')).toBe(true);
+    expect(effective(plan, 'голос', 'proj-x-listener', 'Speak')).toBe(false);
+    expect(effective(plan, 'голос', 'proj-x-speaker', 'Speak')).toBe(true);
+    expect(effective(plan, 'голос', 'proj-x-reader', 'Connect')).toBe(false);
+    expect(effective(plan, 'голос', 'guest', 'Speak')).toBe(false);
   });
 
   it('бот сохраняет доступ ко всем закрытым каналам, которые создаёт', () => {
@@ -145,12 +139,12 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     }
   });
 
-  it('#audit и #control не зависят от проектов: только роли сервера', () => {
-    for (const name of ['control', 'audit', 'usage']) {
+  it('журнал не зависит от проектов: только роли сервера', () => {
+    for (const name of ['журнал', 'лимиты']) {
       const roles = channel(plan, name)?.overwrites.map((item) => item.role) ?? [];
       expect(roles.every((role) => role.startsWith('@') || role.startsWith('hive-'))).toBe(true);
     }
-    expect(channel(plan, 'audit')?.overwrites.map((item) => item.role)).toEqual([
+    expect(channel(plan, 'журнал')?.overwrites.map((item) => item.role)).toEqual([
       '@bot',
       '@everyone',
       'hive-owner',
@@ -197,11 +191,14 @@ describe('requiredBotPermissions (spec 8.5)', () => {
 describe('diffPlan (spec 8.5, идемпотентность)', () => {
   it('второй проект не переписывает общие каналы и права первого (ревью P1.5)', () => {
     const both = planGuild(defaultGuildTemplate, [project, { id: 'proj-y' }]);
-    expect(both.channels.filter((item) => item.name === 'control')).toHaveLength(1);
+    expect(both.channels.filter((item) => item.name === 'журнал')).toHaveLength(1);
+    expect(both.channels.filter((item) => item.name === 'чат')).toHaveLength(2);
     const diff = diffPlan(both, asExisting(plan));
     expect(diff.channelsToUpdate).toEqual([]);
     expect(diff.rolesToUpdate).toEqual([]);
-    expect(diff.channelsToCreate.every((item) => item.name.startsWith('proj-y'))).toBe(true);
+    expect(
+      diff.channelsToCreate.every((item) => item.name === 'proj-y' || item.parentName === 'proj-y'),
+    ).toBe(true);
     expect(diff.rolesToCreate.every((item) => item.name.startsWith('proj-y-'))).toBe(true);
   });
 
@@ -235,20 +232,20 @@ describe('diffPlan (spec 8.5, идемпотентность)', () => {
 
   it('обновляет канал, если изменились права', () => {
     const existing = asExisting(plan);
-    const work = existing.channels.find((channel) => channel.name === 'proj-x-work');
+    const work = existing.channels.find((channel) => channel.name === 'чат');
     if (work?.overwrites) {
       work.overwrites = work.overwrites.map((overwrite) =>
         overwrite.role === 'proj-x-reader' ? { ...overwrite, allow: [] } : overwrite,
       );
     }
     const diff = diffPlan(plan, existing);
-    expect(diff.channelsToUpdate.map((channel) => channel.name)).toEqual(['proj-x-work']);
+    expect(diff.channelsToUpdate.map((channel) => channel.name)).toEqual(['чат']);
   });
 
   it('не переименовывает существующее, а обновляет по имени', () => {
     const existing = asExisting(plan);
-    existing.channels = existing.channels.filter((channel) => channel.name !== 'audit');
+    existing.channels = existing.channels.filter((channel) => channel.name !== 'журнал');
     const diff = diffPlan(plan, existing);
-    expect(diff.channelsToCreate.map((channel) => channel.name)).toEqual(['audit']);
+    expect(diff.channelsToCreate.map((channel) => channel.name)).toEqual(['журнал']);
   });
 });

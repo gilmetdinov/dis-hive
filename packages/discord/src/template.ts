@@ -50,6 +50,34 @@ export interface GuildTemplate {
   projectChannels: ChannelTemplate[];
 }
 
+/**
+ * Имена каналов. Каналы проекта лежат в категории с id проекта и называются коротко —
+ * поэтому канал однозначно определяется парой «категория/имя» (`channelKey`).
+ */
+export const CHANNEL_NAMES = {
+  work: 'чат',
+  office: 'офис',
+  decisions: 'решения',
+  voice: 'голос',
+  journal: 'журнал',
+  limits: 'лимиты',
+} as const;
+
+/** Старые имена (до упрощения): `<proj>-work` и т.д. — для переезда существующих серверов. */
+export const LEGACY_CHANNEL_NAMES = {
+  work: '{proj}-work',
+  office: '{proj}-office',
+  decisions: '{proj}-decisions',
+  voice: '{proj}-voice',
+  journal: 'audit',
+  limits: 'usage',
+} as const;
+
+/** Ключ канала: «категория/имя» или просто имя для каналов вне категории. */
+export function channelKey(channel: { name: string; parentName?: string | undefined }): string {
+  return channel.parentName ? `${channel.parentName}/${channel.name}` : channel.name;
+}
+
 /** Особые ключи overwrites. */
 export const EVERYONE = '@everyone';
 export const BOT = '@bot';
@@ -97,8 +125,6 @@ export const projectRoles: RoleTemplate[] = [
 export const serverRoles: RoleTemplate[] = [
   { name: 'guest', permissions: [] },
   { name: 'hive-owner', permissions: [] },
-  { name: 'hive-control', permissions: [] },
-  { name: 'hive-usage', permissions: [] },
 ];
 
 const projectText = (name: string, operatorText: ChannelAccess): ChannelTemplate => ({
@@ -134,12 +160,13 @@ export const defaultGuildTemplate: GuildTemplate = {
         '{proj}-approver': { view: true },
       },
     },
-    projectText('{proj}-work', readerSend),
+    projectText(CHANNEL_NAMES.work, readerSend),
+    // Офис — доска бота: писать в него не может никто, кроме бота.
+    projectText(CHANNEL_NAMES.office, reader),
     // Решения — кнопками утверждающих (8.4); писать сюда могут только операторы.
-    projectText('{proj}-decisions', readerSend),
-    projectText('{proj}-artifacts', readerSend),
+    projectText(CHANNEL_NAMES.decisions, readerSend),
     {
-      name: '{proj}-voice',
+      name: CHANNEL_NAMES.voice,
       type: 'voice',
       parentName: '{proj}',
       access: {
@@ -154,18 +181,8 @@ export const defaultGuildTemplate: GuildTemplate = {
   ],
   serverChannels: [
     {
-      name: 'control',
-      type: 'text',
-      access: {
-        [EVERYONE]: everyoneText,
-        [BOT]: botText,
-        'hive-owner': reader,
-        'hive-control': reader,
-      },
-    },
-    {
-      // Аудит — всех проектов, поэтому только владельцу (9.1 «отказы видны владельцу»).
-      name: 'audit',
+      // Журнал — события всех проектов, поэтому только владельцу (9.1 «отказы видны владельцу»).
+      name: CHANNEL_NAMES.journal,
       type: 'text',
       access: {
         [EVERYONE]: everyoneText,
@@ -174,13 +191,19 @@ export const defaultGuildTemplate: GuildTemplate = {
       },
     },
     {
-      // Read-only, бот — единственный автор (10.1).
-      name: 'usage',
+      // Лимиты подписок — видят все участники сервера, пишет только бот; показываются только
+      // те, кто сам разрешил.
+      name: CHANNEL_NAMES.limits,
       type: 'text',
       access: {
-        [EVERYONE]: everyoneText,
+        [EVERYONE]: {
+          view: true,
+          history: true,
+          send: false,
+          mentionEveryone: false,
+          threads: false,
+        },
         [BOT]: botText,
-        'hive-usage': reader,
       },
     },
   ],

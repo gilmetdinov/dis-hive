@@ -94,12 +94,12 @@ describe('матрица 9.1 на сервере с правами @everyone п�
 
   it('без overwrites участник получил бы права @everyone — проверка ловит дыру', () => {
     const guild = simulatedGuild(['demo']);
-    const work = guild.channels.find((channel) => channel.name === 'demo-work');
+    const work = guild.channels.find((channel) => channel.name === 'чат');
     if (work) work.permission_overwrites = [];
     const failed = verifyMatrix(guild, expectedMatrix('demo')).filter((result) => !result.ok);
-    expect(
-      failed.some((item) => item.subject === '@everyone' && item.channel === 'demo-work'),
-    ).toBe(true);
+    expect(failed.some((item) => item.subject === '@everyone' && item.channel === 'demo/чат')).toBe(
+      true,
+    );
   });
 
   it('Administrator даёт всё независимо от overwrites', () => {
@@ -111,7 +111,7 @@ describe('матрица 9.1 на сервере с правами @everyone п�
       position: 50,
     };
     guild.roles.push(admin);
-    const audit = guild.channels.find((channel) => channel.name === 'audit');
+    const audit = guild.channels.find((channel) => channel.name === 'журнал');
     expect(audit).toBeDefined();
     if (!audit) return;
     expect(effectivePermissions(guild, audit, { roleIds: [admin.id] })).toBe(~0n);

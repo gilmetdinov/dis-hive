@@ -97,9 +97,12 @@ export async function applyGuildPlan(
   };
 
   const update = async (channel: ChannelPlan) => {
+    const wantParent = channel.parentName === undefined ? null : parentId(channel);
     const current = guild.channels.find(
       (candidate) =>
-        candidate.name === channel.name && candidate.type === apiChannelType(channel.type),
+        candidate.name === channel.name &&
+        candidate.type === apiChannelType(channel.type) &&
+        (candidate.parent_id ?? null) === wantParent,
     );
     if (!current) return;
     await rest.patch(Routes.channel(current.id), {

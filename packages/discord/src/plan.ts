@@ -1,5 +1,11 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { BOT, type ChannelAccess, type ChannelTemplate, type GuildTemplate } from './template.js';
+import {
+  BOT,
+  channelKey,
+  type ChannelAccess,
+  type ChannelTemplate,
+  type GuildTemplate,
+} from './template.js';
 
 export interface RolePlan {
   name: string;
@@ -216,7 +222,9 @@ function sameOverwrites(a: OverwritePlan[], b: OverwritePlan[]): boolean {
  */
 export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff {
   const existingRoles = new Map(existing.roles.map((role) => [role.name, role]));
-  const existingChannels = new Map(existing.channels.map((channel) => [channel.name, channel]));
+  const existingChannels = new Map(
+    existing.channels.map((channel) => [channelKey(channel), channel]),
+  );
 
   const rolesToCreate: RolePlan[] = [];
   const rolesToUpdate: RolePlan[] = [];
@@ -237,7 +245,7 @@ export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff
   const channelsToCreate: ChannelPlan[] = [];
   const channelsToUpdate: ChannelPlan[] = [];
   for (const channel of desired.channels) {
-    const current = existingChannels.get(channel.name);
+    const current = existingChannels.get(channelKey(channel));
     if (!current) {
       channelsToCreate.push(channel);
       continue;
@@ -255,7 +263,7 @@ export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff
   }
 
   const desiredRoleNames = new Set(desired.roles.map((role) => role.name));
-  const desiredChannelNames = new Set(desired.channels.map((channel) => channel.name));
+  const desiredChannelNames = new Set(desired.channels.map((channel) => channelKey(channel)));
 
   return {
     rolesToCreate,
@@ -266,7 +274,7 @@ export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff
       .map((role) => role.name)
       .filter((name) => !desiredRoleNames.has(name)),
     untouchedChannels: existing.channels
-      .map((channel) => channel.name)
+      .map((channel) => channelKey(channel))
       .filter((name) => !desiredChannelNames.has(name)),
   };
 }

@@ -1,3 +1,4 @@
+import type { Key } from 'hive-server/terminal';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,7 +18,7 @@ export interface RigPort {
   /** Экран места для Discord (👀). */
   screen(seatId: string, lines: number): Promise<string>;
   /** Клавиша в терминал места (⏎/⎋ из Discord, по кнопке владельца). */
-  key(seatId: string, key: 'enter' | 'escape'): Promise<void>;
+  key(seatId: string, key: Key): Promise<void>;
   /** up/down/restart рига по кнопке владельца; вывод команды. */
   lifecycle(action: 'up' | 'down' | 'restart'): Promise<string>;
 }
@@ -58,11 +59,13 @@ export class RigCli implements RigPort {
     return stdout;
   }
 
-  async key(seatId: string, key: 'enter' | 'escape'): Promise<void> {
+  async key(seatId: string, key: Key): Promise<void> {
     // Места OpenRig — tmux-сессии с каноническим именем (`orch-lead@tl`).
-    await execFileAsync('tmux', ['send-keys', '-t', seatId, key === 'enter' ? 'Enter' : 'Escape'], {
-      timeout: 10_000,
-    });
+    const tmuxKey =
+      { enter: 'Enter', escape: 'Escape', up: 'Up', down: 'Down' }[key as string] ?? key;
+    if (!/^(Enter|Escape|Up|Down|\d)$/.test(tmuxKey))
+      throw new Error(`клавиша ${key} не поддерживается`);
+    await execFileAsync('tmux', ['send-keys', '-t', seatId, tmuxKey], { timeout: 10_000 });
   }
 
   /** Через `rig-hub` владельца, если он есть (поднимет и откроет вью в herdr), иначе `rig`. */

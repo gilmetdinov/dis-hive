@@ -27,6 +27,8 @@ export interface HubState {
   leads?: Record<string, string>;
   /** Проекты, заведённые через /hive project create (Hub обслуживает их после перезапуска тоже). */
   projects?: string[];
+  /** Показывать ли лимиты подписок человека в канале «лимиты»: userId → да/нет. */
+  shareUsage?: Record<string, boolean>;
 }
 
 export function hashToken(token: string): string {
@@ -116,6 +118,18 @@ export class Store {
     for (const invite of this.state.invites) {
       if (invite.project === project && !invite.revokedAt) invite.revokedAt = now.toISOString();
     }
+    this.save();
+  }
+
+  /** Делится ли человек лимитами; `undefined` — не решал (по умолчанию — только владелец сервера). */
+  shareUsage(userId: string): boolean | undefined {
+    this.load();
+    return this.state.shareUsage?.[userId];
+  }
+
+  setShareUsage(userId: string, share: boolean): void {
+    this.load();
+    this.state.shareUsage = { ...this.state.shareUsage, [userId]: share };
     this.save();
   }
 

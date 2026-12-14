@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { BOT, EVERYONE } from './template.js';
+import { BOT, CHANNEL_NAMES, EVERYONE, channelKey } from './template.js';
 import { effectivePermissions, type RawGuild } from './guild.js';
 
 /**
@@ -16,6 +16,7 @@ export interface MatrixExpectation {
 
 export function expectedMatrix(projectId: string): MatrixExpectation[] {
   const p = (suffix: string) => `${projectId}-${suffix}`;
+  const c = (name: string) => `${projectId}/${name}`;
   const out: MatrixExpectation[] = [];
   const add = (
     channel: string,
@@ -24,9 +25,14 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
     expected: boolean,
   ) => out.push({ channel, subject, permission, expected });
 
-  const textChannels = [p('work'), p('decisions'), p('artifacts')];
+  const work = c(CHANNEL_NAMES.work);
+  const decisions = c(CHANNEL_NAMES.decisions);
+  const office = c(CHANNEL_NAMES.office);
+  const voice = c(CHANNEL_NAMES.voice);
+  const journal = CHANNEL_NAMES.journal;
+  const textChannels = [work, decisions, office];
   const readers = [p('reader'), p('listener'), p('speaker'), p('approver')];
-  const everyChannel = [...textChannels, p('voice'), 'control', 'audit', 'usage'];
+  const everyChannel = [...textChannels, voice, journal];
 
   for (const channel of everyChannel) {
     add(channel, EVERYONE, 'ViewChannel', false);
@@ -42,15 +48,18 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
       add(channel, role, 'SendMessagesInThreads', false);
       add(channel, role, 'MentionEveryone', false);
     }
-    add(channel, p('operator-text'), 'SendMessages', true);
-    add(channel, p('operator-text'), 'SendMessagesInThreads', true);
     add(channel, p('operator-text'), 'MentionEveryone', false);
     add(channel, p('operator-voice'), 'ViewChannel', false);
     add(channel, BOT, 'SendMessages', true);
     add(channel, BOT, 'SendMessagesInThreads', true);
   }
+  for (const channel of [work, decisions]) {
+    add(channel, p('operator-text'), 'SendMessages', true);
+    add(channel, p('operator-text'), 'SendMessagesInThreads', true);
+  }
+  add(office, p('operator-text'), 'ViewChannel', true);
+  add(office, p('operator-text'), 'SendMessages', false);
 
-  const voice = p('voice');
   add(voice, p('listener'), 'Connect', true);
   add(voice, p('listener'), 'Speak', false);
   add(voice, p('speaker'), 'Connect', true);
@@ -62,17 +71,15 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
   add(voice, BOT, 'Connect', true);
   add(voice, BOT, 'Speak', true);
 
-  add('control', 'hive-owner', 'ViewChannel', true);
-  add('control', 'hive-control', 'ViewChannel', true);
-  add('control', 'hive-control', 'SendMessages', false);
-  add('control', p('approver'), 'ViewChannel', false);
-  add('audit', 'hive-owner', 'ViewChannel', true);
-  add('audit', 'hive-control', 'ViewChannel', false);
-  add('audit', p('approver'), 'ViewChannel', false);
-  add('usage', 'hive-usage', 'ViewChannel', true);
-  add('usage', 'hive-usage', 'SendMessages', false);
-  add('usage', 'hive-owner', 'ViewChannel', false);
-  add('usage', p('operator-text'), 'ViewChannel', false);
+  add(journal, 'hive-owner', 'ViewChannel', true);
+  add(journal, 'hive-owner', 'SendMessages', false);
+  add(journal, p('approver'), 'ViewChannel', false);
+  add(journal, p('operator-text'), 'ViewChannel', false);
+
+  const limits = CHANNEL_NAMES.limits;
+  add(limits, EVERYONE, 'ViewChannel', true);
+  add(limits, EVERYONE, 'SendMessages', false);
+  add(limits, BOT, 'SendMessages', true);
 
   return out;
 }
@@ -94,7 +101,11 @@ export function verifyMatrix(guild: RawGuild, expectations: MatrixExpectation[])
   const botRole = guild.roles.find((role) => role.tags?.bot_id === guild.botUserId);
 
   return expectations.map((item) => {
-    const channel = guild.channels.find((candidate) => candidate.name === item.channel);
+    const byId = new Map(guild.channels.map((candidate) => [candidate.id, candidate]));
+    const channel = guild.channels.find((candidate) => {
+      const parent = candidate.parent_id ? byId.get(candidate.parent_id) : undefined;
+      return channelKey({ name: candidate.name, parentName: parent?.name }) === item.channel;
+    });
     if (!channel) return { ...item, actual: false, ok: false, missing: 'channel' as const };
 
     let member: { roleIds: string[]; userId?: string };

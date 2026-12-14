@@ -43,12 +43,127 @@ export function readScreen(ref: TerminalRef, lines = 40): string {
   return cleanScreen(raw).split('\n').slice(-lines).join('\n');
 }
 
-export type Key = 'enter' | 'escape';
+/** Клавиша: Enter, Esc, стрелки или цифра варианта в диалоге. */
+export type Key = 'enter' | 'escape' | 'up' | 'down' | `${number}`;
+
+const TMUX_KEYS: Record<string, string> = {
+  enter: 'Enter',
+  escape: 'Escape',
+  up: 'Up',
+  down: 'Down',
+};
+const HERDR_KEYS: Record<string, string> = {
+  enter: 'enter',
+  escape: 'esc',
+  up: 'up',
+  down: 'down',
+};
 
 export function pressKey(ref: TerminalRef, key: Key): void {
-  if (ref.kind === 'tmux')
-    run('tmux', ['send-keys', '-t', ref.target, key === 'enter' ? 'Enter' : 'Escape']);
-  else run('herdr', ['pane', 'send-keys', ref.pane, key === 'enter' ? 'enter' : 'esc']);
+  const tmuxKey = TMUX_KEYS[key] ?? key;
+  const herdrKey = HERDR_KEYS[key] ?? key;
+  if (!/^(Enter|Escape|Up|Down|\d)$/.test(tmuxKey) || !/^(enter|esc|up|down|\d)$/.test(herdrKey))
+    throw new Error(`клавиша ${key} не поддерживается`);
+  if (ref.kind === 'tmux') run('tmux', ['send-keys', '-t', ref.target, tmuxKey]);
+  else run('herdr', ['pane', 'send-keys', ref.pane, herdrKey]);
+}
+
+/**
+ * Ответ на вариант диалога: `3` — цифрой; `p2` — меню без номеров (стрелкой-курсором):
+ * наверх до упора, вниз на нужную строку, Enter.
+ */
+export function chooseOption(ref: TerminalRef, key: string): void {
+  if (/^\d$/.test(key)) {
+    pressKey(ref, key as `${number}`);
+    return;
+  }
+  const m = /^p(\d)$/.exec(key);
+  if (!m?.[1]) throw new Error(`вариант ${key} не распознан`);
+  for (let i = 0; i < 8; i += 1) pressKey(ref, 'up');
+  for (let i = 0; i < Number(m[1]); i += 1) pressKey(ref, 'down');
+  pressKey(ref, 'enter');
+}
+
+/** Набрать строку и отправить (будильник Codex: «пришло сообщение»). Только tmux. */
+export function typeLine(ref: TerminalRef, text: string): void {
+  if (ref.kind !== 'tmux') throw new Error('ввод текста — только в tmux');
+  run('tmux', ['send-keys', '-t', ref.target, '-l', text]);
+  run('tmux', ['send-keys', '-t', ref.target, 'Enter']);
+}
+
+/** Вопрос в терминале: текст и варианты «1. Yes / 2. No». */
+export interface ScreenDialog {
+  reason: string;
+  question: string;
+  options: Array<{ key: string; label: string }>;
+}
+
+const BOX = /^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯─━┌┐└┘]+$/g;
+const OPTION = /^(?:[❯>›]\s*)?(\d)[.)]\s+(.{1,120})$/;
+
+/**
+ * Меню без номеров: строка с курсором «❯ Вариант» и соседние строки, текст которых начинается
+ * в той же колонке («  Другой вариант»). Ключ варианта — `p<номер сверху>`.
+ */
+function cursorMenu(
+  raw: string[],
+): { first: number; options: ScreenDialog['options'] } | undefined {
+  const cursor = raw.findIndex((l) => /[❯›]\s+\D/.test(l) && !/[❯›]\s*\d[.)]/.test(l));
+  if (cursor < 0) return undefined;
+  const line = raw[cursor] ?? '';
+  const col =
+    line.search(/[❯›]/) + (/[❯›]\s+/.exec(line.slice(line.search(/[❯›]/)))?.[0].length ?? 2);
+  const isOption = (l: string | undefined) =>
+    l !== undefined &&
+    l.length > col &&
+    /\S/.test(l[col] ?? '') &&
+    /^\s*$/.test(l.slice(0, col).replace(/[❯›│┃|]/g, ' '));
+  let first = cursor;
+  while (first > 0 && isOption(raw[first - 1])) first -= 1;
+  let last = cursor;
+  while (last < raw.length - 1 && isOption(raw[last + 1])) last += 1;
+  const options = raw
+    .slice(first, last + 1)
+    .map((l, i) => ({ key: `p${i}`, label: l.slice(col).replace(BOX, '').trim().slice(0, 80) }))
+    .filter((o) => o.label)
+    .slice(0, 6);
+  return options.length >= 2 ? { first, options } : undefined;
+}
+
+/**
+ * Диалог внизу экрана: строки вариантов и несколько строк вопроса над ними.
+ * Без нумерованных вариантов — только причина (Enter/Esc).
+ */
+export function screenDialog(screen: string): ScreenDialog | undefined {
+  const reason = screenWaits(screen);
+  if (!reason) return undefined;
+  const lines = screen
+    .split('\n')
+    .slice(-24)
+    .map((line) => line.replace(BOX, ''));
+  const options: ScreenDialog['options'] = [];
+  let first = -1;
+  lines.forEach((line, i) => {
+    const m = OPTION.exec(line);
+    if (!m?.[1] || !m[2] || options.some((o) => o.key === m[1])) return;
+    if (first < 0) first = i;
+    options.push({ key: m[1], label: m[2].trim() });
+  });
+  if (options.length === 0) {
+    const menu = cursorMenu(screen.split('\n').slice(-24));
+    if (menu) {
+      const question = lines
+        .slice(0, menu.first)
+        .filter((l) => l.trim() !== '')
+        .slice(-6)
+        .join('\n')
+        .slice(-1500);
+      return { reason, question, options: menu.options };
+    }
+  }
+  const above = (first >= 0 ? lines.slice(0, first) : lines).filter((l) => l.trim() !== '');
+  const question = above.slice(-6).join('\n').slice(-1500);
+  return { reason, question, options: options.slice(0, 6) };
 }
 
 /**
@@ -62,6 +177,9 @@ export function screenWaits(screen: string): string | undefined {
     /(Allow [^\n?]{3,120})\?/i.exec(tail) ??
     /(Would you like to [^\n?]{3,120})\?/i.exec(tail);
   if (m) return m[1]?.trim();
+  if (/trust the files in this folder|I trust this folder|review what's in this folder/i.test(tail))
+    return 'доверять ли папке проекта';
+  if (/enter to confirm\s*·\s*esc to cancel/i.test(tail)) return 'выбор в терминале';
   if (/❯\s*1\.\s*Yes/.test(tail) || /Press Enter to continue/i.test(tail))
     return 'диалог в терминале';
   return undefined;

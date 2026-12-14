@@ -1,0 +1,370 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { launchRequestSchema, type LaunchRequest, type ServerMessage } from 'hive-server/wire';
+import { readClaudeUsage, readCodexUsage } from 'hive-server/usage';
+import { chooseOption, cleanScreen, screenDialog } from 'hive-server/terminal';
+import { execFileSync } from 'node:child_process';
+import {
+  folderForConfig,
+  folderHasDisHive,
+  hasTmux,
+  newSession,
+  readRegistry,
+  relaunchSession,
+  removeSession,
+  sessionAlive,
+  sessionCommand,
+  startSession,
+  statuslineSettings,
+  stopSession,
+  upsertSession,
+  type ManagedSession,
+} from 'hive-server/sessions';
+
+/**
+ * Сервис запуска (`dis-hive-mcp.mjs --host`): живёт на компьютере владельца и по кнопкам
+ * из Discord запускает, перезапускает и выключает сессии Claude Code и Codex в фоне (tmux).
+ * После перезагрузки поднимает сессии, которые не выключали руками.
+ *
+ * Проекты — по файлам настроек в `~/.dis-hive/*.json` (адрес Hub и токен); папка проекта —
+ * из `~/.dis-hive/host.json`, из настроек Claude Code или из формы запуска в Discord.
+ */
+
+/** Каталог настроек; DISHIVE_HOST_DIR — для стенда проверки. */
+const DIR = process.env['DISHIVE_HOST_DIR'] ?? join(homedir(), '.dis-hive');
+const HOST_FILE = join(DIR, 'host.json');
+
+interface HostFile {
+  /** Папка проекта по id: куда запускать агентов. */
+  folders?: Record<string, string>;
+  /** Явный список файлов настроек; иначе — все ~/.dis-hive/*.json с hubUrl и token. */
+  configs?: string[];
+}
+
+interface ProjectLink {
+  config: string;
+  hubUrl: string;
+  token: string;
+  project?: string;
+  ws?: WebSocket;
+  sessionsKey?: string;
+  retry: number;
+}
+
+type Log = (text: string) => void;
+
+function readHostFile(): HostFile {
+  try {
+    return JSON.parse(readFileSync(HOST_FILE, 'utf8')) as HostFile;
+  } catch {
+    return {};
+  }
+}
+
+function saveFolder(project: string, cwd: string): void {
+  const file = readHostFile();
+  file.folders = { ...file.folders, [project]: cwd };
+  mkdirSync(DIR, { recursive: true });
+  writeFileSync(HOST_FILE, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
+}
+
+/** Файлы настроек с адресом Hub и токеном: по одному подключению на проект. */
+export function discoverConfigs(
+  dir = DIR,
+): Array<{ config: string; hubUrl: string; token: string }> {
+  const explicit = readHostFile().configs;
+  const files =
+    explicit ??
+    (existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')) : []).map((f) =>
+      join(dir, f),
+    );
+  const seen = new Set<string>();
+  const out: Array<{ config: string; hubUrl: string; token: string }> = [];
+  for (const config of files) {
+    try {
+      if (!statSync(config).isFile()) continue;
+      const data = JSON.parse(readFileSync(config, 'utf8')) as {
+        hubUrl?: unknown;
+        token?: unknown;
+      };
+      if (typeof data.hubUrl !== 'string' || typeof data.token !== 'string') continue;
+      if (seen.has(data.token)) continue;
+      seen.add(data.token);
+      out.push({ config, hubUrl: data.hubUrl, token: data.token });
+    } catch {
+      // не наш файл
+    }
+  }
+  return out;
+}
+
+function folderOf(link: ProjectLink): string | undefined {
+  const saved = link.project ? readHostFile().folders?.[link.project] : undefined;
+  if (saved && existsSync(saved)) return saved;
+  return folderForConfig(link.config);
+}
+
+function capabilities(link: ProjectLink) {
+  const tmux = hasTmux();
+  const cwd = folderOf(link);
+  return {
+    platform: process.platform,
+    canLaunch: tmux,
+    harnesses: ['claude', 'codex'] as Array<'claude' | 'codex'>,
+    ...(cwd ? { cwd } : {}),
+    ...(tmux
+      ? {}
+      : {
+          why:
+            process.platform === 'win32'
+              ? 'на Windows запуск агентов из Discord пока не поддерживается'
+              : 'не установлен tmux (brew install tmux)',
+        }),
+  };
+}
+
+function prompt(req: LaunchRequest, project: string): string {
+  const who = req.lead
+    ? `главный агент (лид) проекта ${project}: принимаешь задачи из Discord, при необходимости заводишь отделы (spawn_department)`
+    : `агент «${req.role ?? req.name}» проекта ${project}`;
+  const lines = [
+    `Ты — ${who}. Твоё имя в dis-hive: ${req.name}. Тебя запустили из Discord, человек смотрит на тебя только через Discord.`,
+    req.harness === 'codex'
+      ? 'Сообщения забирай инструментами dis-hive wait_for_messages / check_messages, отвечай discord_post.'
+      : 'Сообщения из Discord приходят сами; отвечай инструментом discord_post (если он отложен — загрузи через ToolSearch).',
+    req.task
+      ? `Первая задача: ${req.task}`
+      : 'Коротко поздоровайся в Discord (discord_post) и жди задач.',
+  ];
+  if (req.harness === 'codex') lines.push('Сейчас вызови wait_for_messages.');
+  return lines.join('\n');
+}
+
+export function runHost(self: { command: string; args: string[] }, log: Log): void {
+  const links: ProjectLink[] = discoverConfigs().map((c) => ({ ...c, retry: 0 }));
+  if (links.length === 0) {
+    log('нет настроек проектов в ~/.dis-hive (подключи папку: dis-hive connect)');
+    process.exit(1);
+  }
+
+  const mcpConfigFor = (config: string) =>
+    JSON.stringify({
+      mcpServers: {
+        'dis-hive': { command: self.command, args: self.args, env: { DISHIVE_CONFIG: config } },
+      },
+    });
+
+  const settings = statuslineSettings(self);
+  /** Старые записи реестра — без строки состояния: добавляем при перезапуске. */
+  const withSettings = (dep: ManagedSession): ManagedSession =>
+    dep.harness === 'codex' || dep.settings ? dep : { ...dep, settings };
+
+  let usageKey = '';
+  const reportUsage = (force = false) => {
+    const accounts = [readClaudeUsage(), readCodexUsage()].filter(
+      (a): a is NonNullable<typeof a> => a !== undefined,
+    );
+    const key = JSON.stringify(accounts);
+    if (!force && key === usageKey) return;
+    usageKey = key;
+    for (const link of links)
+      if (link.ws?.readyState === 1) link.ws.send(JSON.stringify({ t: 'usage', accounts }));
+  };
+
+  /**
+   * Экран сессии: стартовое окно dis-hive подтверждаем сами (это загрузка канала), остальные
+   * вопросы (доверие папке и т.п.) отдаём в Discord — пока агент не подключился, кроме нас
+   * о них сообщить некому.
+   */
+  const screenOf = (dep: ManagedSession) => {
+    try {
+      const screen = cleanScreen(
+        execFileSync('tmux', ['capture-pane', '-p', '-t', `=${dep.session}:`], {
+          encoding: 'utf8',
+          timeout: 5000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }),
+      );
+      if (/I am using this for local development/.test(screen)) {
+        execFileSync('tmux', ['send-keys', '-t', `=${dep.session}:`, 'Enter']);
+        log(`${dep.project}/${dep.name}: подтверждён канал dis-hive`);
+        return undefined;
+      }
+      const dialog = screenDialog(screen);
+      return dialog ? { question: dialog.question, options: dialog.options } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const sessionsOf = (link: ProjectLink) =>
+    readRegistry()
+      .filter((d) => d.project === link.project)
+      .map((d) => {
+        const running = sessionAlive(d.session);
+        const dialog = running ? screenOf(d) : undefined;
+        return {
+          name: d.name,
+          harness: d.harness ?? 'claude',
+          ...(d.model ? { model: d.model } : {}),
+          role: d.role.slice(0, 24),
+          running,
+          ...(dialog ? { dialog } : {}),
+        };
+      });
+
+  const reportSessions = (link: ProjectLink, force = false) => {
+    if (!link.ws || link.ws.readyState !== 1 || !link.project) return;
+    const sessions = sessionsOf(link);
+    const key = JSON.stringify(sessions);
+    if (!force && key === link.sessionsKey) return;
+    link.sessionsKey = key;
+    link.ws.send(JSON.stringify({ t: 'sessions', sessions }));
+  };
+
+  const find = (link: ProjectLink, name: string): ManagedSession | undefined =>
+    readRegistry().find((d) => d.project === link.project && d.name === name);
+
+  const launch = (link: ProjectLink, raw: string): string => {
+    if (!link.project) throw new Error('проект ещё не известен');
+    if (!hasTmux()) throw new Error(capabilities(link).why ?? 'запуск недоступен');
+    const req = launchRequestSchema.parse(JSON.parse(raw));
+    const existing = find(link, req.name);
+    if (existing) {
+      if (sessionAlive(existing.session)) throw new Error(`${req.name} уже запущен`);
+      upsertSession({ ...existing, stopped: false });
+      relaunchSession(withSettings(existing), self, log);
+      return `${req.name} снова запущен (тот же разговор)`;
+    }
+    const cwd = req.cwd ? resolve(req.cwd.replace(/^~(?=\/|$)/, homedir())) : folderOf(link);
+    if (!cwd) throw new Error('не знаю папку проекта — укажи её в форме запуска');
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`нет папки ${cwd}`);
+    if (req.cwd) saveFolder(link.project, cwd);
+    const role = (req.role ?? (req.lead ? 'lead' : req.name))
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .slice(0, 24);
+    const dep = newSession({
+      project: link.project,
+      name: req.name,
+      role,
+      ...(req.model ? { model: req.model } : {}),
+      harness: req.harness,
+      cwd,
+      env: { DISHIVE_CONFIG: link.config, DISHIVE_AGENT: req.name, DISHIVE_ROLE: role },
+      ...(req.harness === 'claude' && !folderHasDisHive(cwd)
+        ? { mcpConfig: mcpConfigFor(link.config) }
+        : {}),
+      ...(req.harness === 'claude' ? { settings } : {}),
+    });
+    upsertSession(dep);
+    startSession(dep, sessionCommand(dep, { kind: 'new' }, prompt(req, link.project), self), log);
+    log(
+      `${link.project}/${req.name}: запущен (${req.harness}${req.model ? ` ${req.model}` : ''}) в ${cwd}`,
+    );
+    return `${req.name} запускается в ${cwd}`;
+  };
+
+  const onControl = (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
+    let ok = true;
+    let text = '';
+    try {
+      const dep =
+        msg.action === 'launch'
+          ? undefined
+          : find(link, msg.action === 'key' ? msg.agent : (msg.target ?? msg.agent));
+      if (msg.action === 'launch') text = launch(link, msg.target ?? '{}');
+      else if (!dep) throw new Error(`сессии ${msg.target ?? msg.agent} нет у сервиса запуска`);
+      else if (msg.action === 'restart') {
+        upsertSession({ ...dep, stopped: false });
+        relaunchSession(withSettings(dep), self, log);
+        text = `${dep.name} перезапускается (тот же разговор)`;
+      } else if (msg.action === 'shutdown') {
+        stopSession(dep);
+        upsertSession({ ...dep, stopped: true });
+        text = `${dep.name} выключен`;
+      } else if (msg.action === 'key') {
+        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
+        chooseOption({ kind: 'tmux', target: `=${dep.session}:` }, msg.target);
+        text = 'ответ отправлен';
+      } else if (msg.action === 'forget') {
+        stopSession(dep);
+        removeSession(dep.project, dep.name);
+        text = `${dep.name} убран`;
+      } else throw new Error(`сервис запуска не умеет ${msg.action}`);
+      log(`${link.project}: ${msg.action} ${msg.target ?? msg.agent} (${msg.by}) — ${text}`);
+    } catch (error) {
+      ok = false;
+      text = error instanceof Error ? error.message : String(error);
+      log(`${link.project}: ${msg.action} не вышел — ${text}`);
+    }
+    link.ws?.send(JSON.stringify({ t: 'control_result', reqId: msg.reqId, ok, text }));
+    setTimeout(() => reportSessions(link, true), 1500).unref();
+  };
+
+  /** После перезагрузки: поднять сессии проекта, которые не выключали руками. */
+  const revive = (link: ProjectLink) => {
+    for (const dep of readRegistry()) {
+      if (dep.project !== link.project || dep.stopped || sessionAlive(dep.session)) continue;
+      try {
+        relaunchSession(withSettings(dep), self, log);
+        log(`${dep.project}/${dep.name}: поднят после перезапуска`);
+      } catch (error) {
+        log(`${dep.project}/${dep.name}: не поднялся — ${String(error)}`);
+      }
+    }
+  };
+
+  const connect = (link: ProjectLink) => {
+    const ws = new WebSocket(link.hubUrl);
+    link.ws = ws;
+    ws.addEventListener('open', () =>
+      ws.send(
+        JSON.stringify({
+          t: 'hello',
+          v: 1,
+          token: link.token,
+          agents: [],
+          host: capabilities(link),
+        }),
+      ),
+    );
+    ws.addEventListener('message', (event) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(String(event.data)) as ServerMessage;
+      } catch {
+        return;
+      }
+      if (msg.t === 'welcome') {
+        const first = !link.project;
+        link.project = msg.project;
+        link.retry = 0;
+        log(`${msg.project}: на связи (${link.config})`);
+        if (first) revive(link);
+        reportSessions(link, true);
+        reportUsage(true);
+      } else if (msg.t === 'control') onControl(link, msg);
+      else if (msg.t === 'error') log(`${link.project ?? link.config}: ${msg.message}`);
+    });
+    ws.addEventListener('close', (event) => {
+      link.ws = undefined;
+      if (event.code === 4003) {
+        log(`${link.config}: Hub не принял токен — пропускаю`);
+        return;
+      }
+      link.retry = Math.min(link.retry + 1, 6);
+      setTimeout(() => connect(link), 1000 * 2 ** link.retry).unref();
+    });
+    ws.addEventListener('error', () => undefined);
+  };
+
+  for (const link of links) connect(link);
+  setInterval(() => reportUsage(), 60_000);
+  setInterval(() => {
+    for (const link of links) reportSessions(link);
+    for (const link of links)
+      if (link.ws?.readyState === 1) link.ws.send(JSON.stringify({ t: 'ping' }));
+  }, 5_000);
+}

@@ -77,7 +77,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "type": "category",
     },
     {
-      "name": "proj-x-work",
+      "name": "чат",
       "overwrites": [
         {
           "allow": [
@@ -150,7 +150,77 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "type": "text",
     },
     {
-      "name": "proj-x-decisions",
+      "name": "офис",
+      "overwrites": [
+        {
+          "allow": [
+            "CreatePublicThreads",
+            "MentionEveryone",
+            "ReadMessageHistory",
+            "SendMessages",
+            "SendMessagesInThreads",
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+          ],
+          "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-approver",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-listener",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-reader",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "proj-x-speaker",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "text",
+    },
+    {
+      "name": "решения",
       "overwrites": [
         {
           "allow": [
@@ -223,80 +293,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "type": "text",
     },
     {
-      "name": "proj-x-artifacts",
-      "overwrites": [
-        {
-          "allow": [
-            "CreatePublicThreads",
-            "MentionEveryone",
-            "ReadMessageHistory",
-            "SendMessages",
-            "SendMessagesInThreads",
-            "ViewChannel",
-          ],
-          "deny": [],
-          "role": "@bot",
-        },
-        {
-          "allow": [],
-          "deny": [
-            "ViewChannel",
-            "SendMessages",
-            "MentionEveryone",
-            "SendMessagesInThreads",
-            "CreatePublicThreads",
-          ],
-          "role": "@everyone",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-approver",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-listener",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-            "SendMessages",
-            "SendMessagesInThreads",
-            "CreatePublicThreads",
-          ],
-          "deny": [],
-          "role": "proj-x-operator-text",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-reader",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
-        },
-      ],
-      "parentName": "proj-x",
-      "type": "text",
-    },
-    {
-      "name": "proj-x-voice",
+      "name": "голос",
       "overwrites": [
         {
           "allow": [
@@ -351,52 +348,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "type": "voice",
     },
     {
-      "name": "control",
-      "overwrites": [
-        {
-          "allow": [
-            "CreatePublicThreads",
-            "MentionEveryone",
-            "ReadMessageHistory",
-            "SendMessages",
-            "SendMessagesInThreads",
-            "ViewChannel",
-          ],
-          "deny": [],
-          "role": "@bot",
-        },
-        {
-          "allow": [],
-          "deny": [
-            "ViewChannel",
-            "SendMessages",
-            "MentionEveryone",
-            "SendMessagesInThreads",
-            "CreatePublicThreads",
-          ],
-          "role": "@everyone",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "hive-control",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "hive-owner",
-        },
-      ],
-      "type": "text",
-    },
-    {
-      "name": "audit",
+      "name": "журнал",
       "overwrites": [
         {
           "allow": [
@@ -433,7 +385,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "type": "text",
     },
     {
-      "name": "usage",
+      "name": "лимиты",
       "overwrites": [
         {
           "allow": [
@@ -448,23 +400,17 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           "role": "@bot",
         },
         {
-          "allow": [],
-          "deny": [
+          "allow": [
             "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [
             "SendMessages",
             "MentionEveryone",
             "SendMessagesInThreads",
             "CreatePublicThreads",
           ],
           "role": "@everyone",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "hive-usage",
         },
       ],
       "type": "text",
@@ -477,14 +423,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
     },
     {
       "name": "hive-owner",
-      "permissions": [],
-    },
-    {
-      "name": "hive-control",
-      "permissions": [],
-    },
-    {
-      "name": "hive-usage",
       "permissions": [],
     },
     {

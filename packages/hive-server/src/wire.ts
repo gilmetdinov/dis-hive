@@ -59,6 +59,13 @@ export type AgentState = z.infer<typeof agentStateSchema>;
 export const controlSchema = z.enum(['peek', 'keys', 'restart']);
 export type Control = z.infer<typeof controlSchema>;
 
+export const dialogSchema = z.object({
+  question: z.string().max(1500),
+  options: z
+    .array(z.object({ key: z.string().min(1).max(2), label: z.string().min(1).max(80) }))
+    .max(6),
+});
+
 export const agentStatusSchema = z.object({
   agent: agentNameSchema,
   state: agentStateSchema,
@@ -71,6 +78,8 @@ export const agentStatusSchema = z.object({
   lastAt: z.string().max(40).optional(),
   /** Почему ждёт/упал — для тревоги. */
   reason: z.string().max(300).optional(),
+  /** Вопрос в терминале (диалог Claude/Codex): текст и варианты — кнопками в «решениях». */
+  dialog: dialogSchema.optional(),
   controls: z.array(controlSchema).default([]),
 });
 export type AgentStatus = z.infer<typeof agentStatusSchema>;
@@ -86,11 +95,71 @@ export const controlActionSchema = z.enum([
   'enter',
   'escape',
   'restart',
+  /** Нажать клавишу варианта ответа (target — «1», «2»…). */
+  'key',
+  /** Сервис запуска: поднять новую сессию (target — JSON LaunchRequest). */
+  'launch',
+  /** Сервис запуска: выключить сессию (агент остаётся в списке выключенным). */
+  'shutdown',
+  /** Сервис запуска: убрать выключенную сессию из списка. */
+  'forget',
   'rig_up',
   'rig_down',
   'rig_restart',
 ]);
 export type ControlAction = z.infer<typeof controlActionSchema>;
+
+/** Что запустить: harness и модель, имя агента, папка, первая задача. */
+export const launchRequestSchema = z.object({
+  name: agentNameSchema,
+  harness: z.enum(['claude', 'codex']),
+  model: z.string().max(40).optional(),
+  role: z.string().max(24).optional(),
+  cwd: z.string().max(500).optional(),
+  task: z.string().max(2000).optional(),
+  lead: z.boolean().default(false),
+});
+export type LaunchRequest = z.infer<typeof launchRequestSchema>;
+
+/** Сессия, которую держит сервис запуска на компьютере владельца. */
+export const managedSessionSchema = z.object({
+  name: agentNameSchema,
+  harness: z.string().max(20),
+  model: z.string().max(40).optional(),
+  role: z.string().max(24).optional(),
+  running: z.boolean(),
+  /** Вопрос на экране сессии, пока агент ещё не подключился (доверие папке и т.п.). */
+  dialog: dialogSchema.optional(),
+});
+export type ManagedSessionInfo = z.infer<typeof managedSessionSchema>;
+
+/** Окно лимита подписки: сессия (5 ч), неделя, неделя по модели. */
+export const usageWindowSchema = z.object({
+  kind: z.enum(['session', 'week', 'week_model']),
+  /** Для week_model — какая модель («Fable»). */
+  label: z.string().max(40).optional(),
+  usedPct: z.number().min(0).max(1000),
+  /** Unix-время сброса, секунды. */
+  resetsAt: z.number().int().optional(),
+});
+export const usageAccountSchema = z.object({
+  provider: z.enum(['claude', 'codex']),
+  plan: z.string().max(40).optional(),
+  windows: z.array(usageWindowSchema).max(6),
+  /** Когда цифры сняты (ISO). */
+  at: z.string().max(40),
+});
+export type UsageAccount = z.infer<typeof usageAccountSchema>;
+
+/** Сервис запуска (dis-hive host): что умеет и где работает. */
+export const hostInfoSchema = z.object({
+  platform: z.string().max(20),
+  canLaunch: z.boolean(),
+  harnesses: z.array(z.enum(['claude', 'codex'])).max(2),
+  cwd: z.string().max(500).optional(),
+  why: z.string().max(300).optional(),
+});
+export type HostInfo = z.infer<typeof hostInfoSchema>;
 
 // ── плагин → Hub ─────────────────────────────────────────────────────────────
 
@@ -99,7 +168,9 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     t: z.literal('hello'),
     v: z.literal(WIRE_VERSION),
     token: z.string().min(16),
-    agents: z.array(agentDeclSchema).min(1).max(50),
+    agents: z.array(agentDeclSchema).max(50),
+    /** Подключение — сервис запуска сессий на компьютере владельца (без своих агентов). */
+    host: hostInfoSchema.optional(),
   }),
   z.object({
     t: z.literal('post'),
@@ -176,6 +247,10 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     ok: z.boolean(),
     text: z.string().max(6000).default(''),
   }),
+  /** Сервис запуска: лимиты подписок владельца компьютера (Claude, Codex). */
+  z.object({ t: z.literal('usage'), accounts: z.array(usageAccountSchema).max(4) }),
+  /** Сервис запуска: сессии, которые он держит (включённые и выключенные). */
+  z.object({ t: z.literal('sessions'), sessions: z.array(managedSessionSchema).max(50) }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
 ]);
