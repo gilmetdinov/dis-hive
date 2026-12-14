@@ -1,0 +1,7 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`formatUsagePanel (spec 10.1, 8j) > совпадает со снапшотом (набросок 10.1) 1`] = `
+"Usage · Asia/Yerevan · обновлено 17:40
+Claude (Max)  сессия 5ч: 42% · сброс 16:10   неделя: 18% · сброс пн 09:00   (снимок 17:38)
+Codex (ChatGPT)  недоступно — app-server не запущен   (снимок 15:02, устарело)"
+`;

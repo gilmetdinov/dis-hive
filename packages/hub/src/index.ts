@@ -6,3 +6,4 @@ export * from './repositories/access.js';
 export * from './repositories/bus.js';
 export * from './repositories/queue.js';
 export * from './repositories/registry.js';
+export * from './usage/index.js';
