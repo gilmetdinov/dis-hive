@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { FakeConnector, FakeTransport } from '../src/index';
+import { FakeConnector, FakeTransport, makeSession } from '../src/index';
 import { connectorContractSuite, transportContractSuite } from '../src/index';
 
 connectorContractSuite('FakeConnector', () => new FakeConnector({ reportDelayMs: 0 }), {
   flush: () => new Promise((resolve) => setTimeout(resolve, 5)),
 });
+
+connectorContractSuite(
+  'FakeConnector (два проекта)',
+  () =>
+    new FakeConnector({
+      reportDelayMs: 0,
+      sessions: [
+        makeSession({ id: 'x-1', projectId: 'proj-x' }),
+        makeSession({ id: 'x-2', projectId: 'proj-x' }),
+        makeSession({ id: 'y-1', projectId: 'proj-y' }),
+      ],
+    }),
+  { flush: () => new Promise((resolve) => setTimeout(resolve, 5)) },
+);
 
 transportContractSuite('FakeTransport', () => new FakeTransport());
 
@@ -28,7 +42,7 @@ describe('FakeConnector: поведение для петли Hub ↔ Bridge', (
   });
 
   it('подтверждает остановку по всем сессиям', () => {
-    const report = new FakeConnector().stop('global');
+    const report = new FakeConnector().stop({ scope: 'global' });
     expect(report.scope).toBe('global');
     expect(report.results.every((result) => result.status === 'stopped_confirmed')).toBe(true);
   });

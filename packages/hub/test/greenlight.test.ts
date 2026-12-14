@@ -25,12 +25,16 @@ const perm = (overrides: Partial<PermissionRecord> = {}): PermissionRecord => ({
   ...overrides,
 });
 
-const actor = (overrides: Partial<GoActor> = {}): GoActor => ({
-  id: 'u1',
-  kind: 'human',
-  via: 'button',
+const human = (via: GoActor['via'] = 'button'): GoActor => ({ kind: 'human', id: 'u1', via });
+const lead = (overrides: Partial<Extract<GoActor, { kind: 'session' }>> = {}): GoActor => ({
+  kind: 'session',
+  id: 'session-lead',
+  via: 'text',
+  isLead: true,
+  delegatedBy: 'u1',
   ...overrides,
 });
+const where = { guildId: 'g1', projectId: 'proj-x', now: NOW };
 
 const discussing = (): GreenlightTask => createTask('task-1');
 
@@ -77,11 +81,32 @@ describe('автомат зелёного света (spec 7.6)', () => {
     });
   });
 
-  it('go из паузы снимает паузу', () => {
+  it('go не снимает паузу: kill switch снимается только resume (spec 9.2)', () => {
     const paused = applyEvent(discussing(), { type: 'stop' });
-    expect(applyEvent(paused, { type: 'go', by: 'u1', scope: 'all', via: 'text' }).state).toBe(
+    for (const via of ['button', 'text', 'voice'] as const) {
+      expect(applyEvent(paused, { type: 'go', by: 'u1', scope: 'all', via }).state).toBe('paused');
+    }
+  });
+
+  it('resume возвращает в обсуждение без авто-рестарта исполнения', () => {
+    const executing = applyEvent(discussing(), {
+      type: 'go',
+      by: 'u1',
+      scope: 'all',
+      via: 'button',
+    });
+    const paused = applyEvent(executing, { type: 'stop', by: 'u2' });
+    const resumed = applyEvent(paused, { type: 'resume', by: 'u3' });
+    expect(resumed).toMatchObject({ state: 'discussing', pausedBy: undefined });
+    expect(applyEvent(resumed, { type: 'go', by: 'u1', scope: 'all', via: 'button' }).state).toBe(
       'executing',
     );
+  });
+
+  it('стоп не воскрешает отменённую или отчитавшуюся задачу', () => {
+    for (const state of ['canceled', 'reported'] as const) {
+      expect(applyEvent({ ...discussing(), state }, { type: 'stop', by: 'u1' }).state).toBe(state);
+    }
   });
 
   it('go не перезапускает отменённую или отчитавшуюся задачу', () => {
@@ -128,41 +153,62 @@ describe('автомат зелёного света (spec 7.6)', () => {
 
 describe('canGrantGo (spec 7.6, G2)', () => {
   it('человек с grant_go даёт зелёный свет', () => {
-    expect(canGrantGo(actor(), [perm()], { risk: 'high', now: NOW })).toEqual({ ok: true });
+    expect(canGrantGo(human(), [perm()], { ...where, risk: 'high' })).toEqual({ ok: true });
   });
 
   it('без права grant_go — отказ', () => {
-    expect(canGrantGo(actor(), [], { now: NOW })).toEqual({ ok: false, reason: 'no_grant_go' });
+    expect(canGrantGo(human(), [], where)).toEqual({ ok: false, reason: 'no_grant_go' });
   });
 
   it('истёкшее право не действует', () => {
-    expect(canGrantGo(actor(), [perm({ expiresAt: EXPIRED })], { now: NOW })).toEqual({
+    expect(canGrantGo(human(), [perm({ expiresAt: EXPIRED })], where)).toEqual({
       ok: false,
       reason: 'no_grant_go',
     });
   });
 
-  it('сессия-лид с grant_go может дать зелёный свет', () => {
-    expect(
-      canGrantGo(actor({ kind: 'session', isLead: true, via: 'text' }), [perm()], { now: NOW }),
-    ).toEqual({ ok: true });
+  it('grant_go в другом проекте или на другом сервере не действует (ревью P1.3)', () => {
+    expect(canGrantGo(human(), [perm({ projectId: 'proj-y' })], where)).toEqual({
+      ok: false,
+      reason: 'no_grant_go',
+    });
+    expect(canGrantGo(human(), [perm({ guildId: 'g2' })], where)).toEqual({
+      ok: false,
+      reason: 'no_grant_go',
+    });
+  });
+
+  it('сессия-лид с делегированным grant_go может дать зелёный свет', () => {
+    expect(canGrantGo(lead(), [perm()], where)).toEqual({ ok: true });
+  });
+
+  it('сессия-лид без делегирования или с отозванным правом делегата — отказ', () => {
+    expect(canGrantGo(lead({ delegatedBy: undefined }), [perm()], where)).toEqual({
+      ok: false,
+      reason: 'need_session_grant',
+    });
+    expect(canGrantGo(lead(), [perm({ expiresAt: EXPIRED })], where)).toEqual({
+      ok: false,
+      reason: 'no_grant_go',
+    });
   });
 
   it('сессия без роли лида не даёт зелёный свет, даже с правом', () => {
-    expect(
-      canGrantGo(actor({ kind: 'session', isLead: false, via: 'text' }), [perm()], { now: NOW }),
-    ).toEqual({ ok: false, reason: 'need_session_grant' });
+    expect(canGrantGo(lead({ isLead: false }), [perm()], where)).toEqual({
+      ok: false,
+      reason: 'need_session_grant',
+    });
   });
 
   it('голосовое «погнали» не даёт go для high-риска', () => {
-    expect(canGrantGo(actor({ via: 'voice' }), [perm()], { risk: 'high', now: NOW })).toEqual({
+    expect(canGrantGo(human('voice'), [perm()], { ...where, risk: 'high' })).toEqual({
       ok: false,
       reason: 'voice_high_risk',
     });
   });
 
   it('голосом можно дать go для обычной задачи', () => {
-    expect(canGrantGo(actor({ via: 'voice' }), [perm()], { risk: 'medium', now: NOW })).toEqual({
+    expect(canGrantGo(human('voice'), [perm()], { ...where, risk: 'medium' })).toEqual({
       ok: true,
     });
   });
@@ -204,6 +250,30 @@ describe('isMutatingTool (spec 7.6, G1)', () => {
     ['Bash', { command: 'rm -rf build' }, true],
     ['Bash', { command: 'ls && rm -rf build' }, true],
     ['Bash', { command: 'cat a.txt | grep x' }, false],
+    ['Bash', { command: 'cd src && git branch -a' }, false],
+    ['Bash', { command: 'find . -name "*.ts"' }, false],
+    ['Bash', { command: 'git remote -v' }, false],
+    // Обходы из ревью (P1.1): перенаправления, перевод строки, подстановки, фон.
+    ['Bash', { command: 'echo pwned > ~/.bashrc' }, true],
+    ['Bash', { command: 'cat a >> b' }, true],
+    ['Bash', { command: 'ls\nrm -rf src' }, true],
+    ['Bash', { command: 'echo $(rm -rf src)' }, true],
+    ['Bash', { command: 'echo `rm -rf src`' }, true],
+    ['Bash', { command: 'ls & rm -rf src' }, true],
+    ['Bash', { command: 'cat <<EOF' }, true],
+    ['Bash', { command: 'find . -name "*.ts" -delete' }, true],
+    ['Bash', { command: 'find . -exec rm {} ;' }, true],
+    ['Bash', { command: 'git branch -D main' }, true],
+    ['Bash', { command: 'git branch feature' }, true],
+    ['Bash', { command: 'git remote add x y' }, true],
+    ['Bash', { command: 'git diff --output=patch.diff' }, true],
+    ['Bash', { command: 'git -c core.pager=sh status' }, true],
+    ['Bash', { command: 'sort -o out.txt in.txt' }, true],
+    ['Bash', { command: 'uniq in.txt out.txt' }, true],
+    ['Bash', { command: 'rg --pre ./run.sh foo' }, true],
+    ['Bash', { command: 'date -s 10:00' }, true],
+    ['Bash', { command: 'FOO=1 ls' }, true],
+    ['Bash', { command: 'ls | tee out' }, true],
     ['Bash', {}, true],
     ['mcp__github__create_issue', {}, true],
     ['mcp__github__list_issues', {}, false],
@@ -269,8 +339,20 @@ describe('gateToolUse (spec 7.6, G1)', () => {
     expect(gateToolUse('off', 'discussing', 'Bash', { command: 'rm -rf x' }).allow).toBe(true);
   });
 
-  it('strict: в паузе и отмене хук не мешает локальному поведению', () => {
-    expect(gateToolUse('strict', 'paused', 'Edit', {}).allow).toBe(true);
-    expect(gateToolUse('strict', 'canceled', 'Edit', {}).allow).toBe(true);
+  it('пауза и отмена блокируют изменения в любом режиме, чтение остаётся (ревью P1.2)', () => {
+    for (const mode of ['strict', 'soft', 'off'] as const) {
+      for (const state of ['paused', 'canceled'] as const) {
+        expect(gateToolUse(mode, state, 'Edit', {})).toEqual({
+          allow: false,
+          message: 'задача остановлена',
+        });
+        expect(gateToolUse(mode, state, 'Bash', { command: 'rm -rf x' }).allow).toBe(false);
+        expect(gateToolUse(mode, state, 'Read', { file_path: '/tmp/a' }).allow).toBe(true);
+      }
+    }
+  });
+
+  it('strict: после отчёта новые изменения снова ждут зелёного света', () => {
+    expect(gateToolUse('strict', 'reported', 'Edit', {}).allow).toBe(false);
   });
 });

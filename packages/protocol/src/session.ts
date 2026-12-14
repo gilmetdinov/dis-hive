@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { capabilitiesSchema, type Capabilities } from './capabilities.js';
 import type { Ack, DeliverMessage, DeliveryMode } from './delivery.js';
-import type { StopReport, StopScope } from './stop.js';
+import type { StopReport, StopRequest } from './stop.js';
 import type { UiEvent } from './ui-event.js';
 
 /** Харнесы, сессии которых умеет подключать Bridge (spec 6.2, 6.10). */
@@ -79,6 +79,10 @@ export interface SessionConnector {
   events(handler: (event: SessionEvent) => void): Unsubscribe;
   answer?(questionRef: string, answer: string, author: string): Ack;
   approve?(requestRef: string, decision: 'approve' | 'deny', author: string): Ack;
-  stop?(scope: StopScope): StopReport;
+  /**
+   * Останавливает только сессии в `request` (spec 9.2): `project` — сессии этого
+   * проекта, `session` — одну сессию, `global` — все. Чужое не трогает.
+   */
+  stop?(request: StopRequest): StopReport;
   usage?(): UsageInfo;
 }

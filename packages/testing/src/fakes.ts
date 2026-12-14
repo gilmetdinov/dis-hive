@@ -11,7 +11,7 @@ import type {
   SessionInfo,
   SessionRef,
   StopReport,
-  StopScope,
+  StopRequest,
   UiEvent,
   Unsubscribe,
   UsageInfo,
@@ -68,7 +68,7 @@ export class FakeConnector implements SessionConnector {
   /** Что коннектор получил — удобно проверять в тестах. */
   readonly delivered: Array<{ sessionId: string; message: DeliverMessage; mode: DeliveryMode }> =
     [];
-  readonly stops: StopScope[] = [];
+  readonly stops: StopRequest[] = [];
 
   constructor(options: FakeConnectorOptions = {}) {
     this.sessions = options.sessions ?? [
@@ -112,17 +112,24 @@ export class FakeConnector implements SessionConnector {
     return () => this.handlers.delete(handler);
   }
 
-  stop(scope: StopScope): StopReport {
-    this.stops.push(scope);
-    return {
-      scope,
+  stop(request: StopRequest): StopReport {
+    this.stops.push(request);
+    const inScope = this.sessions.filter((session) => {
+      if (request.scope === 'global') return true;
+      if (request.scope === 'project') return session.projectId === request.target;
+      return session.id === request.target;
+    });
+    const report: StopReport = {
+      scope: request.scope,
       requestedAt: this.clock(),
-      results: this.sessions.map((session) => ({
+      results: inScope.map((session) => ({
         sessionId: session.id,
         status: 'stopped_confirmed' as const,
         at: this.clock(),
       })),
     };
+    if (request.target !== undefined) report.target = request.target;
+    return report;
   }
 
   usage(): UsageInfo {

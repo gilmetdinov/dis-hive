@@ -7,9 +7,18 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "proj-x",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -62,9 +71,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "proj-x-work",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -89,7 +109,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ViewChannel",
             "ReadMessageHistory",
             "SendMessages",
-            "MentionEveryone",
           ],
           "deny": [],
           "role": "proj-x-operator-text",
@@ -118,9 +137,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "proj-x-decisions",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -173,9 +203,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "proj-x-artifacts",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -228,10 +269,21 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "proj-x-voice",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "Connect",
+            "Speak",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
             "Connect",
+            "Speak",
           ],
           "role": "@everyone",
         },
@@ -240,7 +292,9 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ViewChannel",
             "Connect",
           ],
-          "deny": [],
+          "deny": [
+            "Speak",
+          ],
           "role": "proj-x-listener",
         },
         {
@@ -269,9 +323,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "control",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -281,7 +346,15 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ReadMessageHistory",
           ],
           "deny": [],
-          "role": "proj-x-approver",
+          "role": "hive-control",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "hive-owner",
         },
       ],
       "type": "text",
@@ -290,9 +363,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "audit",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -302,7 +386,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ReadMessageHistory",
           ],
           "deny": [],
-          "role": "proj-x-approver",
+          "role": "hive-owner",
         },
       ],
       "type": "text",
@@ -311,9 +395,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "name": "usage",
       "overwrites": [
         {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+            "SendMessages",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
           "allow": [],
           "deny": [
             "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
           ],
           "role": "@everyone",
         },
@@ -323,7 +418,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ReadMessageHistory",
           ],
           "deny": [],
-          "role": "proj-x-usage",
+          "role": "hive-usage",
         },
       ],
       "type": "text",
@@ -332,6 +427,18 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
   "roles": [
     {
       "name": "guest",
+      "permissions": [],
+    },
+    {
+      "name": "hive-owner",
+      "permissions": [],
+    },
+    {
+      "name": "hive-control",
+      "permissions": [],
+    },
+    {
+      "name": "hive-usage",
       "permissions": [],
     },
     {
@@ -356,10 +463,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
     },
     {
       "name": "proj-x-approver",
-      "permissions": [],
-    },
-    {
-      "name": "proj-x-usage",
       "permissions": [],
     },
   ],

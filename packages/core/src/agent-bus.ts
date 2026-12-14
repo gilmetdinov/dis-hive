@@ -1,5 +1,5 @@
 import type { AgentDeliveryMode, AgentMessageKind, Capabilities } from 'protocol';
-import type { PermissionRecord } from './router/policy.js';
+import { isActivePermission, type PermissionRecord } from './router/policy.js';
 
 /**
  * Межагентская шина (spec 6.11): выбор транспорта, режим по умолчанию,
@@ -101,7 +101,7 @@ export function checkAgentMessage(
       perm.personId === sender.ownerId &&
       perm.projectId === target.projectId &&
       perm.capability === 'command_text' &&
-      (perm.expiresAt === null || perm.expiresAt > now),
+      isActivePermission(perm, now),
   );
   if (!canCommand) return { ok: false, reason: 'no_command_text' };
 
@@ -109,7 +109,7 @@ export function checkAgentMessage(
     (grant) =>
       grant.sessionId === target.sessionId &&
       grant.granteeId === sender.ownerId &&
-      (grant.expiresAt === null || grant.expiresAt > now),
+      isActivePermission(grant, now),
   );
   return hasGrant ? { ok: true } : { ok: false, reason: 'no_session_grant' };
 }

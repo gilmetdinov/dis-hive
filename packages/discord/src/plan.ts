@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import type { ChannelAccess, GuildTemplate } from './template.js';
+import type { ChannelAccess, ChannelTemplate, GuildTemplate } from './template.js';
 
 export interface RolePlan {
   name: string;
@@ -51,7 +51,7 @@ const ACCESS_TO_PERMISSIONS: Array<[keyof ChannelAccess, string]> = [
   ['send', 'SendMessages'],
   ['connect', 'Connect'],
   ['speak', 'Speak'],
-  ['mentionRoles', 'MentionEveryone'],
+  ['mentionEveryone', 'MentionEveryone'],
 ];
 
 function overwriteFor(role: string, access: ChannelAccess): OverwritePlan {
@@ -65,36 +65,70 @@ function overwriteFor(role: string, access: ChannelAccess): OverwritePlan {
   return { role, allow, deny };
 }
 
-/** Подставляет идентификатор проекта вместо `{proj}`. */
-export function planGuild(template: GuildTemplate, project: { id: string }): GuildPlan {
-  const replace = (value: string): string => value.replaceAll('{proj}', project.id);
+function planChannel(channel: ChannelTemplate, replace: (value: string) => string): ChannelPlan {
+  const overwrites = Object.entries(channel.access)
+    .map(([role, access]) => overwriteFor(replace(role), access))
+    .filter((overwrite) => overwrite.allow.length > 0 || overwrite.deny.length > 0)
+    .sort((a, b) => a.role.localeCompare(b.role));
 
-  const roles: RolePlan[] = template.roles.map((role) => ({
-    name: replace(role.name),
-    permissions: [...role.permissions],
-  }));
+  const plan: ChannelPlan = {
+    name: replace(channel.name),
+    type: channel.type,
+    overwrites,
+  };
+  if (channel.parentName !== undefined) plan.parentName = replace(channel.parentName);
+  return plan;
+}
 
-  const channels: ChannelPlan[] = template.channels.map((channel) => {
-    const overwrites = Object.entries(channel.access)
-      .map(([role, access]) => overwriteFor(replace(role), access))
-      .filter((overwrite) => overwrite.allow.length > 0 || overwrite.deny.length > 0)
-      .sort((a, b) => a.role.localeCompare(b.role));
+/**
+ * План сервера: роли и каналы каждого проекта (`{proj}` → id) плюс общие роли и
+ * каналы сервера ровно один раз. Общие каналы не зависят от состава проектов,
+ * поэтому добавление проекта не переписывает их права (spec 8.5, идемпотентность).
+ */
+export function planGuild(
+  template: GuildTemplate,
+  projects: { id: string } | Array<{ id: string }>,
+): GuildPlan {
+  const list = Array.isArray(projects) ? projects : [projects];
+  const same = (value: string): string => value;
 
-    const plan: ChannelPlan = {
-      name: replace(channel.name),
-      type: channel.type,
-      overwrites,
-    };
-    if (channel.parentName !== undefined) plan.parentName = replace(channel.parentName);
-    return plan;
-  });
+  const roles: RolePlan[] = [
+    ...template.serverRoles.map((role) => ({
+      name: role.name,
+      permissions: [...role.permissions],
+    })),
+    ...list.flatMap((project) =>
+      template.projectRoles.map((role) => ({
+        name: role.name.replaceAll('{proj}', project.id),
+        permissions: [...role.permissions],
+      })),
+    ),
+  ];
+
+  const channels: ChannelPlan[] = [
+    ...list.flatMap((project) =>
+      template.projectChannels.map((channel) =>
+        planChannel(channel, (value) => value.replaceAll('{proj}', project.id)),
+      ),
+    ),
+    ...template.serverChannels.map((channel) => planChannel(channel, same)),
+  ];
 
   return { roles, channels };
 }
 
+/** Все overwrites шаблона, без подстановки проекта. */
+function templateOverwrites(template: GuildTemplate): OverwritePlan[] {
+  return [...template.projectChannels, ...template.serverChannels].flatMap((channel) =>
+    Object.entries(channel.access).map(([role, access]) => overwriteFor(role, access)),
+  );
+}
+
 /**
- * Минимальные права бота для применения плана (spec 8.5). `ADMINISTRATOR`
- * не запрашивается никогда: проверяется тестом.
+ * Минимальные права бота для применения плана (spec 8.5). Discord не даёт без
+ * `ADMINISTRATOR` выставлять в overwrites права, которых нет у самого бота, поэтому
+ * к базовому набору добавляется каждое право, встречающееся в allow/deny шаблона.
+ * `ADMINISTRATOR` не запрашивается никогда: проверяется тестом.
  */
 export function requiredBotPermissions(template: GuildTemplate): bigint {
   const bits = new Set<bigint>([
@@ -109,10 +143,12 @@ export function requiredBotPermissions(template: GuildTemplate): bigint {
     PermissionFlagsBits.ManageWebhooks,
   ]);
 
-  const hasVoice = template.channels.some((channel) => channel.type === 'voice');
-  if (hasVoice) {
-    bits.add(PermissionFlagsBits.Connect);
-    bits.add(PermissionFlagsBits.Speak);
+  for (const overwrite of templateOverwrites(template)) {
+    for (const name of [...overwrite.allow, ...overwrite.deny]) {
+      const bit = PermissionFlagsBits[name as keyof typeof PermissionFlagsBits];
+      if (bit === undefined) throw new Error(`неизвестное право Discord: ${name}`);
+      bits.add(bit);
+    }
   }
 
   return [...bits].reduce((acc, value) => acc | value, 0n);

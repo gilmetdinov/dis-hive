@@ -1,4 +1,4 @@
-import type { PermissionRecord } from 'core';
+import { hasCapability, type CapabilityScope, type PermissionRecord } from 'core';
 
 /**
  * Протокол «зелёного света» (spec 7.6): обсуждаем, пока не дали добро.
@@ -14,7 +14,12 @@ export type GreenlightEvent =
   | { type: 'go'; by: string; scope: 'all' | 'subtask'; via: 'button' | 'text' | 'voice' }
   | { type: 'scope_exceeded' }
   | { type: 'round_tick' }
-  | { type: 'stop'; by?: string };
+  | { type: 'stop'; by?: string }
+  /**
+   * Снятие паузы (spec 9.2 «Возобновление»): право `resume` проверяет вызывающий.
+   * Без авто-рестарта: задача возвращается в обсуждение и ждёт нового `go`.
+   */
+  | { type: 'resume'; by: string };
 
 export interface GreenlightTask {
   taskRef: string;
@@ -33,9 +38,11 @@ export function createTask(taskRef: string): GreenlightTask {
 }
 
 /**
- * Переходы состояний. `go` всегда ведёт в `executing` (сам `go` — событие, а не
- * долгое состояние); выход за рамки договорённости возвращает в обсуждение;
- * стоп — в паузу. Итоговый ответ переводит в `reported`.
+ * Переходы состояний. `go` ведёт в `executing` только из обсуждения (сам `go` —
+ * событие, а не долгое состояние); выход за рамки договорённости возвращает в
+ * обсуждение; стоп — в паузу. Пауза снимается только `resume` (отдельное право,
+ * spec 9.2) и возвращает задачу в обсуждение — `go` паузу не снимает.
+ * Итоговый ответ переводит в `reported`; завершённое не воскрешается.
  */
 export function applyEvent(
   task: GreenlightTask,
@@ -44,15 +51,18 @@ export function applyEvent(
 ): GreenlightTask {
   switch (event.type) {
     case 'stop':
-      return { ...task, state: 'paused', pausedBy: event.by };
-    case 'go':
       if (task.state === 'canceled' || task.state === 'reported') return task;
+      return { ...task, state: 'paused', pausedBy: event.by };
+    case 'resume':
+      if (task.state !== 'paused') return task;
+      return { ...task, state: 'discussing', pausedBy: undefined };
+    case 'go':
+      if (task.state !== 'discussing' && task.state !== 'go') return task;
       return {
         ...task,
         state: 'executing',
         goBy: event.by,
         goScope: event.scope,
-        pausedBy: undefined,
       };
     case 'scope_exceeded':
       if (task.state === 'executing' || task.state === 'discussing') {
@@ -77,44 +87,64 @@ export function applyEvent(
   }
 }
 
-export interface GoActor {
-  /** Discord user id человека или id сессии-оркестратора. */
-  id: string;
-  kind: 'human' | 'session';
-  /** Откуда пришло добро: кнопка/текст надёжнее голоса для high-риска. */
-  via: 'button' | 'text' | 'voice';
-  isLead?: boolean;
-}
+export type GoActor =
+  | {
+      kind: 'human';
+      /** Discord user id. */
+      id: string;
+      /** Откуда пришло добро: кнопка/текст надёжнее голоса для high-риска. */
+      via: 'button' | 'text' | 'voice';
+    }
+  | {
+      kind: 'session';
+      /** Id сессии-оркестратора. */
+      id: string;
+      via: 'button' | 'text' | 'voice';
+      isLead: boolean;
+      /**
+       * Человек, выдавший сессии право `grant_go` на проект (spec 7.6, 9.1).
+       * Сессия своих прав не имеет: проверяется право этого человека.
+       */
+      delegatedBy?: string;
+    };
 
 export type GoDecision =
   { ok: true } | { ok: false; reason: 'no_grant_go' | 'voice_high_risk' | 'need_session_grant' };
 
 /**
- * Кто может дать зелёный свет (spec 7.6): человек с правом `grant_go` или
- * сессия-лид с тем же правом. Голосовое «погнали» не действует для high-риска.
+ * Кто может дать зелёный свет (spec 7.6): человек с правом `grant_go` на этот
+ * проект или сессия-лид, которой такой человек делегировал право. Право
+ * проверяется в проекте и на сервере задачи, `now` обязателен. Голосовое
+ * «погнали» не действует для high-риска.
  */
 export function canGrantGo(
   actor: GoActor,
   permissions: PermissionRecord[],
-  options: { risk?: 'low' | 'medium' | 'high'; now?: string } = {},
+  options: CapabilityScope & { now: string; risk?: 'low' | 'medium' | 'high' },
 ): GoDecision {
   const risk = options.risk ?? 'low';
   if (actor.via === 'voice' && risk === 'high') {
     return { ok: false, reason: 'voice_high_risk' };
   }
 
-  const granted = permissions.some(
-    (perm) =>
-      perm.personId === actor.id &&
-      perm.capability === 'grant_go' &&
-      (perm.expiresAt === null || options.now === undefined || perm.expiresAt > options.now),
-  );
-  if (!granted) return { ok: false, reason: 'no_grant_go' };
+  const scope = { guildId: options.guildId, projectId: options.projectId, now: options.now };
 
-  if (actor.kind === 'session' && !actor.isLead) {
-    return { ok: false, reason: 'need_session_grant' };
+  if (actor.kind === 'session') {
+    if (!actor.isLead || actor.delegatedBy === undefined) {
+      return { ok: false, reason: 'need_session_grant' };
+    }
+    return hasCapability(permissions, {
+      ...scope,
+      personId: actor.delegatedBy,
+      capability: 'grant_go',
+    })
+      ? { ok: true }
+      : { ok: false, reason: 'no_grant_go' };
   }
-  return { ok: true };
+
+  return hasCapability(permissions, { ...scope, personId: actor.id, capability: 'grant_go' })
+    ? { ok: true }
+    : { ok: false, reason: 'no_grant_go' };
 }
 
 export type PreambleLang = 'ru' | 'en';
@@ -130,27 +160,111 @@ export function preamble(state: GreenlightState, lang: PreambleLang): string | n
     : 'This is a discussion: reply, ask or propose a plan. Do not make changes until green light from the person or the lead.';
 }
 
-const READ_ONLY_SEGMENT =
-  /^(cat|head|tail|ls|pwd|echo|wc|grep|rg|find|stat|du|df|tree|which|whoami|date|sort|uniq|diff)\b/;
-const GIT_READ_ONLY = /^git\s+(status|diff|log|show|branch|remote|rev-parse|blame|describe)\b/;
-const PKG_READ_ONLY = /^(npm|pnpm|yarn)\s+(ls|list|outdated|view|why)\b/;
-const TOOL_READ_ONLY = /^(node|python3?|go|rustc|cargo)\s+(--version|-V|version)\b/;
+/**
+ * Разбор shell для G1 — whitelist, fail closed. Любая конструкция, которая может
+ * писать или запускать что-то кроме самой команды, делает вызов изменяющим:
+ * перенаправления, подстановки, фон, перевод строки, heredoc. Цитаты не
+ * разбираются: `grep ">" f` тоже считается изменяющим — блокировка дешевле.
+ */
+const SHELL_UNSAFE = /[<>`\n\r]|\$\(|\$\{|(^|[^&])&($|[^&])/;
 
-function isReadOnlyShellCommand(command: string): boolean {
+type SegmentRule = (args: string[]) => boolean;
+
+const anyArgs: SegmentRule = () => true;
+const noFlags =
+  (...flags: string[]): SegmentRule =>
+  (args) =>
+    !args.some((arg) => flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
+
+/** Команды только для чтения и аргументы, которые делают их изменяющими. */
+const READ_ONLY_COMMANDS: Record<string, SegmentRule> = {
+  cat: anyArgs,
+  head: anyArgs,
+  tail: anyArgs,
+  ls: anyArgs,
+  pwd: anyArgs,
+  echo: anyArgs,
+  wc: anyArgs,
+  grep: anyArgs,
+  stat: anyArgs,
+  du: anyArgs,
+  df: anyArgs,
+  which: anyArgs,
+  whoami: anyArgs,
+  cd: anyArgs,
+  diff: noFlags('--output'),
+  rg: noFlags('--pre', '--pre-glob'),
+  tree: noFlags('-o'),
+  sort: noFlags('-o', '--output'),
+  date: noFlags('-s', '--set'),
+  // `uniq in out` пишет во второй позиционный аргумент.
+  uniq: (args) => args.filter((arg) => !arg.startsWith('-')).length <= 1,
+  find: noFlags(
+    '-delete',
+    '-exec',
+    '-execdir',
+    '-ok',
+    '-okdir',
+    '-fprint',
+    '-fprint0',
+    '-fprintf',
+    '-fls',
+  ),
+};
+
+const GIT_READ_ONLY: Record<string, SegmentRule> = {
+  status: anyArgs,
+  log: noFlags('--output'),
+  diff: noFlags('--output'),
+  show: noFlags('--output'),
+  blame: anyArgs,
+  describe: anyArgs,
+  'rev-parse': anyArgs,
+  // Только перечисление: `git branch -D x`, `git branch new` — изменения.
+  branch: (args) =>
+    args.every((arg) =>
+      ['-a', '-r', '-v', '-vv', '--all', '--remotes', '--list', '--show-current'].includes(arg),
+    ),
+  remote: (args) =>
+    args.length === 0 ||
+    (args.length === 1 && args[0] === '-v') ||
+    (args[0] === 'get-url' && args.length === 2) ||
+    (args[0] === 'show' && args.length <= 2),
+};
+
+const PKG_READ_ONLY = new Set(['ls', 'list', 'outdated', 'view', 'why']);
+const VERSION_FLAGS = new Set(['--version', '-V', 'version']);
+const VERSION_TOOLS = new Set(['node', 'python', 'python3', 'go', 'rustc', 'cargo']);
+
+function isReadOnlySegment(segment: string): boolean {
+  const [command, ...args] = segment.split(' ');
+  if (command === undefined) return false;
+
+  const rule = READ_ONLY_COMMANDS[command];
+  if (rule) return rule(args);
+
+  if (command === 'git') {
+    const [sub, ...rest] = args;
+    const gitRule = sub === undefined ? undefined : GIT_READ_ONLY[sub];
+    return gitRule !== undefined && gitRule(rest);
+  }
+  if (command === 'npm' || command === 'pnpm' || command === 'yarn') {
+    return args[0] !== undefined && PKG_READ_ONLY.has(args[0]);
+  }
+  if (VERSION_TOOLS.has(command)) {
+    return args.length === 1 && VERSION_FLAGS.has(args[0] ?? '');
+  }
+  return false;
+}
+
+export function isReadOnlyShellCommand(command: string): boolean {
+  if (SHELL_UNSAFE.test(command)) return false;
   const segments = command
-    .trim()
-    .replace(/\s+/g, ' ')
     .split(/&&|\|\||;|\|/)
-    .map((segment) => segment.trim().toLowerCase())
+    .map((segment) => segment.trim().replace(/[ \t]+/g, ' '))
     .filter((segment) => segment.length > 0);
   if (segments.length === 0) return false;
-  return segments.every(
-    (segment) =>
-      READ_ONLY_SEGMENT.test(segment) ||
-      GIT_READ_ONLY.test(segment) ||
-      PKG_READ_ONLY.test(segment) ||
-      TOOL_READ_ONLY.test(segment),
-  );
+  return segments.every(isReadOnlySegment);
 }
 
 const MUTATING_TOOL_NAMES = new Set([
@@ -232,12 +346,16 @@ export function roundGuard(input: {
 
 export type ToolGateMode = 'strict' | 'soft' | 'off';
 
-export type ToolGateDecision = { allow: true } | { allow: false; message: 'жди зелёного света' };
+export type ToolGateDecision =
+  { allow: true } | { allow: false; message: 'жди зелёного света' | 'задача остановлена' };
 
 /**
- * Решение хука `PreToolUse` (spec 7.6, G1): в `strict` сессия в обсуждении
- * не меняет файлы и не выполняет изменяющие команды; чтение работает.
- * `soft` — только преамбула, `off` — сразу исполнение (solo).
+ * Решение хука `PreToolUse` (spec 7.6, G1; 9.2).
+ * - `paused`/`canceled` — остановка (kill switch): изменяющие инструменты
+ *   блокируются в любом режиме, чтение остаётся (агенту нужно отчитаться).
+ * - `strict`: изменения разрешены только после зелёного света (`go`/`executing`);
+ *   в обсуждении и после отчёта — только чтение.
+ * - `soft` — только преамбула, `off` — сразу исполнение (solo).
  */
 export function gateToolUse(
   mode: ToolGateMode,
@@ -245,9 +363,11 @@ export function gateToolUse(
   toolName: string,
   input: unknown = {},
 ): ToolGateDecision {
+  const mutating = isMutatingTool(toolName, input);
+  if (state === 'paused' || state === 'canceled') {
+    return mutating ? { allow: false, message: 'задача остановлена' } : { allow: true };
+  }
   if (mode !== 'strict') return { allow: true };
-  if (state !== 'discussing' && state !== 'go') return { allow: true };
-  return isMutatingTool(toolName, input)
-    ? { allow: false, message: 'жди зелёного света' }
-    : { allow: true };
+  if (state === 'go' || state === 'executing') return { allow: true };
+  return mutating ? { allow: false, message: 'жди зелёного света' } : { allow: true };
 }

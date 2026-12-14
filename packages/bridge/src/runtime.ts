@@ -21,8 +21,6 @@ export interface BridgeRuntimeOptions {
   connectors: SessionConnector[];
   link: BridgeLink;
   now?: () => string;
-  /** Отчёт об остановке: в протоколе 6.2 отдельного сообщения нет. */
-  onStopReport?: (report: StopReport) => void;
 }
 
 /**
@@ -103,15 +101,24 @@ export class BridgeRuntime {
         return;
       }
       case 'stop': {
+        const request = message.payload;
         const reports = this.options.connectors
-          .map((connector) => connector.stop?.(message.payload.scope))
+          .map((connector) => connector.stop?.(request))
           .filter((report): report is StopReport => report !== undefined);
-        if (reports.length === 0) return;
-        this.options.onStopReport?.({
-          scope: message.payload.scope,
-          target: message.payload.target,
+        // Отчёт уходит всегда: пустой список — «остановка не подтверждена» (spec 9.2 п.5),
+        // а не тишина, которую Hub принял бы за успех.
+        const report: StopReport = {
+          scope: request.scope,
           requestedAt: reports[0]?.requestedAt ?? this.clock(),
-          results: reports.flatMap((report) => report.results),
+          completedAt: this.clock(),
+          results: reports.flatMap((item) => item.results),
+        };
+        if (request.target !== undefined) report.target = request.target;
+        this.send({
+          type: 'stopReport',
+          id: this.nextId('stop'),
+          ts: this.clock(),
+          payload: report,
         });
         return;
       }

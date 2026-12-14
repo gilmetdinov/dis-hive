@@ -89,7 +89,6 @@ function setup(): {
   hub: DemoHub;
   connector: FakeConnector;
   runtime: BridgeRuntime;
-  stopReports: StopReport[];
 } {
   const channel = new InMemoryChannel();
   const hub = new DemoHub(channel);
@@ -99,9 +98,9 @@ function setup(): {
     sessions: [
       makeSession({ id: 'fake-1', role: 'Backend' }),
       makeSession({ id: 'fake-2', state: 'closed' }),
+      makeSession({ id: 'other-1', projectId: 'proj-y' }),
     ],
   });
-  const stopReports: StopReport[] = [];
   const runtime = new BridgeRuntime({
     bridgeId: BRIDGE_ID,
     userId: 'u1',
@@ -113,12 +112,11 @@ function setup(): {
       runtime.handle(message);
     }),
     now: () => NOW,
-    onStopReport: (report) => stopReports.push(report),
   });
 
   hub.bindRole('role-backend', 'fake-1');
   runtime.start();
-  return { channel, hub, connector, runtime, stopReports };
+  return { channel, hub, connector, runtime };
 }
 
 afterEach(() => {
@@ -129,7 +127,7 @@ describe('петля Hub ↔ Bridge в памяти (F7)', () => {
   it('при старте объявляет hello и сессии, всё валидно по протоколу', () => {
     const { channel, hub } = setup();
     expect(hub.received.map((message) => message.type)).toEqual(['hello', 'sessions']);
-    expect(hub.sessions.map((session) => session.id)).toEqual(['fake-1', 'fake-2']);
+    expect(hub.sessions.map((session) => session.id)).toEqual(['fake-1', 'fake-2', 'other-1']);
     for (const message of channel.protocolMessages()) {
       expect(() =>
         bridgeToHubMessageSchema.or(hubToBridgeMessageSchema).parse(message),
@@ -169,8 +167,8 @@ describe('петля Hub ↔ Bridge в памяти (F7)', () => {
     expect(hub.events).toHaveLength(1);
   });
 
-  it('стоп проекта подтверждается отчётом по каждой сессии', () => {
-    const { channel, stopReports } = setup();
+  it('стоп проекта подтверждается отчётом и не трогает другой проект (spec 9.2)', () => {
+    const { channel, hub } = setup();
     channel.sendToBridge(BRIDGE_ID, {
       type: 'stop',
       id: 'hub-stop-1',
@@ -178,12 +176,15 @@ describe('петля Hub ↔ Bridge в памяти (F7)', () => {
       payload: { scope: 'project', target: 'proj-x' },
     });
 
-    expect(stopReports).toHaveLength(1);
-    expect(stopReports[0]?.scope).toBe('project');
-    expect(stopReports[0]?.results.map((result) => result.sessionId)).toEqual(['fake-1', 'fake-2']);
-    expect(stopReports[0]?.results.every((result) => result.status === 'stopped_confirmed')).toBe(
-      true,
+    const reports = hub.received.filter(
+      (message): message is Extract<BridgeToHubMessage, { type: 'stopReport' }> =>
+        message.type === 'stopReport',
     );
+    expect(reports).toHaveLength(1);
+    const report = reports[0]?.payload as StopReport;
+    expect(report).toMatchObject({ scope: 'project', target: 'proj-x' });
+    expect(report.results.map((result) => result.sessionId)).toEqual(['fake-1', 'fake-2']);
+    expect(report.results.every((result) => result.status === 'stopped_confirmed')).toBe(true);
   });
 
   it('сообщение в неизвестную сессию не ломает Bridge', () => {

@@ -200,6 +200,8 @@ describe('canDecideApproval (spec 9, критерий 17)', () => {
     status: 'pending' as const,
     expiresAt: LATER,
     capability: 'approve_high' as const,
+    guildId: 'g1',
+    projectId: 'proj-x',
   };
   const approver = [perm({ personId: 'u1', capability: 'approve_high' })];
 
@@ -252,6 +254,58 @@ describe('canDecideApproval (spec 9, критерий 17)', () => {
         NOW,
       ),
     ).toEqual({ ok: false, reason: 'not_approver' });
+  });
+});
+
+describe('canDecideApproval: место права (ревью P1.3)', () => {
+  const request = {
+    requestId: 'a1',
+    requestedBy: 'u2',
+    decidedBy: 'u1',
+    ownerId: 'u1',
+    status: 'pending' as const,
+    expiresAt: LATER,
+    capability: 'approve_high' as const,
+    guildId: 'g1',
+    projectId: 'proj-x',
+  };
+
+  it('approve_high в другом проекте не даёт права утверждать здесь', () => {
+    expect(
+      canDecideApproval(
+        request,
+        [perm({ personId: 'u1', capability: 'approve_high', projectId: 'proj-y' })],
+        NOW,
+      ),
+    ).toEqual({ ok: false, reason: 'not_approver' });
+  });
+
+  it('approve_high на другом сервере не считается', () => {
+    expect(
+      canDecideApproval(
+        request,
+        [perm({ personId: 'u1', capability: 'approve_high', guildId: 'g2' })],
+        NOW,
+      ),
+    ).toEqual({ ok: false, reason: 'not_approver' });
+  });
+
+  it('время сравнивается как момент, а не как строка', () => {
+    // '…10:00:00.500Z' > '…10:00:00Z' как момент, но меньше как строка.
+    expect(
+      canDecideApproval(
+        { ...request, expiresAt: '2026-12-14T10:00:00.500Z' },
+        [perm({ personId: 'u1', capability: 'approve_high' })],
+        NOW,
+      ),
+    ).toEqual({ ok: true });
+    expect(
+      canDecideApproval(
+        { ...request, expiresAt: '2026-12-14T13:59:00+04:00' },
+        [perm({ personId: 'u1', capability: 'approve_high' })],
+        NOW,
+      ),
+    ).toEqual({ ok: false, reason: 'expired' });
   });
 });
 

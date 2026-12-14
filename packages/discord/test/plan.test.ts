@@ -7,10 +7,27 @@ import {
   plannedPermissions,
   requiredBotPermissions,
   type GuildPlan,
+  type OverwritePlan,
 } from '../src/index';
 
 const project = { id: 'proj-x' };
 const plan = planGuild(defaultGuildTemplate, project);
+
+const channel = (value: GuildPlan, name: string) =>
+  value.channels.find((candidate) => candidate.name === name);
+const overwrite = (value: GuildPlan, name: string, role: string): OverwritePlan | undefined =>
+  channel(value, name)?.overwrites.find((candidate) => candidate.role === role);
+
+/**
+ * Эффективное право роли в канале с учётом `@everyone` (упрощённая модель Discord:
+ * у `@everyone` на сервере по умолчанию есть Send/Speak/Connect/View/MentionEveryone).
+ */
+function effective(value: GuildPlan, name: string, role: string, permission: string): boolean {
+  const own = overwrite(value, name, role);
+  if (own?.allow.includes(permission)) return true;
+  if (own?.deny.includes(permission)) return false;
+  return !overwrite(value, name, '@everyone')?.deny.includes(permission);
+}
 
 /** Существующий сервер = применённый план: повторный запуск ничего не меняет. */
 function asExisting(value: GuildPlan) {
@@ -41,16 +58,18 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(plan.channels[1]?.parentName).toBe('proj-x');
   });
 
-  it('создаёт роли, включая guest и P-reader … P-approver', () => {
+  it('создаёт роли сервера и P-reader … P-approver', () => {
     expect(plan.roles.map((role) => role.name)).toEqual([
       'guest',
+      'hive-owner',
+      'hive-control',
+      'hive-usage',
       'proj-x-reader',
       'proj-x-listener',
       'proj-x-speaker',
       'proj-x-operator-text',
       'proj-x-operator-voice',
       'proj-x-approver',
-      'proj-x-usage',
     ]);
   });
 
@@ -76,28 +95,55 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(reader?.deny).toEqual([]);
   });
 
-  it('operator-text может писать и упоминать роли', () => {
-    const work = plan.channels.find((channel) => channel.name === 'proj-x-work');
-    const operator = work?.overwrites.find(
-      (overwrite) => overwrite.role === 'proj-x-operator-text',
-    );
-    expect(operator?.allow).toContain('SendMessages');
-    expect(operator?.allow).toContain('MentionEveryone');
+  it('operator-text пишет, но не получает @everyone/@here', () => {
+    expect(effective(plan, 'proj-x-work', 'proj-x-operator-text', 'SendMessages')).toBe(true);
+    expect(effective(plan, 'proj-x-work', 'proj-x-operator-text', 'MentionEveryone')).toBe(false);
   });
 
-  it('#usage виден только роли view_usage', () => {
-    const usage = plan.channels.find((channel) => channel.name === 'usage');
-    const visible = usage?.overwrites
-      .filter((overwrite) => overwrite.allow.includes('ViewChannel'))
-      .map((overwrite) => overwrite.role);
-    expect(visible).toEqual(['proj-x-usage']);
+  it('#usage виден только hive-usage (и боту), писать никто не может', () => {
+    const visible = channel(plan, 'usage')
+      ?.overwrites.filter((item) => item.allow.includes('ViewChannel'))
+      .map((item) => item.role);
+    expect(visible).toEqual(['@bot', 'hive-usage']);
+    expect(effective(plan, 'usage', 'hive-usage', 'SendMessages')).toBe(false);
   });
 
-  it('listener слушает, но не говорит', () => {
-    const voice = plan.channels.find((channel) => channel.name === 'proj-x-voice');
-    const listener = voice?.overwrites.find((overwrite) => overwrite.role === 'proj-x-listener');
-    expect(listener?.allow).toContain('Connect');
-    expect(listener?.allow).not.toContain('Speak');
+  it('матрица 9.1 с учётом прав @everyone: reader не пишет, listener не говорит (ревью P1.5)', () => {
+    for (const name of ['proj-x-work', 'proj-x-decisions', 'proj-x-artifacts']) {
+      for (const role of [
+        'proj-x-reader',
+        'proj-x-listener',
+        'proj-x-speaker',
+        'proj-x-approver',
+      ]) {
+        expect(effective(plan, name, role, 'ViewChannel')).toBe(true);
+        expect(effective(plan, name, role, 'SendMessages')).toBe(false);
+      }
+    }
+    expect(effective(plan, 'proj-x-voice', 'proj-x-listener', 'Connect')).toBe(true);
+    expect(effective(plan, 'proj-x-voice', 'proj-x-listener', 'Speak')).toBe(false);
+    expect(effective(plan, 'proj-x-voice', 'proj-x-speaker', 'Speak')).toBe(true);
+    expect(effective(plan, 'proj-x-voice', 'proj-x-reader', 'Connect')).toBe(false);
+    expect(effective(plan, 'proj-x-voice', 'guest', 'Speak')).toBe(false);
+  });
+
+  it('бот сохраняет доступ ко всем закрытым каналам, которые создаёт', () => {
+    for (const item of plan.channels) {
+      if (!overwrite(plan, item.name, '@everyone')?.deny.includes('ViewChannel')) continue;
+      expect(overwrite(plan, item.name, '@bot')?.allow).toContain('ViewChannel');
+    }
+  });
+
+  it('#audit и #control не зависят от проектов: только роли сервера', () => {
+    for (const name of ['control', 'audit', 'usage']) {
+      const roles = channel(plan, name)?.overwrites.map((item) => item.role) ?? [];
+      expect(roles.every((role) => role.startsWith('@') || role.startsWith('hive-'))).toBe(true);
+    }
+    expect(channel(plan, 'audit')?.overwrites.map((item) => item.role)).toEqual([
+      '@bot',
+      '@everyone',
+      'hive-owner',
+    ]);
   });
 });
 
@@ -118,9 +164,16 @@ describe('requiredBotPermissions (spec 8.5)', () => {
     expect(bits & PermissionFlagsBits.Connect).not.toBe(0n);
     const withoutVoice = requiredBotPermissions({
       ...defaultGuildTemplate,
-      channels: defaultGuildTemplate.channels.filter((channel) => channel.type !== 'voice'),
+      projectChannels: defaultGuildTemplate.projectChannels.filter((item) => item.type !== 'voice'),
     });
     expect(withoutVoice & PermissionFlagsBits.Connect).toBe(0n);
+  });
+
+  it('покрывает каждое право, которое план выставляет в overwrites', () => {
+    for (const name of plannedPermissions(plan)) {
+      const bit = PermissionFlagsBits[name as keyof typeof PermissionFlagsBits];
+      expect(bits & bit, name).not.toBe(0n);
+    }
   });
 
   it('использует только права из плана', () => {
@@ -131,6 +184,16 @@ describe('requiredBotPermissions (spec 8.5)', () => {
 });
 
 describe('diffPlan (spec 8.5, идемпотентность)', () => {
+  it('второй проект не переписывает общие каналы и права первого (ревью P1.5)', () => {
+    const both = planGuild(defaultGuildTemplate, [project, { id: 'proj-y' }]);
+    expect(both.channels.filter((item) => item.name === 'control')).toHaveLength(1);
+    const diff = diffPlan(both, asExisting(plan));
+    expect(diff.channelsToUpdate).toEqual([]);
+    expect(diff.rolesToUpdate).toEqual([]);
+    expect(diff.channelsToCreate.every((item) => item.name.startsWith('proj-y'))).toBe(true);
+    expect(diff.rolesToCreate.every((item) => item.name.startsWith('proj-y-'))).toBe(true);
+  });
+
   it('на применённом плане ничего не создаёт и не обновляет', () => {
     const diff = diffPlan(plan, asExisting(plan));
     expect(diff).toEqual({

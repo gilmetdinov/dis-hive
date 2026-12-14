@@ -303,4 +303,34 @@ describe('agentMessage и конверт (spec 6.2, 6.11)', () => {
       }).success,
     ).toBe(false);
   });
+
+  it('stop project/session без цели и global с целью отклоняются (ревью P1.4)', () => {
+    const stop = (payload: unknown) =>
+      protocolMessageSchema.safeParse({
+        type: 'stop',
+        id: 'm',
+        ts: '2026-12-14T09:21:04Z',
+        payload,
+      }).success;
+    expect(stop({ scope: 'project' })).toBe(false);
+    expect(stop({ scope: 'session' })).toBe(false);
+    expect(stop({ scope: 'global', target: 'proj-x' })).toBe(false);
+    expect(stop({ scope: 'global' })).toBe(true);
+  });
+
+  it('stopReport — сообщение Bridge → Hub', () => {
+    expect(
+      protocolMessageSchema.safeParse({
+        type: 'stopReport',
+        id: 'm',
+        ts: '2026-12-14T09:21:04Z',
+        payload: {
+          scope: 'project',
+          target: 'proj-x',
+          requestedAt: '2026-12-14T09:21:04Z',
+          results: [],
+        },
+      }).success,
+    ).toBe(true);
+  });
 });

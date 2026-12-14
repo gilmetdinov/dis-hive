@@ -3,7 +3,7 @@ import { capabilitiesSchema } from './capabilities.js';
 import { deliverMessageSchema, deliveryModeSchema } from './delivery.js';
 import { envelopeSchema } from './envelope.js';
 import { sessionInfoSchema, sessionKindSchema } from './session.js';
-import { stopScopeSchema } from './stop.js';
+import { stopReportSchema, stopRequestSchema } from './stop.js';
 import { agentMessageSchema } from './transport.js';
 import { uiEventSchema } from './ui-event.js';
 
@@ -70,10 +70,7 @@ export const approvePayloadSchema = z.object({
  * `stop`/`resume`: scope не угадывается (spec 9.2). Для `project`/`session`
  * цель передаётся явно, для `global` — нет.
  */
-const scopePayloadSchema = z.object({
-  scope: stopScopeSchema,
-  target: z.string().min(1).optional(),
-});
+const scopePayloadSchema = stopRequestSchema;
 
 export const stopPayloadSchema = scopePayloadSchema;
 export const resumePayloadSchema = scopePayloadSchema;
@@ -85,6 +82,8 @@ export const sessionsMessageSchema = envelopeSchema('sessions', sessionsPayloadS
 export const eventMessageSchema = envelopeSchema('event', eventPayloadSchema);
 export const agentMessageMessageSchema = envelopeSchema('agentMessage', agentMessagePayloadSchema);
 export const sayMessageSchema = envelopeSchema('say', sayPayloadSchema);
+/** Итог остановки по сессиям устройства (spec 9.2 п.4): Bridge → Hub. */
+export const stopReportMessageSchema = envelopeSchema('stopReport', stopReportSchema);
 
 export const deliverMessageEnvelopeSchema = envelopeSchema('deliver', deliverPayloadSchema);
 export const answerMessageSchema = envelopeSchema('answer', answerPayloadSchema);
@@ -98,6 +97,7 @@ export const bridgeToHubMessageSchema = z.discriminatedUnion('type', [
   eventMessageSchema,
   agentMessageMessageSchema,
   sayMessageSchema,
+  stopReportMessageSchema,
 ]);
 
 export const hubToBridgeMessageSchema = z.discriminatedUnion('type', [
@@ -114,6 +114,7 @@ export const protocolMessageSchema = z.discriminatedUnion('type', [
   eventMessageSchema,
   agentMessageMessageSchema,
   sayMessageSchema,
+  stopReportMessageSchema,
   deliverMessageEnvelopeSchema,
   answerMessageSchema,
   approveMessageSchema,
@@ -140,7 +141,8 @@ export type BridgeToHubMessage =
   | z.infer<typeof sessionsMessageSchema>
   | z.infer<typeof eventMessageSchema>
   | z.infer<typeof agentMessageMessageSchema>
-  | z.infer<typeof sayMessageSchema>;
+  | z.infer<typeof sayMessageSchema>
+  | z.infer<typeof stopReportMessageSchema>;
 
 export type HubToBridgeMessage =
   | z.infer<typeof deliverMessageEnvelopeSchema>

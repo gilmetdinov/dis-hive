@@ -98,12 +98,41 @@ export function connectorContractSuite(
       expect(ack.ok).toBe(false);
     });
 
-    it('stop отдаёт отчёт по каждой сессии', () => {
+    it('stop проекта трогает только сессии этого проекта (spec 9.2)', () => {
       const connector = factory();
       if (!connector.stop) return;
-      const report = connector.stop('project');
+      const sessions = connector.discover();
+      const [first] = sessions;
+      expect(first).toBeDefined();
+      if (!first) return;
+
+      const report = connector.stop({ scope: 'project', target: first.projectId });
       expect(() => stopReportSchema.parse(report)).not.toThrow();
-      expect(report.results).toHaveLength(connector.discover().length);
+      expect(report.target).toBe(first.projectId);
+      expect(report.results.map((result) => result.sessionId).sort()).toEqual(
+        sessions
+          .filter((session) => session.projectId === first.projectId)
+          .map((session) => session.id)
+          .sort(),
+      );
+
+      const foreign = connector.stop({ scope: 'project', target: '__contract_no_such_project__' });
+      expect(foreign.results).toEqual([]);
+    });
+
+    it('stop сессии трогает только её, global — все', () => {
+      const connector = factory();
+      if (!connector.stop) return;
+      const sessions = connector.discover();
+      const [first] = sessions;
+      if (!first) return;
+
+      const one = connector.stop({ scope: 'session', target: first.id });
+      expect(one.results.map((result) => result.sessionId)).toEqual([first.id]);
+
+      const all = connector.stop({ scope: 'global' });
+      expect(() => stopReportSchema.parse(all)).not.toThrow();
+      expect(all.results).toHaveLength(sessions.length);
     });
 
     it('usage, если заявлен, помечает время снимка', () => {
