@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cleanTranscript,
+  voiceVocabulary,
   isNoise,
   monoToStereo,
   voicedSeconds,
@@ -62,5 +63,14 @@ describe('галлюцинации и энергия', () => {
     const loud = Buffer.alloc(48_000 * 4);
     for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 === 0 ? 4000 : -4000, i);
     expect(voicedSeconds(loud)).toBeCloseTo(1, 1);
+  });
+});
+
+describe('словарь Whisper', () => {
+  it('имена агентов без суффикса рига, через пробел', () => {
+    const v = voiceVocabulary('demo-game', ['lead', 'level-design', 'orch-lead.tl']);
+    expect(v).toContain('demo game');
+    expect(v).toContain('level design');
+    expect(v).toContain('orch lead');
   });
 });

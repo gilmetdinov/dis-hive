@@ -9,6 +9,7 @@ import {
   entersState,
   joinVoiceChannel,
   type AudioPlayer,
+  type AudioResource,
   type VoiceConnection,
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
@@ -29,6 +30,10 @@ export interface VoiceOptions {
   silenceMs?: number;
   /** Сколько мс настоящей речи нужно, чтобы перебить агента. */
   bargeInMs?: number;
+  /** Длительность затухания при перебивании, мс. */
+  fadeMs?: number;
+  /** Словарь для Whisper: имена агентов, проект, термины — их он перестаёт коверкать. */
+  vocabulary?: () => string;
   onUtterance: (userId: string, text: string) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
 }
@@ -37,6 +42,21 @@ const SPEAKERS = ['aidar', 'eugene', 'baya', 'kseniya', 'xenia'];
 /** Частые «галлюцинации» Whisper на шуме и тишине. */
 const HALLUCINATION =
   /^(продолжение следует|субтитры|редактор субтитров|спасибо за просмотр|подписывайтесь|до новых встреч)/i;
+
+/**
+ * Подсказка Whisper (initial prompt): стиль и словарь разговора. Имена агентов пишем и как есть,
+ * и словами («level-design» → «левел-дизайн» он и так знает, а «orch-lead.tl» — нет).
+ */
+export function voiceVocabulary(project: string, agents: string[]): string {
+  const names = agents.map((a) => a.replace(/\.[a-z0-9-]+$/, '').replace(/-/g, ' '));
+  return [
+    `Рабочий созвон проекта ${project.replace(/-/g, ' ')}.`,
+    names.length ? `Агенты: ${[...new Set(names)].join(', ')}.` : '',
+    'Лид, отдел, тред, коммит, деплой, ревью, баг, фича, билд, релиз, бэкенд, фронтенд, геймдизайн, левел-дизайн, ассеты, спрайты, Discord, Claude, Codex.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 
 /** Голос агента: стабильный по имени (лид и отделы звучат по-разному). */
 export function speakerFor(name: string): string {
@@ -93,10 +113,13 @@ export function voicedSeconds(pcm: Buffer, threshold = 700): number {
 export function to16kMono(pcm: Buffer): Buffer {
   const frames = Math.floor(pcm.length / 4);
   const out = Buffer.alloc(Math.floor(frames / 3) * 2);
+  // Усреднение 3 кадров обоих каналов — простой фильтр от наложения частот
+  // (голое прореживание даёт «звон», на котором Whisper путает слова).
   for (let i = 0, o = 0; o < out.length; i += 3, o += 2) {
-    const left = pcm.readInt16LE(i * 4);
-    const right = pcm.readInt16LE(i * 4 + 2);
-    out.writeInt16LE((left + right) >> 1, o);
+    let sum = 0;
+    for (let k = 0; k < 3; k += 1)
+      sum += pcm.readInt16LE((i + k) * 4) + pcm.readInt16LE((i + k) * 4 + 2);
+    out.writeInt16LE(Math.round(sum / 6), o);
   }
   return out;
 }
@@ -144,6 +167,8 @@ function serial<T>(which: 'stt' | 'tts', job: () => Promise<T>): Promise<T> {
 export class VoiceRoom {
   private connection?: VoiceConnection;
   private readonly player: AudioPlayer = createAudioPlayer();
+  private resource?: AudioResource;
+  private fade?: ReturnType<typeof setInterval>;
   private readonly listening = new Set<string>();
   private queue: Array<{ text: string; speaker: string }> = [];
   private generation = 0;
@@ -186,7 +211,7 @@ export class VoiceRoom {
   }
 
   leave(): void {
-    this.stopSpeaking();
+    this.stopSpeaking(false);
     this.connection?.destroy();
     delete this.connection;
     this.options.log('voice_leave', { channel: this.channel.name });
@@ -202,12 +227,31 @@ export class VoiceRoom {
     if (!this.playing) void this.next();
   }
 
-  /** Перебили: оборвать озвучку и всё, что ждало. */
-  stopSpeaking(): void {
+  /** Перебили: погасить озвучку (плавно, ~200 мс — без щелчка по ушам) и сбросить очередь. */
+  stopSpeaking(smooth = true): void {
     this.generation += 1;
     this.queue = [];
-    if (this.playing) this.player.stop(true);
-    this.playing = false;
+    const volume = this.resource?.volume;
+    if (!this.playing || this.fade) return;
+    if (!smooth || !volume) {
+      this.player.stop(true);
+      this.playing = false;
+      return;
+    }
+    const start = volume.volume;
+    let step = 0;
+    const steps = this.options.fadeMs ? Math.max(1, Math.round(this.options.fadeMs / 20)) : 10;
+    this.fade = setInterval(() => {
+      step += 1;
+      // Косинусная кривая: громкость уходит мягко, без ступенек.
+      volume.setVolume(start * Math.cos(((Math.min(step, steps) / steps) * Math.PI) / 2) ** 2);
+      if (step >= steps) {
+        clearInterval(this.fade);
+        delete this.fade;
+        this.player.stop(true);
+        this.playing = false;
+      }
+    }, 20);
   }
 
   private async next(): Promise<void> {
@@ -218,9 +262,11 @@ export class VoiceRoom {
     try {
       const pcm = await serial('tts', () => this.synth(item.text, item.speaker));
       if (generation !== this.generation) return;
-      this.player.play(
-        createAudioResource(Readable.from([monoToStereo(pcm)]), { inputType: StreamType.Raw }),
-      );
+      this.resource = createAudioResource(Readable.from([monoToStereo(pcm)]), {
+        inputType: StreamType.Raw,
+        inlineVolume: true,
+      });
+      this.player.play(this.resource);
     } catch (error) {
       this.playing = false;
       this.options.log('voice_tts_error', { error: String(error) });
@@ -301,6 +347,8 @@ export class VoiceRoom {
     form.append('response_format', 'json');
     form.append('language', 'ru');
     form.append('temperature', '0');
+    const vocabulary = this.options.vocabulary?.();
+    if (vocabulary) form.append('prompt', vocabulary.slice(0, 600));
     const response = await fetch(`${this.options.sttUrl}/inference`, {
       method: 'POST',
       body: form,

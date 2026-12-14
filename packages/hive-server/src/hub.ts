@@ -43,7 +43,7 @@ import {
   type ServerMessage,
   type ThreadListing,
 } from './wire.js';
-import { VoiceRoom, speakerFor } from './voice.js';
+import { VoiceRoom, speakerFor, voiceVocabulary } from './voice.js';
 
 export interface HubOptions {
   token: string;
@@ -324,6 +324,7 @@ export class Hub {
     const room = new VoiceRoom(project.voiceChannel, {
       ...this.options.voice,
       log: this.log,
+      vocabulary: () => voiceVocabulary(project.id, [...project.agents.keys()]),
       onUtterance: (userId, text) =>
         void this.onUtterance(userId, text).catch((error) =>
           this.log('voice_route_error', { error: String(error) }),
