@@ -18,6 +18,8 @@ import {
   type GuildMember,
   type Message,
   type TextChannel,
+  type VoiceBasedChannel,
+  type VoiceState,
   type Webhook,
 } from 'discord.js';
 import { WebSocketServer, type WebSocket } from 'ws';
@@ -41,6 +43,7 @@ import {
   type ServerMessage,
   type ThreadListing,
 } from './wire.js';
+import { VoiceRoom, speakerFor } from './voice.js';
 
 export interface HubOptions {
   token: string;
@@ -52,6 +55,8 @@ export interface HubOptions {
   /** Адрес, который выдаётся в приглашениях (wss://… туннеля). */
   publicUrl?: () => string | undefined;
   log?: (event: string, data?: Record<string, unknown>) => void;
+  /** Голос: локальные whisper-server и tts-server. Без них бот в голосовой канал не заходит. */
+  voice?: { sttUrl: string; ttsUrl: string; silenceMs?: number };
 }
 
 type ChannelKind = 'work' | 'decisions' | 'artifacts';
@@ -61,6 +66,7 @@ interface Project {
   id: string;
   channels: Partial<Record<ChannelKind, TextChannel>>;
   agents: Map<string, AgentEntry>;
+  voiceChannel?: VoiceBasedChannel;
 }
 
 interface Connection {
@@ -74,6 +80,8 @@ interface Connection {
 interface AgentEntry extends OnlineAgent {
   project: string;
   conn?: Connection;
+  /** Подключения-«руки» (attach): инструменты от имени агента без доставки. */
+  hands?: Set<Connection>;
   lastThreadId?: string;
   queue: DeliveredMessage[];
 }
@@ -129,6 +137,7 @@ export class Hub {
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildVoiceStates,
       ],
       partials: [Partials.Message],
     });
@@ -148,6 +157,13 @@ export class Hub {
       (message) =>
         void this.onMessage(message).catch((error) =>
           this.log('message_error', { error: String(error) }),
+        ),
+    );
+    this.client.on(
+      Events.VoiceStateUpdate,
+      (before, after) =>
+        void this.onVoiceState(before, after).catch((error) =>
+          this.log('voice_error', { error: String(error) }),
         ),
     );
     this.client.on(Events.InteractionCreate, (interaction) => {
@@ -274,6 +290,130 @@ export class Hub {
       if (channel) project.channels[kind] = channel as TextChannel;
       else delete project.channels[kind];
     }
+    const voice = all?.find(
+      (c) => c?.type === ChannelType.GuildVoice && c.name === `${project.id}-voice`,
+    );
+    if (voice?.isVoiceBased()) project.voiceChannel = voice;
+    else delete project.voiceChannel;
+  }
+
+  // ── Голос ────────────────────────────────────────────────────────────────
+  // Один бот — одно голосовое подключение на сервер: голос держит тот проект, в чей канал зашли первым.
+
+  private voice?: { project: Project; room: VoiceRoom; threadId?: string };
+
+  private async onVoiceState(before: VoiceState, after: VoiceState): Promise<void> {
+    if (!this.options.voice || after.member?.user.bot) return;
+    const current = this.voice;
+    if (current) {
+      const humans = current.room.channel.members.filter((m) => !m.user.bot).size;
+      if (humans === 0) {
+        current.room.leave();
+        delete this.voice;
+        const thread = current.threadId
+          ? await this.client.channels.fetch(current.threadId).catch(() => null)
+          : null;
+        if (thread?.isThread()) await thread.send('🎙 Разговор закончен.').catch(() => undefined);
+      }
+      return;
+    }
+    if (!after.channelId || after.channelId === before.channelId) return;
+    const project = [...this.projects.values()].find((p) => p.voiceChannel?.id === after.channelId);
+    if (!project?.voiceChannel) return;
+    if (!(await this.isOperator(after.member ?? null, project.id))) return;
+    const room = new VoiceRoom(project.voiceChannel, {
+      ...this.options.voice,
+      log: this.log,
+      onUtterance: (userId, text) =>
+        void this.onUtterance(userId, text).catch((error) =>
+          this.log('voice_route_error', { error: String(error) }),
+        ),
+    });
+    this.voice = { project, room };
+    try {
+      await room.join();
+    } catch (error) {
+      this.log('voice_join_error', { error: String(error) });
+      delete this.voice;
+      return;
+    }
+    const work = project.channels.work;
+    if (work) {
+      const lead = this.store.lead(project.id);
+      const head = await work.send({
+        content: `🎙 Голосовой разговор в <#${project.voiceChannel.id}> — расшифровка в треде. Отвечает ${lead ? `**${lead}**` : 'агент, к которому обратились по имени'}.`,
+        allowedMentions: { parse: [] },
+      });
+      const thread = await head.startThread({
+        name: `🎙 голос · ${new Date().toISOString().slice(11, 16)} UTC`,
+      });
+      this.voice.threadId = thread.id;
+    }
+    room.say(
+      lead(this.store.lead(project.id), project) ??
+        'Слушаю. Слушатель проекта не назначен — обращайтесь к агенту по имени.',
+      'baya',
+    );
+
+    function lead(name: string | undefined, p: Project): string | undefined {
+      if (!name) return undefined;
+      const agent = p.agents.get(name);
+      return agent?.conn
+        ? `На связи. Говорите — передаю ${name}.`
+        : `Я здесь, но ${name} сейчас не в сети.`;
+    }
+  }
+
+  private async onUtterance(userId: string, text: string): Promise<void> {
+    const voice = this.voice;
+    if (!voice || !this.guild) return;
+    const { project, room, threadId } = voice;
+    const member = await this.guild.members.fetch(userId).catch(() => null);
+    const name = member?.displayName ?? 'кто-то';
+    const thread = threadId ? await this.client.channels.fetch(threadId).catch(() => null) : null;
+    if (thread?.isThread())
+      await thread.send({ content: `🎙 **${name}**: ${text}`, allowedMentions: { parse: [] } });
+    const lead = this.store.lead(project.id);
+    const result = route(
+      {
+        text: text.toLowerCase(),
+        authorId: userId,
+        authorIsOperator: await this.isOperator(member, project.id),
+        mentionedRoles: [],
+        botMentioned: false,
+        ...(lead && project.agents.has(lead) ? { defaultAgent: lead } : {}),
+      },
+      [...project.agents.values()],
+      project.id,
+    );
+    this.log('voice_route', { project: project.id, targets: result.targets, chars: text.length });
+    if (result.targets.length === 0) {
+      room.say(
+        result.denied[0]
+          ? `Не могу передать: ${result.denied[0].reason}.`
+          : 'Не понял, кому передать. Назовите агента по имени или назначьте слушателя.',
+        'baya',
+      );
+      return;
+    }
+    const offline: string[] = [];
+    for (const target of result.targets) {
+      const agent = project.agents.get(target);
+      if (!agent) continue;
+      if (threadId) agent.lastThreadId = threadId;
+      const delivered = this.deliver(agent, {
+        id: `voice-${Date.now().toString(36)}`,
+        kind: 'human',
+        author: name,
+        authorId: userId,
+        text: `${text}\n\n(Это сказано голосом в голосовом канале. Ответь через discord_post без channel — ответ озвучат: коротко, разговорно, 1–3 предложения, без markdown и списков. Длинное — отдельным сообщением в work.)`,
+        channel: `${project.id}-voice`,
+        ...(threadId ? { threadId } : {}),
+      });
+      if (!delivered) offline.push(target);
+    }
+    if (offline.length > 0)
+      room.say(`${offline.join(', ')} сейчас не в сети, передам, когда подключится.`, 'baya');
   }
 
   /** Роли и каналы проекта по шаблону (без общих для сервера). */
@@ -805,6 +945,15 @@ export class Hub {
       });
       this.messageAgent.set(sent.id, { project: agent.project, agent: agent.name });
     }
+    // Ответ агента в треде голосового разговора — озвучиваем его голосом.
+    const voice = this.voice;
+    if (
+      voice &&
+      where.threadId &&
+      where.threadId === voice.threadId &&
+      voice.project.id === agent.project
+    )
+      voice.room.say(text, speakerFor(agent.name));
   }
 
   /** Канал или тред проекта по `work|decisions|artifacts`, id или ссылке Discord. */
@@ -859,9 +1008,13 @@ export class Hub {
         ...(archived?.threads.values() ?? []),
       ]) {
         if (thread.parentId !== channel.id) continue;
+        const last = thread.lastMessageId
+          ? new Date(Number((BigInt(thread.lastMessageId) >> 22n) + 1420070400000n)).toISOString()
+          : undefined;
         list.push({
           id: thread.id,
           name: thread.name,
+          ...(last ? { lastActive: last } : {}),
           parent: channel.name,
           messages: thread.messageCount ?? 0,
           archived: thread.archived ?? false,
@@ -911,6 +1064,7 @@ export class Hub {
       if (!conn) return;
       for (const name of conn.agents) {
         const agent: AgentEntry | undefined = conn.project.agents.get(name);
+        agent?.hands?.delete(conn);
         if (agent && agent.conn === conn) {
           delete agent.conn;
           this.log('agent_offline', { project: conn.project.id, agent: name });
@@ -935,7 +1089,22 @@ export class Hub {
     }
     const conn: Connection = { ws, invite, project, agents: new Set(), alive: true };
     this.connections.set(ws, conn);
+    const hands: string[] = [];
     for (const original of hello.agents) {
+      if (original.attach) {
+        const target = project.agents.get(original.name);
+        if (!target || target.ownerId !== invite.userId) {
+          this.send(conn, {
+            t: 'error',
+            message: `нет агента ${original.name} у ${invite.userName}: «руки» цепляются к существующему (адаптер рига запущен?)`,
+          });
+          continue;
+        }
+        (target.hands ??= new Set()).add(conn);
+        conn.agents.add(original.name);
+        hands.push(original.name);
+        continue;
+      }
       // Та же учётка уже держит это имя в другой живой сессии — даём суффикс, а не выбиваем её.
       let decl = original;
       for (let n = 2; n < 20; n += 1) {
@@ -980,7 +1149,9 @@ export class Hub {
       agents: [...conn.agents],
     });
     this.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
-    const announced = [...conn.agents].filter((name) => name !== 'setup-check');
+    const announced = [...conn.agents].filter(
+      (name) => name !== 'setup-check' && !hands.includes(name),
+    );
     const lead = this.store.lead(project.id);
     if (announced.length > 0 && project.channels.work) {
       const names = announced.map((a) => {
@@ -996,7 +1167,7 @@ export class Hub {
 
   private owns(conn: Connection, agent: string): AgentEntry {
     const entry = conn.project.agents.get(agent);
-    if (!entry || entry.conn !== conn)
+    if (!entry || (entry.conn !== conn && !entry.hands?.has(conn)))
       throw new Error(`агент ${agent} не объявлен в этом подключении`);
     return entry;
   }
@@ -1161,6 +1332,38 @@ export class Hub {
                 messages: [],
               },
         );
+        return;
+      }
+      case 'archive': {
+        const agent = this.owns(conn, msg.agent);
+        if (conn.invite.role === 'reader') throw new Error('читатель не может убирать треды');
+        const archived: string[] = [];
+        const failed: Array<{ id: string; error: string }> = [];
+        for (const id of msg.threadIds) {
+          try {
+            const thread = await this.client.channels.fetch(id);
+            if (
+              !thread?.isThread() ||
+              this.locate(thread.id, thread.parentId)?.project.id !== project.id
+            )
+              throw new Error('не тред этого проекта');
+            if (this.voice?.threadId === id) throw new Error('идёт голосовой разговор');
+            await thread.setArchived(
+              true,
+              `dis-hive: уборка ${agent.name}${msg.reason ? ` — ${msg.reason}` : ''}`,
+            );
+            archived.push(id);
+          } catch (error) {
+            failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+          }
+        }
+        this.log('archive', {
+          project: project.id,
+          agent: agent.name,
+          archived: archived.length,
+          failed: failed.length,
+        });
+        this.send(conn, { t: 'archived', reqId: msg.reqId, archived, failed });
         return;
       }
       case 'threads':

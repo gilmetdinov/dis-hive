@@ -1,3 +1,4 @@
+import { DELIVERY_HINT } from '../src/format';
 import { describe, expect, it, vi } from 'vitest';
 import type { TranscriptTail } from 'connector-openrig';
 import { RigAdapter } from '../src/adapter.js';
@@ -59,7 +60,7 @@ describe('RigAdapter', () => {
   it('объявляет места агентами', async () => {
     const { adapter } = setup();
     expect(await adapter.discover()).toEqual([
-      { name: 'dev-build.tl', harness: 'openrig', open: false, role: 'dev' },
+      { name: 'dev-build.tl', harness: 'openrig', open: false, attach: false, role: 'dev' },
     ]);
   });
 
@@ -68,7 +69,10 @@ describe('RigAdapter', () => {
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
     await adapter.tick();
-    expect(rig.send).toHaveBeenCalledWith('dev-build@tl', '[из Discord от md, msg 9] привет');
+    expect(rig.send).toHaveBeenCalledWith(
+      'dev-build@tl',
+      `[из Discord от md, msg 9] привет${DELIVERY_HINT}`,
+    );
     pollQueue.push({ inputs: ['[из Discord от md, msg 9] привет'], turns: [] });
     await adapter.tick();
     pollQueue.push({ inputs: [], turns: [{ final: 'сделано', interim: '', tools: 2 }] });

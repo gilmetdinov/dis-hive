@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { agentNameSchema } from 'hive-server/wire';
 import { assignAgentNames, sanitizeRole, sanitizeSeatName } from '../src/names.js';
-import { deliveryMarker, formatDelivery, formatStop, truncateReply } from '../src/format.js';
+import {
+  DELIVERY_HINT,
+  deliveryMarker,
+  formatDelivery,
+  formatStop,
+  truncateReply,
+} from '../src/format.js';
 import { decideReadiness, screenShowsCompacting } from '../src/readiness.js';
 import { parseSeats, type Seat } from '../src/seats.js';
 import { ReplyGate } from '../src/gate.js';
@@ -43,7 +49,7 @@ describe('names', () => {
 describe('format', () => {
   it('доставка и стоп', () => {
     expect(formatDelivery('Иван', '42', 'сделай\nдело')).toBe(
-      '[из Discord от Иван, msg 42] сделай\nдело',
+      `[из Discord от Иван, msg 42] сделай\nдело${DELIVERY_HINT}`,
     );
     expect(formatStop('Иван')).toBe('🛑 СТОП из Discord от Иван: прекрати текущую работу');
   });

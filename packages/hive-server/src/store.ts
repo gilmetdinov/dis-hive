@@ -145,6 +145,11 @@ export class Store {
     return fresh.length;
   }
 
+  allInvites(): Invite[] {
+    this.load();
+    return this.state.invites.filter((invite) => !invite.revokedAt);
+  }
+
   members(project: string): Invite[] {
     this.load();
     return this.state.invites.filter((invite) => invite.project === project && !invite.revokedAt);

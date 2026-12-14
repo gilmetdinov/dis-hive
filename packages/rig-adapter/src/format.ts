@@ -15,8 +15,11 @@ function cleanBody(text: string): string {
   return text.replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 }
 
+export const DELIVERY_HINT =
+  '\n(Ответ — обычным текстом: итог хода уйдёт в Discord сам, discord_post не нужен. Для действий в Discord есть инструменты dis-hive: list_threads, read_history, archive_threads, ask_user.)';
+
 export function formatDelivery(author: string, msgId: string, text: string): string {
-  return `[из Discord от ${cleanInline(author) || '?'}, msg ${cleanInline(msgId)}] ${cleanBody(text)}`;
+  return `[из Discord от ${cleanInline(author) || '?'}, msg ${cleanInline(msgId)}] ${cleanBody(text)}${DELIVERY_HINT}`;
 }
 
 export function formatStop(by: string): string {

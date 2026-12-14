@@ -31,6 +31,11 @@ export const agentDeclSchema = z.object({
   cwd: z.string().max(300).optional(),
   /** Принимать задачи не только от владельца, но и от других операторов проекта. */
   open: z.boolean().default(false),
+  /**
+   * «Руки» уже существующего агента того же владельца (плагин внутри места OpenRig): инструменты
+   * действуют от имени агента, но доставка остаётся у его основного подключения (адаптера рига).
+   */
+  attach: z.boolean().default(false),
 });
 export type AgentDecl = z.infer<typeof agentDeclSchema>;
 
@@ -81,6 +86,17 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     limit: z.number().int().min(1).max(100).default(30),
   }),
   z.object({ t: z.literal('threads'), reqId: z.string().min(1).max(64), agent: agentNameSchema }),
+  /** Уборка: архивировать треды проекта (обратимо — тред оживает, если в него написать). */
+  z.object({
+    t: z.literal('archive'),
+    reqId: z.string().min(1).max(64),
+    agent: agentNameSchema,
+    threadIds: z
+      .array(z.string().regex(/^\d{5,25}$/))
+      .min(1)
+      .max(50),
+    reason: z.string().max(200).default(''),
+  }),
   /** Запрос разрешения из сессии (канал Claude): карточка ✅/🛑 владельцу в decisions. */
   z.object({
     t: z.literal('permission'),
@@ -130,6 +146,8 @@ export interface HistoryMessage {
 export interface ThreadListing {
   id: string;
   name: string;
+  /** Последняя активность (ISO), если известна. */
+  lastActive?: string;
   parent: string;
   messages: number;
   archived: boolean;
@@ -156,6 +174,12 @@ export type ServerMessage =
       messages: HistoryMessage[];
     }
   | { t: 'threads'; reqId: string; threads: ThreadListing[] }
+  | {
+      t: 'archived';
+      reqId: string;
+      archived: string[];
+      failed: Array<{ id: string; error: string }>;
+    }
   | { t: 'verdict'; agent: string; requestId: string; behavior: 'allow' | 'deny'; by: string }
   | { t: 'ack'; of: 'post' | 'ask' | 'send' | 'note' | 'permission'; ok: boolean; error?: string }
   | { t: 'pong' }

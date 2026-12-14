@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { claudeProjectDir, defaultAgentName, departmentSession, formatDelivered } from '../src/mcp';
+import {
+  rigSeatAgent,
+  claudeProjectDir,
+  defaultAgentName,
+  departmentSession,
+  formatDelivered,
+} from '../src/mcp';
 
 describe('плагин', () => {
   it('имя агента по умолчанию — харнес и папка', () => {
@@ -38,5 +44,10 @@ describe('плагин', () => {
       '/h/.claude/projects/-Users-me-projects-demo-game',
     );
     expect(departmentSession('demo-game', 'graphics')).toBe('dh-demo-game-graphics');
+  });
+
+  it('место OpenRig по имени tmux-сессии — как у адаптера рига', () => {
+    expect(rigSeatAgent('orch-lead@tl')).toBe('orch-lead.tl');
+    expect(rigSeatAgent('my-session')).toBeUndefined();
   });
 });
