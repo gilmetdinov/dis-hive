@@ -131,6 +131,22 @@ export type AnswerPayload = z.infer<typeof answerPayloadSchema>;
 export type ApprovePayload = z.infer<typeof approvePayloadSchema>;
 export type ScopePayload = z.infer<typeof scopePayloadSchema>;
 
-export type BridgeToHubMessage = z.infer<typeof bridgeToHubMessageSchema>;
-export type HubToBridgeMessage = z.infer<typeof hubToBridgeMessageSchema>;
-export type ProtocolMessage = z.infer<typeof protocolMessageSchema>;
+/**
+ * `z.infer` discriminated union в zod 4 схлопывает `payload` в общий union,
+ * поэтому типы собраны из отдельных конвертов: так работает сужение по `type`.
+ */
+export type BridgeToHubMessage =
+  | z.infer<typeof helloMessageSchema>
+  | z.infer<typeof sessionsMessageSchema>
+  | z.infer<typeof eventMessageSchema>
+  | z.infer<typeof agentMessageMessageSchema>
+  | z.infer<typeof sayMessageSchema>;
+
+export type HubToBridgeMessage =
+  | z.infer<typeof deliverMessageEnvelopeSchema>
+  | z.infer<typeof answerMessageSchema>
+  | z.infer<typeof approveMessageSchema>
+  | z.infer<typeof stopMessageSchema>
+  | z.infer<typeof resumeMessageSchema>;
+
+export type ProtocolMessage = BridgeToHubMessage | HubToBridgeMessage;

@@ -22,11 +22,13 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "testing": "workspace:*"
   },
   "dependencies": {
     "yaml": "catalog:",
     "core": "workspace:*",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "protocol": "workspace:*"
   }
 }

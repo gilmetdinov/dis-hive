@@ -36,6 +36,16 @@ export type SessionInfo = z.infer<typeof sessionInfoSchema>;
 export type Unsubscribe = () => void;
 
 /**
+ * Событие коннектора всегда привязано к сессии: один коннектор ведёт несколько
+ * сессий, а формат 8.3 этого поля не содержит. Добавлено в F7 по контракту
+ * `event{sessionId, ui.event}` (spec 6.2).
+ */
+export interface SessionEvent {
+  sessionId: string;
+  event: UiEvent;
+}
+
+/**
  * Минимальные данные о расходе на одно окно провайдера (spec 10.1).
  * Интерфейс не пересчитывает лимиты из локальной телеметрии: только то,
  * что сообщил источник.
@@ -66,7 +76,7 @@ export interface SessionConnector {
   discover(): SessionInfo[];
   attach(sessionId: string): Ack;
   deliver(sessionId: string, message: DeliverMessage, mode: DeliveryMode): Ack;
-  events(handler: (event: UiEvent) => void): Unsubscribe;
+  events(handler: (event: SessionEvent) => void): Unsubscribe;
   answer?(questionRef: string, answer: string, author: string): Ack;
   approve?(requestRef: string, decision: 'approve' | 'deny', author: string): Ack;
   stop?(scope: StopScope): StopReport;

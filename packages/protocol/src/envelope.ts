@@ -9,7 +9,10 @@ export const messageIdSchema = z.string().min(1);
 
 export const isoDateTimeSchema = z.iso.datetime({ offset: true });
 
-export const envelopeSchema = <T extends z.ZodType>(type: string, payload: T) =>
+export const envelopeSchema = <const TType extends string, TPayload extends z.ZodType>(
+  type: TType,
+  payload: TPayload,
+) =>
   z.object({
     type: z.literal(type),
     id: messageIdSchema,
