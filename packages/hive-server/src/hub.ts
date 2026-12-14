@@ -2818,10 +2818,18 @@ export class Hub {
         return;
       }
       case 'usage': {
-        if (!project.hosts?.has(conn)) throw new Error('usage — только от сервиса запуска');
+        // Лимиты шлёт сервис запуска (Claude и Codex) и плагин в Codex (Windows — без сервиса):
+        // сливаем по провайдеру, свежие цифры побеждают.
+        const prev = this.limits.byUser.get(conn.invite.userId)?.accounts ?? [];
+        const merged = new Map(prev.map((a) => [a.provider, a]));
+        for (const account of msg.accounts) {
+          const old = merged.get(account.provider);
+          if (!old || Date.parse(account.at) >= Date.parse(old.at))
+            merged.set(account.provider, account);
+        }
         this.limits.byUser.set(conn.invite.userId, {
           name: conn.ownerName,
-          accounts: msg.accounts,
+          accounts: [...merged.values()].sort((a, b) => a.provider.localeCompare(b.provider)),
         });
         this.scheduleLimits();
         return;

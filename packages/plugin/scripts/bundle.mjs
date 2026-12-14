@@ -92,6 +92,21 @@ json(join(out, '.agents', 'plugins', 'marketplace.json'), {
 cpSync(server, join(out, 'dis-hive-mcp.mjs'));
 cpSync(join(root, 'README.plugin.md'), join(out, 'README.md'));
 
+// ── Только Codex (Windows/PowerShell): тот же плагин Codex, установщик и инструкция.
+const codexOut = join(root, 'dist', 'dis-hive-codex');
+rmSync(codexOut, { recursive: true, force: true });
+cpSync(codex, join(codexOut, 'plugins', 'codex', 'dis-hive'), { recursive: true });
+cpSync(join(out, '.agents'), join(codexOut, '.agents'), { recursive: true });
+cpSync(server, join(codexOut, 'dis-hive-mcp.mjs'));
+cpSync(join(root, 'README.codex.md'), join(codexOut, 'README.md'));
+// PowerShell 5.1 читает скрипт без BOM как ANSI — русский текст побьётся. BOM + CRLF.
+const ps1 = readFileSync(join(root, 'install-codex.ps1'), 'utf8').replace(/\r?\n/g, '\r\n');
+writeFileSync(join(codexOut, 'install.ps1'), `\uFEFF${ps1}`);
+const codexZip = join(root, 'dist', `dis-hive-codex-${version}.zip`);
+rmSync(codexZip, { force: true });
+execFileSync('zip', ['-qr', codexZip, 'dis-hive-codex'], { cwd: join(root, 'dist') });
+console.log(`архив Codex: ${codexZip}`);
+
 const zip = join(root, 'dist', `dis-hive-plugin-${version}.zip`);
 rmSync(zip, { force: true });
 execFileSync('zip', ['-qr', zip, 'dis-hive-plugin'], { cwd: join(root, 'dist') });

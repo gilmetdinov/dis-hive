@@ -26,7 +26,7 @@ import {
   typeLine,
 } from 'hive-server/terminal';
 import { runHost } from './host.js';
-import { recordClaudeStatusline, statuslineText } from 'hive-server/usage';
+import { readCodexUsage, recordClaudeStatusline, statuslineText } from 'hive-server/usage';
 import {
   hasTmux,
   newSession,
@@ -276,6 +276,7 @@ function onServer(msg: ServerMessage): void {
       }
       lastError = msg.agents.includes(agentName) ? '' : `Hub не принял имя ${agentName}`;
       log(`подключено: проект ${msg.project} как ${msg.user.name}`);
+      reportCodexUsage(true);
       return;
     case 'deliver': {
       const delivered = msg.msg;
@@ -331,6 +332,27 @@ function onServer(msg: ServerMessage): void {
       return;
   }
 }
+
+/**
+ * Лимиты Codex — из журнала сессий Codex на этой машине. Шлёт плагин внутри Codex: на Windows
+ * сервиса запуска нет, а показывать ли их, человек решает кнопкой в канале «лимиты».
+ */
+let usageKey = '';
+function reportCodexUsage(force = false): void {
+  if (harness !== 'codex' || !ws || !connected) return;
+  let account;
+  try {
+    account = readCodexUsage();
+  } catch {
+    return;
+  }
+  if (!account) return;
+  const key = JSON.stringify(account.windows);
+  if (!force && key === usageKey) return;
+  usageKey = key;
+  ws.send(JSON.stringify({ t: 'usage', accounts: [account] }));
+}
+setInterval(() => reportCodexUsage(), 60_000).unref();
 
 function sendHub(payload: Record<string, unknown>): Promise<Extract<ServerMessage, { t: 'ack' }>> {
   if (!ws || !connected)
