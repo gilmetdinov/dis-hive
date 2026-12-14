@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { isNoise, monoToStereo, speakerFor, to16kMono, wav } from '../src/voice';
+import {
+  cleanTranscript,
+  isNoise,
+  monoToStereo,
+  voicedSeconds,
+  speakerFor,
+  to16kMono,
+  wav,
+} from '../src/voice';
 
 describe('голос', () => {
   it('голос агента стабилен и из набора Silero', () => {
@@ -31,5 +39,28 @@ describe('голос', () => {
     expect(file.subarray(0, 4).toString()).toBe('RIFF');
     expect(file.readUInt32LE(24)).toBe(16_000);
     expect(file.length).toBe(364);
+  });
+});
+
+describe('галлюцинации и энергия', () => {
+  it('срезает «Спасибо.» в хвосте реальной фразы', () => {
+    expect(cleanTranscript('Заведи отдел графики. Спасибо.', 2)).toBe('Заведи отдел графики.');
+    expect(cleanTranscript('Как дела у левел-дизайна? Спасибо за внимание!', 2)).toBe(
+      'Как дела у левел-дизайна?',
+    );
+    expect(cleanTranscript('Скажи спасибо команде', 2)).toBe('Скажи спасибо команде');
+  });
+
+  it('одиночное «спасибо» без речи — шум, с речью — реплика', () => {
+    expect(cleanTranscript('Спасибо.', 0.4)).toBe('');
+    expect(cleanTranscript('Спасибо!', 1.2)).toBe('Спасибо!');
+  });
+
+  it('тишина без речи, громкий сигнал — речь', () => {
+    const quiet = Buffer.alloc(48_000 * 4);
+    expect(voicedSeconds(quiet)).toBe(0);
+    const loud = Buffer.alloc(48_000 * 4);
+    for (let i = 0; i < loud.length; i += 2) loud.writeInt16LE(i % 4 === 0 ? 4000 : -4000, i);
+    expect(voicedSeconds(loud)).toBeCloseTo(1, 1);
   });
 });

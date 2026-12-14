@@ -27,6 +27,8 @@ export interface VoiceOptions {
   ttsUrl: string;
   /** Пауза, после которой реплика считается законченной, мс. */
   silenceMs?: number;
+  /** Сколько мс настоящей речи нужно, чтобы перебить агента. */
+  bargeInMs?: number;
   onUtterance: (userId: string, text: string) => void;
   log: (event: string, data?: Record<string, unknown>) => void;
 }
@@ -46,6 +48,45 @@ export function speakerFor(name: string): string {
 export function isNoise(text: string): boolean {
   const clean = text.replace(/[\s.,!?…«»"'-]+/g, ' ').trim();
   return clean.length < 2 || HALLUCINATION.test(clean) || /^\[.*\]$/.test(text.trim());
+}
+
+/** Хвост, который Whisper дописывает на тишине после фразы («…Спасибо.»). */
+const TAIL =
+  /(?:^|[.!?…]\s+)(?:спасибо(?: за внимание| за просмотр)?|продолжение следует|субтитры[^.!?]*)[.!?…]*\s*$/i;
+/** Чистая благодарность без речи вокруг — почти всегда галлюцинация на шуме. */
+const THANKS_ONLY = /^(?:спасибо|благодарю)(?: (?:за внимание|большое))?$/i;
+
+/**
+ * Текст реплики без галлюцинаций Whisper; пустая строка — реплики не было.
+ * `voicedSec` — сколько в записи было реальной речи по энергии.
+ */
+export function cleanTranscript(text: string, voicedSec: number): string {
+  let out = text.replace(/\s+/g, ' ').trim();
+  for (let i = 0; i < 2; i += 1) {
+    const cut = out
+      .replace(TAIL, (match) => (/^[.!?…]/.test(match) ? (match[0] ?? '') : ''))
+      .trim();
+    if (cut === out || cut.length === 0) break;
+    out = cut;
+  }
+  const bare = out.replace(/[\s.,!?…«»"'-]+/g, ' ').trim();
+  if (THANKS_ONLY.test(bare) && voicedSec < 0.8) return '';
+  return isNoise(out) ? '' : out;
+}
+
+/** Сколько секунд в PCM (48 кГц стерео) настоящей речи: кадры 20 мс с RMS выше порога. */
+export function voicedSeconds(pcm: Buffer, threshold = 700): number {
+  const frame = 960 * 4;
+  let voiced = 0;
+  for (let start = 0; start + frame <= pcm.length; start += frame) {
+    let sum = 0;
+    for (let i = start; i < start + frame; i += 8) {
+      const v = pcm.readInt16LE(i);
+      sum += v * v;
+    }
+    if (Math.sqrt(sum / (frame / 8)) > threshold) voiced += 1;
+  }
+  return voiced * 0.02;
 }
 
 /** PCM s16le 48 кГц стерео → 16 кГц моно (Whisper). */
@@ -202,18 +243,26 @@ export class VoiceRoom {
     const connection = this.connection;
     if (!connection || this.listening.has(userId)) return;
     if (userId === this.channel.client.user.id) return;
-    // Перебивание: человек заговорил — агент замолкает и слушает.
-    if (this.speaking) {
-      this.stopSpeaking();
-      this.options.log('voice_barge_in', { userId });
-    }
     this.listening.add(userId);
     const stream = connection.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: this.options.silenceMs ?? 800 },
     });
     const decoder = new prism.opus.Decoder({ rate: 48_000, channels: 2, frameSize: 960 });
     const chunks: Buffer[] = [];
-    decoder.on('data', (chunk: Buffer) => chunks.push(chunk));
+    // Перебивание: агент замолкает, только когда человек набрал ~0.4 с настоящей речи
+    // (дыхание, щелчки и эхо самого бота сигнал «говорит» дают, а речи в них нет).
+    let voicedMs = 0;
+    let bargedIn = false;
+    decoder.on('data', (chunk: Buffer) => {
+      chunks.push(chunk);
+      if (bargedIn || !this.speaking) return;
+      voicedMs += voicedSeconds(chunk) * 1000;
+      if (voicedMs >= (this.options.bargeInMs ?? 400)) {
+        bargedIn = true;
+        this.stopSpeaking();
+        this.options.log('voice_barge_in', { userId, voicedMs: Math.round(voicedMs) });
+      }
+    });
     decoder.on('error', () => undefined);
     stream.on('error', () => undefined);
     stream.pipe(decoder);
@@ -221,15 +270,22 @@ export class VoiceRoom {
       this.listening.delete(userId);
       const pcm = Buffer.concat(chunks);
       const seconds = pcm.length / (48_000 * 4);
-      if (seconds < 0.5) return;
+      const voiced = voicedSeconds(pcm);
+      if (seconds < 0.5 || voiced < 0.3) {
+        this.options.log('voice_skip', { userId, seconds: round(seconds), voiced: round(voiced) });
+        return;
+      }
       void serial('stt', () => this.transcribe(pcm))
-        .then((text) => {
+        .then((raw) => {
+          const text = cleanTranscript(raw, voiced);
           this.options.log('voice_heard', {
             userId,
-            seconds: Math.round(seconds * 10) / 10,
+            seconds: round(seconds),
+            voiced: round(voiced),
             chars: text.length,
+            dropped: raw.length - text.length,
           });
-          if (!isNoise(text)) this.options.onUtterance(userId, text);
+          if (text) this.options.onUtterance(userId, text);
         })
         .catch((error: unknown) => this.options.log('voice_stt_error', { error: String(error) }));
     });
@@ -254,4 +310,8 @@ export class VoiceRoom {
     const data = (await response.json()) as { text?: string };
     return (data.text ?? '').replace(/\s+/g, ' ').trim();
   }
+}
+
+function round(value: number): number {
+  return Math.round(value * 10) / 10;
 }
