@@ -62,10 +62,7 @@
                         "maximum": 9007199254740991
                       }
                     },
-                    "required": [
-                      "name",
-                      "url"
-                    ],
+                    "required": ["name", "url"],
                     "additionalProperties": false
                   }
                 },
@@ -74,37 +71,19 @@
                   "minLength": 1
                 }
               },
-              "required": [
-                "id",
-                "text",
-                "author",
-                "attachments"
-              ],
+              "required": ["id", "text", "author", "attachments"],
               "additionalProperties": false
             },
             "mode": {
               "type": "string",
-              "enum": [
-                "live",
-                "resume",
-                "queue"
-              ]
+              "enum": ["live", "resume", "queue"]
             }
           },
-          "required": [
-            "sessionId",
-            "message",
-            "mode"
-          ],
+          "required": ["sessionId", "message", "mode"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "type",
-        "id",
-        "ts",
-        "payload"
-      ],
+      "required": ["type", "id", "ts", "payload"],
       "additionalProperties": false
     },
     {
@@ -139,20 +118,11 @@
               "minLength": 1
             }
           },
-          "required": [
-            "questionRef",
-            "answer",
-            "author"
-          ],
+          "required": ["questionRef", "answer", "author"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "type",
-        "id",
-        "ts",
-        "payload"
-      ],
+      "required": ["type", "id", "ts", "payload"],
       "additionalProperties": false
     },
     {
@@ -180,30 +150,18 @@
             },
             "decision": {
               "type": "string",
-              "enum": [
-                "approve",
-                "deny"
-              ]
+              "enum": ["approve", "deny"]
             },
             "author": {
               "type": "string",
               "minLength": 1
             }
           },
-          "required": [
-            "requestRef",
-            "decision",
-            "author"
-          ],
+          "required": ["requestRef", "decision", "author"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "type",
-        "id",
-        "ts",
-        "payload"
-      ],
+      "required": ["type", "id", "ts", "payload"],
       "additionalProperties": false
     },
     {
@@ -227,29 +185,18 @@
           "properties": {
             "scope": {
               "type": "string",
-              "enum": [
-                "session",
-                "project",
-                "global"
-              ]
+              "enum": ["session", "project", "global"]
             },
             "target": {
               "type": "string",
               "minLength": 1
             }
           },
-          "required": [
-            "scope"
-          ],
+          "required": ["scope"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "type",
-        "id",
-        "ts",
-        "payload"
-      ],
+      "required": ["type", "id", "ts", "payload"],
       "additionalProperties": false
     },
     {
@@ -273,29 +220,18 @@
           "properties": {
             "scope": {
               "type": "string",
-              "enum": [
-                "session",
-                "project",
-                "global"
-              ]
+              "enum": ["session", "project", "global"]
             },
             "target": {
               "type": "string",
               "minLength": 1
             }
           },
-          "required": [
-            "scope"
-          ],
+          "required": ["scope"],
           "additionalProperties": false
         }
       },
-      "required": [
-        "type",
-        "id",
-        "ts",
-        "payload"
-      ],
+      "required": ["type", "id", "ts", "payload"],
       "additionalProperties": false
     }
   ]

@@ -16,35 +16,17 @@
     },
     "kind": {
       "type": "string",
-      "enum": [
-        "task",
-        "question",
-        "answer",
-        "fyi"
-      ]
+      "enum": ["task", "question", "answer", "fyi"]
     },
     "mode": {
       "type": "string",
-      "enum": [
-        "inject",
-        "fork"
-      ]
+      "enum": ["inject", "fork"]
     },
     "channel": {
       "type": "string",
-      "enum": [
-        "text",
-        "voice"
-      ]
+      "enum": ["text", "voice"]
     }
   },
-  "required": [
-    "fromSession",
-    "to",
-    "text",
-    "kind",
-    "mode",
-    "channel"
-  ],
+  "required": ["fromSession", "to", "text", "kind", "mode", "channel"],
   "additionalProperties": false
 }

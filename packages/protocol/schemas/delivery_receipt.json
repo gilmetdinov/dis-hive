@@ -8,19 +8,11 @@
     },
     "mode": {
       "type": "string",
-      "enum": [
-        "inject",
-        "fork"
-      ]
+      "enum": ["inject", "fork"]
     },
     "status": {
       "type": "string",
-      "enum": [
-        "delivered",
-        "queued",
-        "failed",
-        "unobservable"
-      ]
+      "enum": ["delivered", "queued", "failed", "unobservable"]
     },
     "ref": {
       "type": "string",
@@ -36,11 +28,6 @@
       "minLength": 1
     }
   },
-  "required": [
-    "transportId",
-    "mode",
-    "status",
-    "at"
-  ],
+  "required": ["transportId", "mode", "status", "at"],
   "additionalProperties": false
 }

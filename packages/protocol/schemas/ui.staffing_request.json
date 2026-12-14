@@ -17,14 +17,7 @@
     },
     "status": {
       "type": "string",
-      "enum": [
-        "draft",
-        "pending",
-        "approved",
-        "rejected",
-        "superseded",
-        "closed"
-      ]
+      "enum": ["draft", "pending", "approved", "rejected", "superseded", "closed"]
     },
     "task_ref": {
       "type": "string",
@@ -81,10 +74,7 @@
                 }
               }
             },
-            "required": [
-              "paths",
-              "branches"
-            ],
+            "required": ["paths", "branches"],
             "additionalProperties": false
           },
           "depends_on": {
@@ -96,14 +86,7 @@
             }
           }
         },
-        "required": [
-          "id",
-          "focus",
-          "executors",
-          "specialization",
-          "scope",
-          "depends_on"
-        ],
+        "required": ["id", "focus", "executors", "specialization", "scope", "depends_on"],
         "additionalProperties": false
       }
     },
@@ -135,19 +118,11 @@
           "type": "array",
           "items": {
             "type": "string",
-            "enum": [
-              "task_cancelled",
-              "deadline",
-              "budget_exhausted"
-            ]
+            "enum": ["task_cancelled", "deadline", "budget_exhausted"]
           }
         }
       },
-      "required": [
-        "target",
-        "hard_limit",
-        "expires_on"
-      ],
+      "required": ["target", "hard_limit", "expires_on"],
       "additionalProperties": false
     },
     "dod": {
@@ -166,17 +141,10 @@
           },
           "confirmed_by": {
             "type": "string",
-            "enum": [
-              "entry_role",
-              "user"
-            ]
+            "enum": ["entry_role", "user"]
           }
         },
-        "required": [
-          "criterion",
-          "check",
-          "confirmed_by"
-        ],
+        "required": ["criterion", "check", "confirmed_by"],
         "additionalProperties": false
       }
     },
@@ -221,12 +189,7 @@
           "minLength": 1
         }
       },
-      "required": [
-        "tokens",
-        "cost",
-        "local",
-        "source"
-      ],
+      "required": ["tokens", "cost", "local", "source"],
       "additionalProperties": false
     },
     "recursion": {
@@ -256,11 +219,7 @@
           "type": "boolean"
         }
       },
-      "required": [
-        "keep",
-        "temporary_resources",
-        "verify"
-      ],
+      "required": ["keep", "temporary_resources", "verify"],
       "additionalProperties": false
     }
   },

@@ -4,11 +4,7 @@
   "properties": {
     "scope": {
       "type": "string",
-      "enum": [
-        "session",
-        "project",
-        "global"
-      ]
+      "enum": ["session", "project", "global"]
     },
     "target": {
       "type": "string",
@@ -35,13 +31,7 @@
           },
           "status": {
             "type": "string",
-            "enum": [
-              "stopped_confirmed",
-              "stopping",
-              "error",
-              "no_answer",
-              "unknown"
-            ]
+            "enum": ["stopped_confirmed", "stopping", "error", "no_answer", "unknown"]
           },
           "at": {
             "type": "string",
@@ -53,19 +43,11 @@
             "minLength": 1
           }
         },
-        "required": [
-          "sessionId",
-          "status",
-          "at"
-        ],
+        "required": ["sessionId", "status", "at"],
         "additionalProperties": false
       }
     }
   },
-  "required": [
-    "scope",
-    "requestedAt",
-    "results"
-  ],
+  "required": ["scope", "requestedAt", "results"],
   "additionalProperties": false
 }

@@ -38,3 +38,25 @@ export const capabilitiesSchema = z.object({
 });
 
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
+
+/**
+ * Имена capability приложения (spec 9.1, 10.1). Это не уровни коннектора,
+ * а права человека на проект; источник истины — список разрешений, не роль Discord.
+ */
+export const capabilityNameSchema = z.enum([
+  'read',
+  'voice_listen',
+  'voice_speak',
+  'command_text',
+  'command_voice',
+  'answer_questions',
+  'approve_medium',
+  'approve_high',
+  'staffing_approve',
+  'grant_go',
+  'emergency_stop',
+  'resume',
+  'view_usage',
+]);
+
+export type CapabilityName = z.infer<typeof capabilityNameSchema>;

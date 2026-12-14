@@ -4,84 +4,39 @@
   "properties": {
     "deliverLive": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "resumeClosed": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "discoverSessions": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "events": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "askUser": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "approveTool": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "stop": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "usage": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     },
     "spawnGate": {
       "type": "string",
-      "enum": [
-        "enforced",
-        "best_effort",
-        "display_only",
-        "none"
-      ]
+      "enum": ["enforced", "best_effort", "display_only", "none"]
     }
   },
   "required": [

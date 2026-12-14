@@ -64,13 +64,7 @@
     },
     "source": {
       "type": "string",
-      "enum": [
-        "backend",
-        "discord",
-        "voice",
-        "console",
-        "external"
-      ]
+      "enum": ["backend", "discord", "voice", "console", "external"]
     },
     "ts": {
       "type": "string",
@@ -90,17 +84,10 @@
         },
         "confidence": {
           "type": "string",
-          "enum": [
-            "low",
-            "medium",
-            "high"
-          ]
+          "enum": ["low", "medium", "high"]
         }
       },
-      "required": [
-        "range",
-        "confidence"
-      ],
+      "required": ["range", "confidence"],
       "additionalProperties": false
     },
     "tokens": {
@@ -122,9 +109,7 @@
           "minLength": 1
         }
       },
-      "required": [
-        "estimate"
-      ],
+      "required": ["estimate"],
       "additionalProperties": false
     },
     "local_load": {
@@ -142,9 +127,7 @@
           ]
         }
       },
-      "required": [
-        "estimate"
-      ],
+      "required": ["estimate"],
       "additionalProperties": false
     },
     "limits_check": {

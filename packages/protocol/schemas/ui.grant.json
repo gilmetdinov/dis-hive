@@ -78,11 +78,7 @@
           ]
         }
       },
-      "required": [
-        "tokens",
-        "cost",
-        "local"
-      ],
+      "required": ["tokens", "cost", "local"],
       "additionalProperties": false
     },
     "recursion": {
