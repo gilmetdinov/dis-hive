@@ -77,8 +77,12 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
   add(journal, p('operator-text'), 'ViewChannel', false);
 
   const limits = CHANNEL_NAMES.limits;
-  add(limits, EVERYONE, 'ViewChannel', true);
-  add(limits, EVERYONE, 'SendMessages', false);
+  add(limits, EVERYONE, 'ViewChannel', false);
+  add(limits, 'guest', 'ViewChannel', false);
+  add(limits, 'hive-owner', 'ViewChannel', true);
+  add(limits, 'hive-member', 'ViewChannel', true);
+  add(limits, 'hive-member', 'SendMessages', false);
+  add(limits, BOT, 'ViewChannel', true);
   add(limits, BOT, 'SendMessages', true);
 
   return out;

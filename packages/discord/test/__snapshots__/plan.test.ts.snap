@@ -400,17 +400,31 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           "role": "@bot",
         },
         {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
+          "allow": [],
           "deny": [
+            "ViewChannel",
             "SendMessages",
             "MentionEveryone",
             "SendMessagesInThreads",
             "CreatePublicThreads",
           ],
           "role": "@everyone",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "hive-member",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "ReadMessageHistory",
+          ],
+          "deny": [],
+          "role": "hive-owner",
         },
       ],
       "type": "text",
@@ -423,6 +437,10 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
     },
     {
       "name": "hive-owner",
+      "permissions": [],
+    },
+    {
+      "name": "hive-member",
       "permissions": [],
     },
     {

@@ -61,6 +61,7 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(plan.roles.map((role) => role.name)).toEqual([
       'guest',
       'hive-owner',
+      'hive-member',
       'proj-x-reader',
       'proj-x-listener',
       'proj-x-speaker',
@@ -147,6 +148,12 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(channel(plan, 'журнал')?.overwrites.map((item) => item.role)).toEqual([
       '@bot',
       '@everyone',
+      'hive-owner',
+    ]);
+    expect(channel(plan, 'лимиты')?.overwrites.map((item) => item.role).sort()).toEqual([
+      '@bot',
+      '@everyone',
+      'hive-member',
       'hive-owner',
     ]);
   });

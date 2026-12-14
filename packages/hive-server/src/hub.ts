@@ -304,6 +304,9 @@ export class Hub {
           if (result.actions.length > 0) this.log('layout_applied', { actions: result.actions });
         })
         .catch((error) => this.log('layout_error', { error: String(error) }));
+    await this.syncHiveMembers().catch((error) =>
+      this.log('members_error', { error: String(error) }),
+    );
     const all = await guild.channels.fetch();
     const journal = all.find(
       (c) => c?.type === ChannelType.GuildText && c.name === CHANNEL_NAMES.journal && !c.parentId,
@@ -1074,6 +1077,8 @@ export class Hub {
       >;
       const discordRole = this.guild?.roles.cache.find((r) => r.name === roleNames[role]);
       if (discordRole) await target.roles.add(discordRole, 'dis-hive: приглашение');
+      const member = this.guild?.roles.cache.find((r) => r.name === 'hive-member');
+      if (member) await target.roles.add(member, 'dis-hive: участник улья (канал «лимиты»)');
       const token = this.store.issue({
         userId: user.id,
         userName: target.displayName,
@@ -1097,6 +1102,11 @@ export class Hub {
         if (agent.ownerId === user.id) agent.conn?.ws.close(4003, 'доступ отозван');
       }
       this.log('revoke', { project: p, user: user.id, tokens: count });
+      await this.syncHiveMembers().catch((error) =>
+        this.log('members_error', { error: String(error) }),
+      );
+      this.limits.byUser.delete(user.id);
+      this.scheduleLimits(0);
       await ephemeral(`Доступ ${target.displayName} к ${p} отозван (токенов: ${count}).`);
     }
   }
@@ -2327,6 +2337,30 @@ export class Hub {
         allowedMentions: { users: [conn.invite.userId] },
       });
       this.hostAlerts.set(key, { id: sent.id, question: dialog.question });
+    }
+  }
+
+  /** Роль hive-member у всех с действующим приглашением (видят «лимиты»), у остальных — снять. */
+  private async syncHiveMembers(): Promise<void> {
+    const guild = this.guild;
+    if (!guild) return;
+    await guild.roles.fetch();
+    const role = guild.roles.cache.find((r) => r.name === 'hive-member');
+    if (!role) return;
+    const invited = new Set(
+      this.store
+        .allInvites()
+        .filter((i) => !i.revokedAt)
+        .map((i) => i.userId),
+    );
+    const members = await guild.members.fetch();
+    for (const member of members.values()) {
+      if (member.user.bot) continue;
+      const has = member.roles.cache.has(role.id);
+      if (invited.has(member.id) && !has)
+        await member.roles.add(role, 'dis-hive: участник улья (канал «лимиты»)');
+      else if (!invited.has(member.id) && has)
+        await member.roles.remove(role, 'dis-hive: приглашений больше нет');
     }
   }
 

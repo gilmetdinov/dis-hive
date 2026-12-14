@@ -125,6 +125,8 @@ export const projectRoles: RoleTemplate[] = [
 export const serverRoles: RoleTemplate[] = [
   { name: 'guest', permissions: [] },
   { name: 'hive-owner', permissions: [] },
+  // Все, кого пригласили в любой проект улья: видят канал «лимиты».
+  { name: 'hive-member', permissions: [] },
 ];
 
 const projectText = (name: string, operatorText: ChannelAccess): ChannelTemplate => ({
@@ -191,19 +193,15 @@ export const defaultGuildTemplate: GuildTemplate = {
       },
     },
     {
-      // Лимиты подписок — видят все участники сервера, пишет только бот; показываются только
-      // те, кто сам разрешил.
+      // Лимиты подписок — только участникам улья (владелец и приглашённые), пишет только бот;
+      // показываются только те, кто сам разрешил.
       name: CHANNEL_NAMES.limits,
       type: 'text',
       access: {
-        [EVERYONE]: {
-          view: true,
-          history: true,
-          send: false,
-          mentionEveryone: false,
-          threads: false,
-        },
+        [EVERYONE]: everyoneText,
         [BOT]: botText,
+        'hive-owner': reader,
+        'hive-member': reader,
       },
     },
   ],
