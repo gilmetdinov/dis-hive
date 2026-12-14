@@ -716,10 +716,12 @@ export class Hub {
     let threadId = inThread ? message.channel.id : undefined;
     if (result.targets.length > 0 && !threadId && message.channel.type === ChannelType.GuildText) {
       const thread = await message.startThread({
-        name: `${meeting ? '🗣 совещание' : result.targets.join(', ')} · ${message.content.slice(0, 40) || 'задача'}`.slice(
-          0,
-          90,
-        ),
+        name: `${meeting ? '🗣 совещание' : result.targets.join(', ')} · ${
+          message.cleanContent
+            .replace(/@\S+\s*/g, '')
+            .trim()
+            .slice(0, 40) || 'задача'
+        }`.slice(0, 90),
       });
       threadId = thread.id;
       if (result.targets.length === 1 && result.targets[0])

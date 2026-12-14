@@ -121,7 +121,23 @@ export function formatDelivered(msg: DeliveredMessage): string {
   }
   const who =
     msg.kind === 'agent' ? `агент ${msg.author}` : `${msg.author} (Discord #${msg.channel})`;
-  return `[dis-hive] Сообщение от ${who}, id ${msg.id}:\n${msg.text}`;
+  return `[dis-hive] Сообщение от ${who}, id ${msg.id}:\n${msg.text}${replyHint()}`;
+}
+
+/**
+ * Как ответить — прямо в сообщении: Claude Code может держать инструменты MCP отложенными
+ * (tool search), и модель без подсказки решает, что ответить в Discord нечем.
+ */
+export function toolName(tool: string): string {
+  return process.env['CLAUDE_PLUGIN_ROOT']
+    ? `mcp__plugin_dis-hive_dis-hive__${tool}`
+    : `mcp__dis-hive__${tool}`;
+}
+
+function replyHint(): string {
+  if (harness !== 'claude') return '\n(Ответ в Discord — инструментом discord_post.)';
+  const post = toolName('discord_post');
+  return `\n(Ответ в Discord — инструментом ${post}. Если он отложен, сначала ToolSearch с запросом "select:${post}".)`;
 }
 
 /** Папка транскриптов Claude Code для cwd: все не [A-Za-z0-9] → «-». */
@@ -828,7 +844,7 @@ const TOOLS = [
 
 function instructions(): string {
   return [
-    'Ты подключён к Discord-проекту через dis-hive как агент. Сообщения людей и других агентов приходят',
+    'Ты подключён к Discord-проекту через dis-hive как агент. Инструменты dis-hive (discord_post, ask_user, send_to_agent и др.) у тебя есть всегда; если они отложены — загрузи через ToolSearch. Сообщения людей и других агентов приходят',
     channelCapable
       ? 'как <channel source="dis-hive" ...> прямо в сессию.'
       : 'во входящие: проверяй check_messages, а когда задач нет — вызывай wait_for_messages.',
