@@ -8,6 +8,10 @@ export default defineConfig({
         find: /^protocol$/,
         replacement: fileURLToPath(new URL('../protocol/src/index.ts', import.meta.url)),
       },
+      {
+        find: /^core$/,
+        replacement: fileURLToPath(new URL('../core/src/index.ts', import.meta.url)),
+      },
     ],
   },
 });

@@ -23,5 +23,10 @@
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "dependencies": {
+    "yaml": "catalog:",
+    "core": "workspace:*",
+    "zod": "catalog:"
   }
 }

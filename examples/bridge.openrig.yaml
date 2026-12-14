@@ -1,0 +1,35 @@
+# bridge.yaml — режим отладки владельца: места рига tl как подключённые сессии
+# (spec 6.10). Только риг tl: рабочие проекты владельца в примеры не входят.
+bridgeId: mbp-openrig
+device: 'MacBook Pro'
+hubUrl: 'wss://hub.local:8443'
+
+connectors:
+  claude:
+    enabled: false
+  codex:
+    enabled: false
+  openrig:
+    enabled: true
+    rig: tl
+
+delivery:
+  defaultMode: live
+
+bindings:
+  - projectId: proj-x
+    role: Lead
+    seat: orch-lead@tl
+  - projectId: proj-x
+    role: Backend
+    seat: dev-build@tl
+  - projectId: proj-x
+    role: Backend
+    seat: dev-build2@tl
+  - projectId: proj-x
+    role: DevOps
+    seat: ops-devops@tl
+
+policy:
+  allowedDirectories: []
+  othersCanTask: []

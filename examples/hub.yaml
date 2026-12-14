@@ -1,0 +1,26 @@
+# hub.yaml — сервер, проекты и лимиты Hub (spec 6.1, 6.11, 10.1).
+# Значения — примеры настроек; обязательных чисел спецификация не задаёт.
+discord:
+  guildId: '<discord-guild-id>'
+  guildName: 'dis-hive'
+
+projects:
+  - id: proj-x
+    name: 'Проект X'
+    departments:
+      - name: Lead
+      - name: Backend
+      - name: DevOps
+    transports: [hub]
+    defaultMode: inject
+
+limits:
+  bus:
+    messagesPerMinute: 30
+    chainDepth: 3
+    forksPerTask: 2
+    roundsBeforeDecisions: 5
+  queueTtlMinutes: 1440
+  usage:
+    timezone: Asia/Yerevan
+    staleAfterMinutes: 15
