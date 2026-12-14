@@ -1,5 +1,8 @@
 import { TranscriptTail } from 'connector-openrig';
-import type { AgentDecl, DeliveredMessage } from 'hive-server/wire';
+import type { AgentDecl, AgentStatus, DeliveredMessage } from 'hive-server/wire';
+import { existsSync } from 'node:fs';
+import { activityOf } from 'hive-server/activity';
+import { cleanScreen, screenWaits } from 'hive-server/terminal';
 import { formatDelivery, formatStop, QUEUE_NOTICE, truncateReply } from './format.js';
 import { ReplyGate, REPLY_WINDOW_MS } from './gate.js';
 import { assignAgentNames } from './names.js';
@@ -84,6 +87,81 @@ export class RigAdapter {
       decls.push(decl);
     }
     return decls;
+  }
+
+  seatOf(agent: string): string | undefined {
+    return this.agentToSeat.get(agent);
+  }
+
+  /** Риг для офиса: сколько мест запущено. */
+  rigSummary(): { running: number; total: number } {
+    const seats = [...this.seats.values()].filter((s) => s.nodeKind === 'agent');
+    return {
+      running: seats.filter((s) => s.lifecycleState === 'running').length,
+      total: seats.length,
+    };
+  }
+
+  /** Статус каждого места для офиса Discord: состояние, шаг, модель, контекст. */
+  async statuses(): Promise<AgentStatus[]> {
+    await this.refreshSeats(false);
+    const out: AgentStatus[] = [];
+    for (const [agent, seatId] of this.agentToSeat) {
+      const seat = this.seats.get(seatId);
+      const status: AgentStatus = { agent, state: 'idle', controls: ['peek', 'keys'] };
+      if (seat?.model) status.model = seat.model;
+      if (seat?.contextPct !== undefined) status.contextPct = seat.contextPct;
+      if (seat?.contextTokens) status.contextTokens = seat.contextTokens;
+      if (!seat || seat.lifecycleState !== 'running') {
+        const crashed = seat && !seat.intentionallyStopped && seat.lifecycleState !== 'recoverable';
+        status.state = crashed ? 'error' : 'offline';
+        if (crashed && seat?.latestError) status.reason = seat.latestError.slice(0, 300);
+        status.controls = [];
+        out.push(status);
+        continue;
+      }
+      // Работает ли место — знает риг; что именно делает — транскрипт.
+      const rigBusy = ['running', 'working', 'busy'].includes(seat.activity);
+      status.state = rigBusy ? 'working' : 'idle';
+      if (seat.transcriptPath && existsSync(seat.transcriptPath)) {
+        try {
+          const activity = activityOf(seat.transcriptPath);
+          if (seat.activity === 'unknown' && activity.state === 'working') status.state = 'working';
+          if (activity.activity && status.state === 'working')
+            status.activity = activity.activity.slice(0, 200);
+          if (activity.subagents) status.subagents = activity.subagents;
+          if (activity.outputTokens) status.outputTokens = activity.outputTokens;
+          if (activity.lastAt) status.lastAt = activity.lastAt;
+          if (!status.model && activity.model) status.model = activity.model;
+        } catch {
+          // транскрипт не прочитался — по активности рига
+        }
+      }
+      if (seat.needsAttention) {
+        status.state = 'waiting';
+        try {
+          status.reason = (
+            screenWaits(cleanScreen(await this.rig.capture(seat.id))) ?? 'ждёт ответа'
+          ).slice(0, 300);
+        } catch {
+          status.reason = 'ждёт ответа';
+        }
+      } else if (await this.isCompacting(seat)) status.state = 'compacting';
+      out.push(status);
+    }
+    return out;
+  }
+
+  async screen(agent: string): Promise<string> {
+    const seatId = this.agentToSeat.get(agent);
+    if (!seatId) throw new Error(`нет места для ${agent}`);
+    return cleanScreen(await this.rig.screen(seatId, 45));
+  }
+
+  async key(agent: string, key: 'enter' | 'escape'): Promise<void> {
+    const seatId = this.agentToSeat.get(agent);
+    if (!seatId) throw new Error(`нет места для ${agent}`);
+    await this.rig.key(seatId, key);
   }
 
   onDeliver(agent: string, msg: DeliveredMessage): void {

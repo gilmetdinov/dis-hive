@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { parseSeats, type Seat } from './seats.js';
 
@@ -9,8 +12,14 @@ export interface RigPort {
   listSeats(): Promise<Seat[]>;
   /** Экран панели места (read-only) — для детекта компакции. */
   capture(seatId: string): Promise<string>;
-  /** Единственная мутирующая операция адаптера. */
+  /** Доставка текста в место. */
   send(seatId: string, text: string): Promise<void>;
+  /** Экран места для Discord (👀). */
+  screen(seatId: string, lines: number): Promise<string>;
+  /** Клавиша в терминал места (⏎/⎋ из Discord, по кнопке владельца). */
+  key(seatId: string, key: 'enter' | 'escape'): Promise<void>;
+  /** up/down/restart рига по кнопке владельца; вывод команды. */
+  lifecycle(action: 'up' | 'down' | 'restart'): Promise<string>;
 }
 
 /** Реальный `rig`: только execFile с массивом аргументов, без shell. */
@@ -35,6 +44,51 @@ export class RigCli implements RigPort {
       maxBuffer: 4 * 1024 * 1024,
     });
     return stdout;
+  }
+
+  async screen(seatId: string, lines: number): Promise<string> {
+    const { stdout } = await execFileAsync(
+      this.bin,
+      ['capture', seatId, '--lines', String(lines)],
+      {
+        timeout: 15_000,
+        maxBuffer: 4 * 1024 * 1024,
+      },
+    );
+    return stdout;
+  }
+
+  async key(seatId: string, key: 'enter' | 'escape'): Promise<void> {
+    // Места OpenRig — tmux-сессии с каноническим именем (`orch-lead@tl`).
+    await execFileAsync('tmux', ['send-keys', '-t', seatId, key === 'enter' ? 'Enter' : 'Escape'], {
+      timeout: 10_000,
+    });
+  }
+
+  /** Через `rig-hub` владельца, если он есть (поднимет и откроет вью в herdr), иначе `rig`. */
+  lifecycle(action: 'up' | 'down' | 'restart'): Promise<string> {
+    const hub = join(homedir(), '.local', 'bin', 'rig-hub');
+    const [bin, args] = existsSync(hub)
+      ? [hub, [action, this.rigName]]
+      : action === 'up'
+        ? [this.bin, ['up', this.rigName, '--existing', '--yes']]
+        : action === 'down'
+          ? [this.bin, ['down', this.rigName]]
+          : [this.bin, ['down', this.rigName]];
+    return new Promise((resolve, reject) => {
+      const child = execFile(
+        bin,
+        args,
+        { timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024 },
+        (error, stdout, stderr) => {
+          const out = `${stdout}${stderr ? `\n${stderr}` : ''}`.trim();
+          if (error) reject(new Error(`${error.message}\n${out}`.slice(-4000)));
+          else resolve(out);
+        },
+      );
+      // rig-hub down/restart спрашивает «[y/N]» — подтверждение уже дано кнопкой в Discord.
+      child.stdin?.end('y\n');
+    });
   }
 
   async send(seatId: string, text: string): Promise<void> {

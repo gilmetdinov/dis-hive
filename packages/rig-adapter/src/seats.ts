@@ -15,6 +15,11 @@ export interface Seat {
   /** Путь JSONL-транскрипта Claude-места (`contextUsage.transcriptPath`). */
   transcriptPath?: string;
   role?: string;
+  model?: string;
+  contextPct?: number;
+  contextTokens?: number;
+  intentionallyStopped?: boolean;
+  latestError?: string;
 }
 
 function str(value: unknown): string | undefined {
@@ -47,6 +52,12 @@ export function parseSeats(json: unknown): Seat[] {
       transcriptPath: str(usage.transcriptPath),
       // роль в узле обычно null; тогда берём под (orch/dev/ops)
       role: sanitizeRole(str(node.role) ?? str(node.podNamespace)),
+      model: str(node.model),
+      contextPct: typeof usage.usedPercentage === 'number' ? usage.usedPercentage : undefined,
+      contextTokens:
+        typeof usage.totalInputTokens === 'number' ? usage.totalInputTokens : undefined,
+      intentionallyStopped: node.intentionallyStopped === true,
+      latestError: str(node.latestError),
     });
   }
   return seats;

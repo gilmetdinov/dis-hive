@@ -39,6 +39,57 @@ export const agentDeclSchema = z.object({
 });
 export type AgentDecl = z.infer<typeof agentDeclSchema>;
 
+/** Состояние агента для офиса (и тревог): одинаково от плагина и от адаптера рига. */
+export const agentStateSchema = z.enum([
+  'working',
+  'idle',
+  'listening',
+  'waiting',
+  'compacting',
+  'starting',
+  'offline',
+  'error',
+]);
+
+/** Что подключение умеет делать с агентом по кнопкам из Discord. */
+export type AgentState = z.infer<typeof agentStateSchema>;
+
+export const controlSchema = z.enum(['peek', 'keys', 'restart']);
+export type Control = z.infer<typeof controlSchema>;
+
+export const agentStatusSchema = z.object({
+  agent: agentNameSchema,
+  state: agentStateSchema,
+  activity: z.string().max(200).optional(),
+  model: z.string().max(60).optional(),
+  contextTokens: z.number().int().nonnegative().optional(),
+  contextPct: z.number().min(0).max(100).optional(),
+  subagents: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  lastAt: z.string().max(40).optional(),
+  /** Почему ждёт/упал — для тревоги. */
+  reason: z.string().max(300).optional(),
+  controls: z.array(controlSchema).default([]),
+});
+export type AgentStatus = z.infer<typeof agentStatusSchema>;
+
+/** Файл во вложении: имя и содержимое base64 (до 8 МБ). */
+const fileSchema = z.object({
+  name: z.string().min(1).max(120),
+  data: z.string().max(11_200_000),
+});
+
+export const controlActionSchema = z.enum([
+  'peek',
+  'enter',
+  'escape',
+  'restart',
+  'rig_up',
+  'rig_down',
+  'rig_restart',
+]);
+export type ControlAction = z.infer<typeof controlActionSchema>;
+
 // ── плагин → Hub ─────────────────────────────────────────────────────────────
 
 export const clientMessageSchema = z.discriminatedUnion('t', [
@@ -51,11 +102,12 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('post'),
     agent: agentNameSchema,
-    text: z.string().min(1).max(8000),
+    text: z.string().max(8000),
     /** Discord message id, на который отвечаем (иначе — в последний тред агента). */
     replyTo: z.string().optional(),
     /** Публиковать в основной канал проекта, а не в тред. */
     channel: z.enum(['work', 'decisions', 'artifacts']).optional(),
+    files: z.array(fileSchema).max(5).optional(),
   }),
   z.object({
     t: z.literal('ask'),
@@ -106,6 +158,22 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     description: z.string().max(1000).default(''),
     preview: z.string().max(1500).default(''),
   }),
+  /** Статус агентов подключения (шлётся при изменении и раз в ~30 с). */
+  z.object({
+    t: z.literal('status'),
+    agents: z.array(agentStatusSchema).max(50),
+    /** Подключение — адаптер рига: имя и состояние рига (для кнопок up/down/restart). */
+    rig: z
+      .object({ name: z.string().max(60), running: z.number().int(), total: z.number().int() })
+      .optional(),
+  }),
+  /** Ответ на `control` из Discord. */
+  z.object({
+    t: z.literal('control_result'),
+    reqId: z.string().min(1).max(64),
+    ok: z.boolean(),
+    text: z.string().max(6000).default(''),
+  }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
 ]);
@@ -124,6 +192,8 @@ export interface DeliveredMessage {
   text: string;
   channel: string;
   threadId?: string;
+  /** Вложения сообщения Discord: подключение само скачивает их и даёт агенту путь. */
+  attachments?: Array<{ name: string; url: string; size: number; contentType?: string }>;
 }
 
 export interface AgentListing {
@@ -182,6 +252,15 @@ export type ServerMessage =
     }
   | { t: 'verdict'; agent: string; requestId: string; behavior: 'allow' | 'deny'; by: string }
   | { t: 'ack'; of: 'post' | 'ask' | 'send' | 'note' | 'permission'; ok: boolean; error?: string }
+  | {
+      t: 'control';
+      reqId: string;
+      agent: string;
+      action: ControlAction;
+      by: string;
+      /** Для restart: отдел, который поднять заново (если он сам не в сети). */
+      target?: string;
+    }
   | { t: 'pong' }
   | { t: 'error'; message: string; fatal?: boolean };
 

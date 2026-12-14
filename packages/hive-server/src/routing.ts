@@ -96,3 +96,11 @@ export function route(ctx: IncomingContext, agents: OnlineAgent[], project: stri
   }
   return { targets, denied, unknown };
 }
+
+/** «Все», «всем», «совещание», «планёрка» в начале — сообщение всем агентам (своим и открытым). */
+export function isMeeting(text: string): boolean {
+  // \b в JS не видит границ кириллических слов — граница задана явно.
+  return /^\s*@?(?:все|всем|всех|совещание|планерка|планёрка|летучка|собрание)(?=$|[\s,.:;!?—-])/i.test(
+    text,
+  );
+}

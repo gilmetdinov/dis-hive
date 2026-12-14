@@ -11,6 +11,7 @@ import { WIRE_VERSION, type ClientMessage, type ServerMessage } from 'hive-serve
 import { RigAdapter } from './adapter.js';
 import { managedCompactionActive } from './compaction.js';
 import { RigCli } from './rig.js';
+import { downloadAttachments } from 'hive-server/attachments';
 
 const { values } = parseArgs({
   options: {
@@ -46,8 +47,9 @@ function sendToHub(message: ClientMessage): void {
   else log(`hub недоступен, потеряно: ${message.t}`);
 }
 
+const rigCli = new RigCli(rigName);
 const adapter = new RigAdapter({
-  rig: new RigCli(rigName),
+  rig: rigCli,
   post: (agent, text, replyTo) => sendToHub({ t: 'post', agent, text, replyTo }),
   dryRun,
   log,
@@ -56,6 +58,53 @@ const adapter = new RigAdapter({
 
 if (dryRun) log('dry-run: rig send не вызывается');
 setInterval(() => void adapter.tick(), tickMs);
+
+// Офис: статус мест раз в 5 с (Hub шлёт дальше только изменения).
+let statusBusy = false;
+setInterval(() => {
+  if (statusBusy || socket?.readyState !== WebSocket.OPEN) return;
+  statusBusy = true;
+  void adapter
+    .statuses()
+    .then((agents) =>
+      sendToHub({ t: 'status', agents, rig: { name: rigName, ...adapter.rigSummary() } }),
+    )
+    .catch((error: unknown) => log(`статус: ${String(error)}`))
+    .finally(() => {
+      statusBusy = false;
+    });
+}, 5_000);
+
+async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise<void> {
+  let ok = true;
+  let text = '';
+  try {
+    switch (msg.action) {
+      case 'peek':
+        text = await adapter.screen(msg.agent);
+        break;
+      case 'enter':
+      case 'escape':
+        if (dryRun) throw new Error('dry-run');
+        await adapter.key(msg.agent, msg.action);
+        text = 'нажато';
+        break;
+      case 'rig_up':
+      case 'rig_down':
+      case 'rig_restart':
+        if (dryRun) throw new Error('dry-run');
+        log(`риг ${rigName}: ${msg.action} по кнопке ${msg.by}`);
+        text = await rigCli.lifecycle(msg.action.slice(4) as 'up' | 'down' | 'restart');
+        break;
+      default:
+        throw new Error(`место OpenRig: ${msg.action} — через кнопки рига (♻️)`);
+    }
+  } catch (error) {
+    ok = false;
+    text = error instanceof Error ? error.message : String(error);
+  }
+  sendToHub({ t: 'control_result', reqId: msg.reqId, ok, text: text.slice(-6000) });
+}
 
 let backoff = 1_000;
 async function connect(): Promise<void> {
@@ -97,9 +146,21 @@ async function connect(): Promise<void> {
       case 'welcome':
         log(`подключено к проекту ${msg.project}, агентов: ${msg.agents.length}`);
         break;
-      case 'deliver':
-        adapter.onDeliver(msg.agent, msg.msg);
-        void adapter.tick();
+      case 'deliver': {
+        const { agent, msg: delivered } = msg;
+        if (!delivered.attachments?.length) {
+          adapter.onDeliver(agent, delivered);
+          void adapter.tick();
+          break;
+        }
+        void downloadAttachments(delivered).then((files) => {
+          adapter.onDeliver(agent, { ...delivered, text: `${delivered.text}${files}` });
+          void adapter.tick();
+        });
+        break;
+      }
+      case 'control':
+        void onControl(msg);
         break;
       case 'stop':
         adapter.onStop(msg.agent, msg.by);

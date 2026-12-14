@@ -25,6 +25,9 @@ function setup(opts: { dryRun?: boolean } = {}) {
     listSeats: async () => [state.seat],
     capture: async () => state.screen,
     send: vi.fn(async () => undefined),
+    screen: async () => state.screen,
+    key: vi.fn(async () => undefined),
+    lifecycle: vi.fn(async () => 'ok'),
   };
   const posts: Array<[string, string, string | undefined]> = [];
   const pollQueue: Array<{
@@ -132,5 +135,23 @@ describe('RigAdapter', () => {
     await adapter.tick();
     expect(adapter.queued).toBe(0);
     expect(posts.at(-1)?.[1]).toContain('не доставлено');
+  });
+
+  it('статус места для офиса: работает / ждёт / не в сети', async () => {
+    const { adapter, state, advance } = setup();
+    await adapter.discover();
+    state.seat = { ...state.seat, activity: 'running' };
+    advance(5_000);
+    expect((await adapter.statuses())[0]).toMatchObject({
+      agent: 'dev-build.tl',
+      state: 'working',
+    });
+    state.seat = { ...state.seat, needsAttention: true };
+    state.screen = 'Do you want to proceed?\n❯ 1. Yes';
+    advance(5_000);
+    expect((await adapter.statuses())[0]).toMatchObject({ state: 'waiting', reason: 'proceed' });
+    state.seat = { ...state.seat, lifecycleState: 'stopped', intentionallyStopped: true };
+    advance(5_000);
+    expect((await adapter.statuses())[0]).toMatchObject({ state: 'offline' });
   });
 });
