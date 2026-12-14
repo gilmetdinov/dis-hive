@@ -1,0 +1,5 @@
+{"type":"user","sessionId":"11111111-1111-4111-8111-111111111111","cwd":"/home/user/code/api","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Разберись с лимитами API"}]}}
+{"type":"assistant","timestamp":"2026-12-01T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Смотрю middleware"}]}}
+{"type":"user","timestamp":"2026-12-01T10:01:00Z","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-12-01T10:01:05Z"}
+{"type":"user","timestamp":"2026-12-01T10:02:00Z","message":{"role":"user","content":[{"type":"text","text":"Добавь тесты"}]}}
