@@ -64,6 +64,7 @@ async function saveBody(
     response.body as import('node:stream/web').ReadableStream<Uint8Array>,
   );
   const part = `${path}.part`;
+  const file = createWriteStream(part, { mode: 0o600 });
   try {
     await pipeline(
       counted,
@@ -74,12 +75,14 @@ async function saveBody(
           yield chunk;
         }
       },
-      createWriteStream(part, { mode: 0o600 }),
+      file,
       { signal },
     );
     renameSync(part, path);
     return total;
   } catch (error) {
+    // Оборванный поток может создать файл уже после удаления — сначала дождаться его закрытия.
+    if (!file.closed) await new Promise<void>((done) => file.once('close', () => done()));
     rmSync(part, { force: true });
     throw error;
   }
