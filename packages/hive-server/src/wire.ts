@@ -42,6 +42,11 @@ export const agentDeclSchema = z.object({
   attach: z.boolean().default(false),
   /** Постоянный агент (отдел из реестра): остаётся в офисе и не в сети — с кнопкой перезапуска. */
   persistent: z.boolean().default(false),
+  /**
+   * Метка процесса сессии (случайная при каждом запуске плагина). Hub сверяет её с той, что была
+   * у вопроса или разрешения: другая метка — спрашивавшей сессии уже нет. Старые клиенты не шлют.
+   */
+  session: z.string().min(1).max(64).optional(),
 });
 export type AgentDecl = z.infer<typeof agentDeclSchema>;
 
@@ -225,6 +230,41 @@ export type HostInfo = z.infer<typeof hostInfoSchema>;
 /** Сервис запуска умеет закрывать отдел сам (сессии, реестр, worktree). */
 export const FEATURE_CLOSE_DEPT = 'close_dept';
 
+/**
+ * Квитанции о доставке. Hub держит письмо, ответ и вердикт у себя (и на диске), пока клиент не
+ * пришлёт `got` с его id; после обрыва и переподключения шлёт заново тот же id. Клиент повтор
+ * узнаёт по id и агенту не показывает (`Receipts`): письмо не теряется и не задваивается.
+ */
+export const FEATURE_RECEIPTS = 'receipts';
+
+/** Сколько последних id помнит клиент для отсева повторов. */
+const RECEIPTS_SEEN = 2000;
+
+/** Сторона клиента: что уже получено (повтор после обрыва — не показывать) и что подтвердить. */
+export class Receipts {
+  private readonly seen = new Set<string>();
+
+  /** Первый раз видим это письмо: `true` — показать агенту; `false` — повтор. */
+  fresh(agent: string, id: string): boolean {
+    const key = `${agent}/${id}`;
+    if (this.seen.has(key)) return false;
+    this.seen.add(key);
+    if (this.seen.size > RECEIPTS_SEEN) {
+      const oldest = this.seen.values().next().value;
+      if (oldest !== undefined) this.seen.delete(oldest);
+    }
+    return true;
+  }
+}
+
+/** Id сообщения Hub, на которое нужна квитанция (`deliver`, `answer`, `verdict`). */
+export function receiptId(msg: ServerMessage): { agent: string; id: string } | undefined {
+  if (msg.t === 'deliver') return { agent: msg.agent, id: msg.msg.id };
+  if ((msg.t === 'answer' || msg.t === 'verdict') && msg.id)
+    return { agent: msg.agent, id: msg.id };
+  return undefined;
+}
+
 /** Почему отдел закрывается. */
 export const closeReasonSchema = z.enum([
   'goal_done',
@@ -295,10 +335,12 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('hello'),
     v: z.literal(WIRE_VERSION),
-    token: z.string().min(16),
+    token: z.string().min(16).max(256),
     agents: z.array(agentDeclSchema).max(50),
     /** Подключение — сервис запуска сессий на компьютере владельца (без своих агентов). */
     host: hostInfoSchema.optional(),
+    /** Что клиент умеет сверх v1 (`receipts`); старый Hub поле отбрасывает. */
+    features: z.array(z.string().max(40)).max(20).optional(),
   }),
   z.object({
     t: z.literal('post'),
@@ -447,6 +489,15 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
+  /**
+   * Квитанция: письма (`deliver`), ответы (`answer`) и вердикты (`verdict`) с этими id получены.
+   * Шлёт только клиент, которому Hub в `welcome` объявил `receipts`.
+   */
+  z.object({
+    t: z.literal('got'),
+    agent: agentNameSchema,
+    ids: z.array(z.string().min(1).max(100)).min(1).max(100),
+  }),
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
@@ -503,11 +554,14 @@ export type ServerMessage =
       agents: string[];
       /** Язык сервера: на нём пишем людям в Discord, в документах и голосом. */
       lang?: Language;
+      /** Что Hub умеет сверх v1 (`receipts`): клиент включает это, только увидев здесь. */
+      features?: string[];
     }
   /** Язык сервера сменили. */
   | { t: 'lang'; lang: Language }
   | { t: 'deliver'; agent: string; msg: DeliveredMessage }
-  | { t: 'answer'; agent: string; askId: string; answer: string; author: string }
+  /** `id` — для квитанции и защиты от повтора (нет у старого Hub). */
+  | { t: 'answer'; agent: string; askId: string; answer: string; author: string; id?: string }
   | { t: 'list'; reqId: string; agents: AgentListing[] }
   | { t: 'stop'; agent: string; scope: 'project' | 'session'; by: string }
   | {
@@ -525,7 +579,15 @@ export type ServerMessage =
       archived: string[];
       failed: Array<{ id: string; error: string }>;
     }
-  | { t: 'verdict'; agent: string; requestId: string; behavior: 'allow' | 'deny'; by: string }
+  | {
+      t: 'verdict';
+      agent: string;
+      requestId: string;
+      behavior: 'allow' | 'deny';
+      by: string;
+      /** `id` — для квитанции и защиты от повтора (нет у старого Hub). */
+      id?: string;
+    }
   | {
       t: 'ack';
       of: 'post' | 'ask' | 'send' | 'note' | 'permission' | 'review' | 'grant' | 'goal';

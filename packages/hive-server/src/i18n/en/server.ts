@@ -83,9 +83,9 @@ export const project: typeof ruProject = {
   inviteText: (project: string, name: string, url: string, token: string) =>
     [
       `Invite for **${name}** to project **${project}**. Forward this whole message (the token is shown once):`,
-      'Unpack the dis-hive-plugin archive and run this in its folder (pick any agent name in latin letters):',
+      'Unpack the dis-hive-plugin archive and run this in its folder (pick any agent name in latin letters). The token goes through stdin, so it never shows up in the process list:',
       '```',
-      `node dis-hive-mcp.mjs --setup ${url} ${token} --agent agent-name`,
+      `echo ${token} | node dis-hive-mcp.mjs --setup ${url} --agent agent-name`,
       '```',
       'Then follow step 3 of the README in the archive (Codex or Claude Code).',
     ].join('\n'),

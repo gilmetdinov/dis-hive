@@ -86,8 +86,14 @@ export async function onMessage(ctx: HubCtx, message: Message): Promise<void> {
       }`.slice(0, 90),
     });
     threadId = thread.id;
-    if (result.targets.length === 1 && result.targets[0])
-      rememberThreadAgent(ctx, thread.id, { project: project.id, agent: result.targets[0] });
+    const only =
+      result.targets.length === 1 ? project.agents.get(result.targets[0] ?? '') : undefined;
+    if (only)
+      rememberThreadAgent(ctx, thread.id, {
+        project: project.id,
+        agent: only.name,
+        owner: only.ownerId,
+      });
   }
 
   const offline: string[] = [];

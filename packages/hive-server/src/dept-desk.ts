@@ -25,6 +25,7 @@ import {
 import { teamOf } from './goals.js';
 import type { Messages } from './i18n/index.js';
 import type { Store } from './store.js';
+import { background, safely } from './process-guard.js';
 import {
   FEATURE_CLOSE_DEPT,
   type CloseReason,
@@ -76,9 +77,13 @@ export class DeptDesk {
 
   /** Таймеры: закрытия доводятся раз в 15 с, сверка — когда все переподключились и раз в SWEEP_MS. */
   start(): void {
-    setInterval(() => void this.closer.tick(), 15_000).unref();
-    setTimeout(() => this.deptSweep(), SETTLE_MS + 30_000).unref();
-    setInterval(() => this.deptSweep(), SWEEP_MS).unref();
+    // Сбой одного прохода не должен ронять Hub и не отменяет следующих.
+    const log = (event: string, data?: Record<string, unknown>) => this.hub.log(event, data);
+    const tick = safely(log, 'closure_error', () => this.closer.tick());
+    const sweep = safely(log, 'dept_sweep_error', () => this.deptSweep());
+    setInterval(tick, 15_000).unref();
+    setTimeout(sweep, SETTLE_MS + 30_000).unref();
+    setInterval(sweep, SWEEP_MS).unref();
   }
 
   /** Закрыть отдел (или часть сотрудников): единая точка для всех причин. */
@@ -564,6 +569,6 @@ export class DeptDesk {
           order.reason,
         );
     }
-    void this.closer.tick();
+    background((event, data) => this.hub.log(event, data), 'closure_error', this.closer.tick());
   }
 }

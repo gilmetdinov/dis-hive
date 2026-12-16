@@ -2,11 +2,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChannelType, Events } from 'discord.js';
-import { WebSocket } from 'ws';
+import { WebSocket, type WebSocketServer } from 'ws';
 import { expect, vi } from 'vitest';
 import { Hub } from '../../src/hub';
+import type { HubCtx } from '../../src/hub-ctx';
+import { stopSaving } from '../../src/volatile';
 import { messages, type Language } from '../../src/i18n';
 import { Store, type MemberRole } from '../../src/store';
+import type { WsLimits } from '../../src/ws-limits';
 import {
   FakeClient,
   FakeGuild,
@@ -35,8 +38,8 @@ export class Peer {
     });
   }
 
-  static async open(port: number): Promise<Peer> {
-    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+  static async open(port: number, headers?: Record<string, string>): Promise<Peer> {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers });
     await new Promise<void>((resolve, reject) => {
       ws.once('open', resolve);
       ws.once('error', reject);
@@ -90,6 +93,7 @@ export interface Harness {
     token: string,
     agents: Array<Record<string, unknown>>,
     host?: Record<string, unknown>,
+    headers?: Record<string, string>,
   ): Promise<Peer>;
   button(customId: string, userId: string, message: FakeMessage): FakeInteraction;
   modal(customId: string, userId: string, fields: Record<string, string>): FakeInteraction;
@@ -103,11 +107,23 @@ export interface Harness {
   /** Все сообщения канала и его тредов (кроме отправленных до вызова — их тоже видно). */
   texts(channel: FakeChannel): string[];
   state(): string;
+  /**
+   * Перезапуск Hub на том же каталоге данных и том же «Discord»: старый останавливается (`stop()`)
+   * или падает (`crash` — без сброса на диск и без корректного закрытия), новый поднимается.
+   * Подключения агентов рвутся — тесты подключаются заново (`connect`).
+   */
+  restart(options?: { crash?: boolean }): Promise<void>;
   stop(): Promise<void>;
 }
 
 export interface HarnessOptions {
   language?: Language;
+  /** Пределы соединений Hub (по умолчанию — боевые). */
+  limits?: Partial<WsLimits>;
+  /** Паузы повторов запуска (по умолчанию боевые: секунды). */
+  retry?: { baseMs?: number; maxMs?: number; jitter?: number };
+  /** Свой клиент Discord (проверки запуска: отказы входа и готовности). */
+  makeClient?: (guild: FakeGuild) => FakeClient;
 }
 
 /** Hub на поддельном Discord и настоящем локальном WebSocket (порт 0), данные — во временном каталоге. */
@@ -137,7 +153,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     operator: guild.member(OPERATOR, 'Operator', [operatorRole]),
     stranger: guild.member(STRANGER, 'Stranger'),
   };
-  const client = new FakeClient(guild);
+  const client = options.makeClient?.(guild) ?? new FakeClient(guild);
 
   const tokens = {
     owner: store.issue({
@@ -154,20 +170,26 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     }),
   };
 
-  const events: Harness['events'] = [];
-  const hub = new Hub({
-    token: 'discord-token',
-    guildId: guild.id,
-    projects: [PROJECT],
-    port: 0,
-    stateFile,
-    publicUrl: () => 'wss://hive.example/ws',
-    log: (event, data) => events.push({ event, ...(data ? { data } : {}) }),
-    clientFactory: () => client.asClient(),
-  });
-  await hub.start();
-  const listening = events.find((e) => e.event === 'listening');
-  const port = Number(listening?.data?.port);
+  const launch = async (client: FakeClient) => {
+    const events: Harness['events'] = [];
+    const hub = new Hub(
+      {
+        token: 'discord-token',
+        guildId: guild.id,
+        projects: [PROJECT],
+        port: 0,
+        stateFile,
+        publicUrl: () => 'wss://hive.example/ws',
+        log: (event, data) => events.push({ event, ...(data ? { data } : {}) }),
+        clientFactory: () => client.asClient(),
+      },
+      { limits: options.limits ?? {}, ...(options.retry ? { retry: options.retry } : {}) },
+    );
+    await hub.start();
+    const listening = events.find((e) => e.event === 'listening');
+    return { hub, events, port: Number(listening?.data?.port) };
+  };
+  const { hub, events, port } = await launch(client);
   await vi.waitFor(() => expect(events.some((e) => e.event === 'ready')).toBe(true), {
     timeout: 4000,
     interval: 15,
@@ -185,8 +207,8 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     members,
     tokens,
     peers,
-    async connect(token, agents, host) {
-      const peer = await Peer.open(port);
+    async connect(token, agents, host, headers) {
+      const peer = await Peer.open(harness.port, headers);
       peers.push(peer);
       peer.send({ t: 'hello', v: 1, token, agents, ...(host ? { host } : {}) });
       return peer;
@@ -200,7 +222,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         message,
       );
       interaction.customId = customId;
-      client.emit(Events.InteractionCreate, interaction);
+      harness.client.emit(Events.InteractionCreate, interaction);
       return interaction;
     },
     modal(customId, userId, fields) {
@@ -212,7 +234,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         null,
       ).form(fields);
       interaction.customId = customId;
-      client.emit(Events.InteractionCreate, interaction);
+      harness.client.emit(Events.InteractionCreate, interaction);
       return interaction;
     },
     command(userId, name, parts = {}, channel = channels.work) {
@@ -223,7 +245,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         channel,
         null,
       ).command(name, parts);
-      client.emit(Events.InteractionCreate, interaction);
+      harness.client.emit(Events.InteractionCreate, interaction);
       return interaction;
     },
     human(userId, channel, content) {
@@ -234,7 +256,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       });
       message.member = member ?? null;
       channel.sent.push(message);
-      client.emit(Events.MessageCreate, message);
+      harness.client.emit(Events.MessageCreate, message);
       return message;
     },
     texts(channel) {
@@ -243,9 +265,34 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       );
     },
     state: () => stateFile,
+    async restart(restartOptions = {}) {
+      const old = harness.hub;
+      if (restartOptions.crash) {
+        // Процесс умер: ничего не сброшено на диск, сокеты оборваны, остановки не было.
+        const inside = old as unknown as { ctx: HubCtx; wss?: WebSocketServer };
+        stopSaving(inside.ctx, false);
+        for (const ws of inside.wss?.clients ?? []) ws.terminate();
+        inside.wss?.close();
+        inside.ctx.renamer.stop();
+      } else await old.stop();
+      await vi.waitFor(() => expect(peers.every((p) => p.closed)).toBe(true), {
+        timeout: 4000,
+        interval: 15,
+      });
+      const client = new FakeClient(guild);
+      const next = await launch(client);
+      harness.hub = next.hub;
+      harness.client = client;
+      harness.events = next.events;
+      harness.port = next.port;
+      await vi.waitFor(() => expect(next.events.some((e) => e.event === 'ready')).toBe(true), {
+        timeout: 4000,
+        interval: 15,
+      });
+    },
     async stop() {
       for (const peer of peers) peer.close();
-      await hub.stop();
+      await harness.hub.stop();
       rmSync(dir, { recursive: true, force: true });
     },
   };

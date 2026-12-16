@@ -9,11 +9,11 @@
  *   dis-hive invite --project <id> --user <discordId> --name <имя> [--role operator|reader]
  * Окружение: DISCORD_TOKEN, DISCORD_SERVER_ID; данные — DISHIVE_DATA_DIR (по умолчанию ~/.dis-hive).
  */
-import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -34,6 +34,9 @@ import {
   verifyMatrix,
 } from 'discord';
 import { Hub } from './hub.js';
+import { EXIT_CONFIG, installProcessGuards } from './process-guard.js';
+import { FatalStartupError } from './startup.js';
+import { superviseSelf } from './supervisor.js';
 import { knownChannelNames, messages } from './i18n/index.js';
 import { Store } from './store.js';
 
@@ -74,6 +77,24 @@ if (command !== 'hub' && !project) {
 }
 const dataDir = process.env['DISHIVE_DATA_DIR'] ?? join(homedir(), '.dis-hive');
 const stateFile = join(dataDir, 'hub.json');
+
+// Hub живёт под присмотром: упал — поднимается с нарастающей паузой (иначе после сбоя его не поднимет
+// никто: tmux и launchd запускают его один раз). Присмотрщик запускает этот же файл с DISHIVE_SUPERVISED=1;
+// туннель держит он же, чтобы адрес переживал перезапуск Hub.
+if (command === 'hub' && process.env['DISHIVE_SUPERVISED'] !== '1') {
+  if (process.argv.includes('--no-supervisor')) {
+    if (process.argv.includes('--tunnel')) {
+      console.error('--tunnel needs the supervisor: drop --no-supervisor');
+      process.exit(2);
+    }
+  } else {
+    await superviseSelf({
+      label: 'dis-hive-hub',
+      args: process.argv.slice(2).filter((a) => a !== '--tunnel'),
+      ...(process.argv.includes('--tunnel') ? { tunnelPort: Number(arg('--port') ?? '8790') } : {}),
+    });
+  }
+}
 
 // Миграция: раньше было по файлу на проект (<id>.json) — приглашения и проекты переносятся в hub.json.
 {
@@ -148,8 +169,10 @@ if (command === 'connect') {
   config['hubUrl'] ??= 'ws://127.0.0.1:8790';
   if (arg('--agent')) config['agent'] = arg('--agent');
   if (arg('--role')) config['role'] = arg('--role');
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  // mode действует только при создании: у файла, оставшегося от прежней версии, права могли быть шире.
+  chmodSync(configFile, 0o600);
   const server = resolve(
     dirname(fileURLToPath(import.meta.url)),
     '../../plugin/dist/dis-hive-mcp.mjs',
@@ -230,13 +253,16 @@ if (command === 'invite') {
 
 if (command === 'hub') {
   const port = Number(arg('--port') ?? '8790');
-  let publicUrl: string | undefined = process.env['DISHIVE_PUBLIC_URL'];
+  const publicUrl: string | undefined = process.env['DISHIVE_PUBLIC_URL'];
+  const log = (event: string, data?: Record<string, unknown>) =>
+    console.log(JSON.stringify({ at: new Date().toISOString(), event, ...data }));
   const hub = new Hub({
     token: need('DISCORD_TOKEN'),
     guildId: need('DISCORD_SERVER_ID'),
     projects,
     port,
     stateFile,
+    log,
     publicUrl: () => publicUrl ?? `ws://127.0.0.1:${port}`,
     // Голос: локальные whisper-server (8791) и tts-server (8792); DISHIVE_VOICE=off — без голоса.
     ...(process.env['DISHIVE_VOICE'] === 'off'
@@ -249,37 +275,19 @@ if (command === 'hub') {
           },
         }),
   });
-  await hub.start();
-  if (process.argv.includes('--tunnel')) {
-    // Cloudflare quick tunnel: временный https-адрес без аккаунта; Hub доступен только по токену.
-    const tunnel = spawn(
-      'cloudflared',
-      ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`],
-      {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
-    const onData = (chunk: Buffer) => {
-      const match = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(chunk.toString());
-      if (match && !publicUrl) {
-        publicUrl = match[0].replace('https://', 'wss://');
-        console.log(
-          JSON.stringify({ at: new Date().toISOString(), event: 'tunnel', url: publicUrl }),
-        );
-      }
-    };
-    tunnel.stdout.on('data', onData);
-    tunnel.stderr.on('data', onData);
-    tunnel.on('exit', (code) => {
-      console.error(`cloudflared exited (${code}); Hub keeps running locally`);
-      publicUrl = undefined;
-    });
-    const stopAll = () => {
-      tunnel.kill();
-      void hub.stop().then(() => process.exit(0));
-    };
-    process.on('SIGINT', stopAll);
-    process.on('SIGTERM', stopAll);
+  // Необработанный reject — в лог, непойманное исключение и SIGTERM/SIGINT — сохранить состояние и выйти.
+  const guards = installProcessGuards({ log, stop: () => hub.stop() });
+  const fatal = (error: FatalStartupError) => {
+    // Повторный запуск ничего не изменит: человеку нужно исправить настройку (присмотрщик не перезапускает).
+    console.error(`dis-hive: ${error.message}`);
+    return guards.shutdown(EXIT_CONFIG, 'configuration error');
+  };
+  hub.onFatal = (error) => void fatal(error);
+  try {
+    await hub.start();
+  } catch (error) {
+    if (!(error instanceof FatalStartupError)) throw error;
+    await fatal(error);
   }
 } else if (command !== 'setup' && command !== 'invite') {
   console.error(

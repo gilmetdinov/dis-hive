@@ -16,18 +16,21 @@ import type { Messages } from './i18n/index.js';
 import type { ClientMessage } from './wire.js';
 import { audit, postAs, webhook } from './discord-io.js';
 import {
+  agentChanged,
   docVersionOf,
   forgetReview,
+  rememberClosed,
   rememberDocVersion,
   rememberReview,
   rememberThreadAgent,
   reviewOf,
 } from './volatile.js';
 import { scheduleOffice } from './office-board.js';
-import { agentFor } from './roster.js';
+import { checkRef } from './roster.js';
+import { closeForGone, explainClosed } from './card-closing.js';
 import { deliver } from './delivery.js';
 import type { AgentEntry, Project } from './hub-types.js';
-import type { HubCtx } from './hub-ctx.js';
+import type { HubCtx, ReviewRef } from './hub-ctx.js';
 
 export async function publishDoc(
   ctx: HubCtx,
@@ -65,13 +68,19 @@ export async function publishDoc(
   const thread = await docs.threads
     .create({ name: ctx.t.docs.threadName(msg.title).slice(0, 90), startMessage: sent.id })
     .catch(() => undefined);
-  if (thread) rememberThreadAgent(ctx, thread.id, { project: project.id, agent: agent.name });
+  if (thread)
+    rememberThreadAgent(ctx, thread.id, {
+      project: project.id,
+      agent: agent.name,
+      owner: agent.ownerId,
+    });
   // Новая версия того же документа — старой ставим «устарел».
   const versionKey = `${project.id}/${agent.name}/${msg.title.toLowerCase()}`;
   const previous = docVersionOf(ctx, versionKey);
   rememberDocVersion(ctx, versionKey, sent.id);
   if (previous) void setDocStatus(ctx, project, previous, 'old');
   agent.docs = [...(agent.docs ?? []).filter((id) => id !== previous), sent.id].slice(-10);
+  agentChanged(ctx);
   const work = project.channels.work;
   if (work) await postAs(ctx, agent, ctx.t.docs.chatLine(msg.title, sent.url), { channel: work });
   ctx.log('doc', { project: project.id, agent: agent.name, files: files.length });
@@ -123,9 +132,9 @@ export async function requestReview(
   });
   const docs = [...new Set([...linked, ...(agent.docs ?? [])])].slice(0, 10);
   delete agent.docs;
-  rememberReview(ctx, key, { project: project.id, agent: agent.name, docs });
-  for (const id of docs) void setDocStatus(ctx, project, id, 'review');
   agent.review = key;
+  rememberReview(ctx, key, { project: project.id, agent: agent.name, owner: agent.ownerId, docs });
+  for (const id of docs) void setDocStatus(ctx, project, id, 'review');
   const links = msg.links.length > 0 ? `\n${msg.links.map((l) => `• ${l}`).join('\n')}` : '';
   await channel.send({
     content: ctx.t.review.card(agent.name, agent.ownerId, `${msg.summary}${links}`).slice(0, 1990),
@@ -159,15 +168,15 @@ export async function requestReview(
 function resolveReview(
   ctx: HubCtx,
   key: string,
+  ref: ReviewRef,
+  agent: AgentEntry,
   verdict: 'ok' | 'redo' | 'no',
   by: { id: string; name: string },
   comment: string,
-): string | undefined {
-  const ref = reviewOf(ctx, key);
-  const agent = agentFor(ctx, ref);
-  if (!ref || !agent) return undefined;
-  forgetReview(ctx, key);
+): string {
   if (agent.review === key) delete agent.review;
+  forgetReview(ctx, key);
+  rememberClosed(ctx, key, { why: 'answered', agent: agent.name, by: by.name });
   const note = comment ? ` ${comment}` : '';
   const text = {
     ok: `✅ Review: the owner accepted the work.${note}`,
@@ -191,35 +200,60 @@ function resolveReview(
   return ctx.t.review.result(ctx.t.review.verdict[verdict], by.name, note);
 }
 
+/** Карточка приёмки и её агент; нет — нажавшему объяснено почему, `undefined`. */
+async function openReview(
+  ctx: HubCtx,
+  interaction: ButtonInteraction | ModalSubmitInteraction,
+  key: string,
+): Promise<{ ref: ReviewRef; agent: AgentEntry } | undefined> {
+  const ref = reviewOf(ctx, key);
+  if (!ref) {
+    await explainClosed(ctx, interaction, key);
+    return undefined;
+  }
+  const check = checkRef(ctx, ref);
+  if ('why' in check) {
+    if (ref.owner && interaction.user.id !== ref.owner) {
+      await interaction.reply({
+        content: ctx.t.common.reviewOwner(`<@${ref.owner}>`),
+        flags: MessageFlags.Ephemeral,
+      });
+      return undefined;
+    }
+    forgetReview(ctx, key);
+    await closeForGone(ctx, interaction, key, ref.agent, check.why);
+    return undefined;
+  }
+  if (interaction.user.id !== check.agent.ownerId) {
+    await interaction.reply({
+      content: ctx.t.common.reviewOwner(check.agent.ownerName),
+      flags: MessageFlags.Ephemeral,
+    });
+    return undefined;
+  }
+  return { ref, agent: check.agent };
+}
+
 export async function onReviewButton(
   ctx: HubCtx,
   interaction: ButtonInteraction,
   key: string,
   verdict: string,
 ) {
-  const ref = reviewOf(ctx, key);
-  const agent = agentFor(ctx, ref);
-  if (!ref || !agent) {
-    await interaction.reply({ content: ctx.t.common.closed, flags: MessageFlags.Ephemeral });
-    return;
-  }
-  if (interaction.user.id !== agent.ownerId) {
-    await interaction.reply({
-      content: ctx.t.common.reviewOwner(agent.ownerName),
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
+  const open = await openReview(ctx, interaction, key);
+  if (!open) return;
   if (verdict === 'ok') {
     const result = resolveReview(
       ctx,
       key,
+      open.ref,
+      open.agent,
       'ok',
       { id: interaction.user.id, name: interaction.user.username },
       '',
     );
     await interaction.update({
-      content: `${interaction.message.content}\n\n${result ?? ''}`.slice(0, 1990),
+      content: `${interaction.message.content}\n\n${result}`.slice(0, 1990),
       components: [],
     });
     return;
@@ -246,17 +280,17 @@ export async function onReviewForm(
   key: string,
   verdict: 'redo' | 'no',
 ): Promise<void> {
+  const open = await openReview(ctx, interaction, key);
+  if (!open) return;
   const result = resolveReview(
     ctx,
     key,
+    open.ref,
+    open.agent,
     verdict,
     { id: interaction.user.id, name: interaction.user.username },
     interaction.fields.getTextInputValue('comment').trim(),
   );
-  if (!result) {
-    await interaction.reply({ content: ctx.t.common.closed, flags: MessageFlags.Ephemeral });
-    return;
-  }
   if (interaction.isFromMessage())
     await interaction.update({
       content: `${interaction.message.content}\n\n${result}`.slice(0, 1990),

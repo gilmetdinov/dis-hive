@@ -234,7 +234,11 @@ export class VoiceRoom {
         void Promise.race([
           entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
           entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-        ]).catch(() => connection.rejoin());
+        ])
+          .catch(() => connection.rejoin())
+          .catch((error: unknown) =>
+            this.options.log('voice_rejoin_error', { error: String(error) }),
+          );
       }
       if (from.status !== to.status)
         this.options.log('voice_state', { from: from.status, to: to.status });

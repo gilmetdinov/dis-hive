@@ -2,51 +2,73 @@
 import type { Client, Guild, Message, TextChannel, Webhook } from 'discord.js';
 import type { WebSocket } from 'ws';
 import type { DeptDesk } from './dept-desk.js';
-import type {
-  AgentRef,
-  BoundedMap,
-  Connection,
-  ControlResult,
-  HubOptions,
-  Project,
-} from './hub-types.js';
+import type { AgentRef, Connection, ControlResult, HubOptions, Project } from './hub-types.js';
 import type { Language, Messages } from './i18n/index.js';
 import type { PersonUsage } from './limits.js';
 import type { ChannelRenamer } from './rename.js';
 import type { Store } from './store.js';
 import type { TrafficMeter } from './traffic.js';
 import type { VoiceRoom } from './voice.js';
+import type { TimedMap } from './volatile.js';
 
 /** Карточка приёмки: чья сдача и какие документы к ней относятся. */
 export type ReviewRef = AgentRef & { docs?: string[] };
 /** Предложение супер-гранта от лида. */
 export type GoalProposal = AgentRef & { title: string; summary: string; budgetPct: number };
-/** Вопрос агента человеку с вариантами-кнопками. */
-export type AskRef = AgentRef & { options: string[]; askId: string };
-/** Запрос разрешения у человека. */
-export type PermissionRef = AgentRef & { requestId: string; tool: string };
+/** Где карточка в Discord: чтобы поправить её позже (спросили заново, сессия завершилась). */
+interface CardPlace {
+  channelId?: string;
+  messageId?: string;
+  /** Метка процесса спросившей сессии (`AgentDecl.session`). */
+  session?: string;
+}
+/** Вопрос агента человеку с вариантами-кнопками. `question` — отпечаток вопроса, не текст. */
+export type AskRef = AgentRef & CardPlace & { options: string[]; askId: string; question?: string };
+/** Запрос разрешения у человека. `fingerprint` — отпечаток запроса (инструмент, описание). */
+export type PermissionRef = AgentRef &
+  CardPlace & { requestId: string; tool: string; fingerprint?: string };
+/** Карточка закрыта: почему — чтобы нажавшему позже сказать причину, а не «уже закрыто». */
+export interface ClosedCard {
+  why: 'answered' | 'superseded' | 'gone' | 'owner';
+  agent: string;
+  /** Кто ответил (`answered`). */
+  by?: string;
+  /** Ссылка на новую карточку (`superseded`). */
+  link?: string;
+}
 
 /**
- * Состояние, которое живёт только в памяти и после рестарта теряется: связи сообщений с агентами и
- * тредами, карточки с вопросами, разрешениями, приёмкой и предложениями задач. Владелец —
- * `volatile.ts`: остальные модули ходят через его функции, поэтому сохранение на диск делается
- * в одном месте.
+ * Оперативное состояние Hub: связи сообщений с агентами и тредами, карточки с вопросами,
+ * разрешениями, приёмкой и предложениями задач. Владелец — `volatile.ts`: остальные модули ходят
+ * через его функции, а он же сохраняет это (вместе с почтой и карточками агентов) на диск и
+ * поднимает после рестарта.
  */
 export interface Volatile {
   /** Сообщение вебхука → агент (ответ человека reply'ем уходит ему). */
-  messageAgent: BoundedMap<AgentRef>;
+  messageAgent: TimedMap<AgentRef>;
   /** Тред → агент, за которым он закреплён. */
-  threadAgent: BoundedMap<AgentRef>;
+  threadAgent: TimedMap<AgentRef>;
   /** Сообщение людей, доставленное агенту → тред, где на него отвечать. */
-  messageThread: BoundedMap<string>;
+  messageThread: TimedMap<string>;
   /** Карточки приёмки: ключ → агент. */
-  reviews: BoundedMap<ReviewRef>;
+  reviews: TimedMap<ReviewRef>;
   /** Последняя версия документа: проект/агент/название → id сообщения (старой ставим 🗄). */
-  docVersions: BoundedMap<string>;
+  docVersions: TimedMap<string>;
   /** Предложения супер-гранта от лида: ключ → задача на утверждение. */
-  goalProposals: BoundedMap<GoalProposal>;
-  asks: BoundedMap<AskRef>;
-  permissions: BoundedMap<PermissionRef>;
+  goalProposals: TimedMap<GoalProposal>;
+  asks: TimedMap<AskRef>;
+  permissions: TimedMap<PermissionRef>;
+  /** Закрытые карточки (вопросы, разрешения, приёмка, предложения): ключ → почему. */
+  closed: TimedMap<ClosedCard>;
+  /** Запись на диск: файл, отложенная запись, последнее записанное. */
+  saver: {
+    file: string;
+    timer?: NodeJS.Timeout;
+    /** Последний записанный текст: без изменений файл не переписываем. */
+    written?: string;
+    /** Hub остановлен (или упал в тесте): больше не пишем — файл уже может читать новый Hub. */
+    stopped: boolean;
+  };
 }
 
 /** Канал «лимиты»: панель лимитов подписок (владелец — `limits-panel.ts`). */
@@ -71,7 +93,7 @@ export interface VoiceState {
 }
 
 /** Карточка вопроса сессии, которая ещё не подключилась (владелец — `alerts.ts`). */
-interface HostAlert {
+export interface HostAlert {
   id: string;
   key: string;
   goneAt?: number;

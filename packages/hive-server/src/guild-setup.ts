@@ -25,16 +25,23 @@ import { recheckVoice } from './voice-session.js';
 import { KINDS, type Project } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
+/** Контексты, у которых уже заведена уборка ролей. */
+const sweeping = new WeakSet<HubCtx>();
+
 export async function onReady(ctx: HubCtx): Promise<void> {
   const guild = await ctx.client.guilds.fetch(ctx.options.guildId);
   ctx.guild = guild;
   await migrateLayout(ctx).catch((error) => ctx.log('migrate_error', { error: String(error) }));
   await tidyRoles(ctx, false).catch((error) => ctx.log('roles_error', { error: String(error) }));
-  // Роли отделов — когда агенты успели переподключиться, затем раз в час.
-  const sweep = () =>
-    void tidyRoles(ctx, true).catch((error) => ctx.log('roles_error', { error: String(error) }));
-  setTimeout(sweep, 10 * 60_000).unref();
-  setInterval(sweep, 60 * 60_000).unref();
+  // Роли отделов — когда агенты успели переподключиться, затем раз в час. Запуск может идти
+  // повторно (временный сбой Discord при готовности) — таймеры заводим один раз.
+  if (!sweeping.has(ctx)) {
+    sweeping.add(ctx);
+    const sweep = () =>
+      void tidyRoles(ctx, true).catch((error) => ctx.log('roles_error', { error: String(error) }));
+    setTimeout(sweep, 10 * 60_000).unref();
+    setInterval(sweep, 60 * 60_000).unref();
+  }
   for (const project of [...ctx.projects.values()]) {
     await loadChannels(ctx, project);
     if (!project.channels.work) {

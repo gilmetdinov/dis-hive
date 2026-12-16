@@ -10,7 +10,7 @@ import {
 } from './config.js';
 import { write } from './stdio.js';
 import { STUDIO_TOOLS, TOOLS, instructions } from './tools-schema.js';
-import { connect, sendHub } from './hub-link.js';
+import { askPermission, connect } from './hub-link.js';
 import { callTool, text } from './tool-handlers.js';
 import { reportStatus } from './status.js';
 
@@ -89,14 +89,15 @@ async function handle(message: Json): Promise<void> {
   }
   if (method === 'notifications/claude/channel/permission_request') {
     // Claude Code (auto mode) всё-таки спросил разрешение — карточка ✅/🛑 владельцу в Discord.
-    void sendHub({
+    // Ждёт он вердикта сколько угодно: запрос держим, пока вердикт не придёт (и после обрыва).
+    askPermission({
       t: 'permission',
       agent: state.agentName,
       requestId: String(params['request_id'] ?? ''),
       tool: String(params['tool_name'] ?? 'tool').slice(0, 100),
       description: String(params['description'] ?? '').slice(0, 1000),
       preview: String(params['input_preview'] ?? '').slice(0, 1500),
-    }).catch((error: unknown) => log(`permission: ${String(error)}`));
+    });
     return;
   }
   if (method === 'ping') {

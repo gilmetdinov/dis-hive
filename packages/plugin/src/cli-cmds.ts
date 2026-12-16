@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { type ServerMessage } from 'hive-server/wire';
+import { checkHubUrl } from 'hive-server/hub-url';
 import { recapHook } from 'hive-server/recap';
 import { recordClaudeStatusline, statuslineText } from 'hive-server/usage';
 import { readRegistry, sessionAlive } from 'hive-server/sessions';
@@ -78,71 +79,185 @@ export function recap(): void {
   });
 }
 
-export function setup(argv: string[]): void {
-  const [url, token] = argv;
-  const flag = (name: string) => {
-    const index = argv.indexOf(name);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  if (!url || !token || !/^wss?:\/\//.test(url)) {
-    console.error(
-      'usage: node dis-hive-mcp.mjs --setup <wss://hub-address> <token> [--agent name] [--role department] [--open]',
-    );
-    process.exit(2);
+const SETUP_USAGE =
+  'usage: node dis-hive-mcp.mjs --setup <wss://hub-address> [--agent name] [--role department] [--open]\n' +
+  'The token is read from the DISHIVE_TOKEN environment variable or from stdin, e.g.\n' +
+  '  echo dh_YOURTOKEN | node dis-hive-mcp.mjs --setup wss://hub-address --agent name\n' +
+  '(run without a pipe in a terminal, it asks for the token with hidden input).';
+
+export interface SetupArgs {
+  url: string;
+  agent?: string;
+  role?: string;
+  open: boolean;
+}
+
+/** Разбор `--setup`: адрес и флаги; токен в командной строке не принимаем (его видно в списке процессов). */
+export function parseSetupArgs(argv: string[]): SetupArgs {
+  const out: SetupArgs = { url: '', open: false };
+  let url: string | undefined;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i] ?? '';
+    if (arg === '--open') out.open = true;
+    else if (arg === '--agent' || arg === '--role') {
+      const value = argv[(i += 1)];
+      if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value\n${SETUP_USAGE}`);
+      if (arg === '--agent') out.agent = value.toLowerCase();
+      else out.role = value.toLowerCase();
+    } else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}\n${SETUP_USAGE}`);
+    else if (url === undefined) url = arg;
+    else
+      throw new Error(
+        'The token must not be passed on the command line: it would be visible to every user in the process list. ' +
+          `Pass it through stdin or the DISHIVE_TOKEN environment variable.\n${SETUP_USAGE}`,
+      );
   }
-  const config: FileConfig = { hubUrl: url, token };
-  const agent = flag('--agent');
-  const role = flag('--role');
-  if (agent) config.agent = agent.toLowerCase();
-  if (role) config.role = role.toLowerCase();
-  if (argv.includes('--open')) {
+  if (!url) throw new Error(`the Hub address is missing\n${SETUP_USAGE}`);
+  out.url = checkHubUrl(url);
+  return out;
+}
+
+export interface SetupIo {
+  env: NodeJS.ProcessEnv;
+  stdin: NodeJS.ReadStream;
+  /** Куда писать подсказку при вводе токена в терминале. */
+  prompt: (text: string) => void;
+  configFile: string;
+  /** Проверка Hub; в тестах подменяется. */
+  check: (url: string, token: string) => Promise<number>;
+}
+
+/** Токен: переменная DISHIVE_TOKEN, иначе stdin (из канала — целиком; из терминала — скрытым вводом). */
+export async function readToken(io: Pick<SetupIo, 'env' | 'stdin' | 'prompt'>): Promise<string> {
+  const fromEnv = io.env['DISHIVE_TOKEN']?.trim();
+  if (fromEnv) return fromEnv;
+  const { stdin } = io;
+  if (stdin.isTTY) {
+    io.prompt('Token (input is hidden): ');
+    return readHidden(stdin, io.prompt);
+  }
+  stdin.setEncoding('utf8');
+  let raw = '';
+  for await (const chunk of stdin) raw += String(chunk);
+  return raw.trim().split(/\s+/)[0] ?? '';
+}
+
+function readHidden(stdin: NodeJS.ReadStream, prompt: (text: string) => void): Promise<string> {
+  return new Promise((resolve) => {
+    let value = '';
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    const onData = (chunk: string) => {
+      for (const char of chunk) {
+        if (char === '\r' || char === '\n' || char === '\u0004') {
+          stdin.setRawMode(false);
+          stdin.pause();
+          stdin.off('data', onData);
+          prompt('\n');
+          resolve(value.trim());
+          return;
+        }
+        if (char === '\u0003') process.exit(130);
+        if (char === '\u007f' || char === '\b') value = value.slice(0, -1);
+        else value += char;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+/** `--setup`: сохранить адрес и токен в `~/.dis-hive/plugin.json` (права 0600) и проверить Hub. Возвращает код выхода. */
+export async function setup(argv: string[], io: Partial<SetupIo> = {}): Promise<number> {
+  const env = io.env ?? process.env;
+  const configFile = io.configFile ?? CONFIG_FILE;
+  let args: SetupArgs;
+  try {
+    args = parseSetupArgs(argv);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  const token = await readToken({
+    env,
+    stdin: io.stdin ?? process.stdin,
+    prompt: io.prompt ?? ((text) => void process.stderr.write(text)),
+  });
+  if (token.length < 16 || token.length > 256) {
+    console.error(`the token is missing or malformed\n${SETUP_USAGE}`);
+    return 2;
+  }
+  const config: FileConfig = { hubUrl: args.url, token };
+  if (args.agent) config.agent = args.agent;
+  if (args.role) config.role = args.role;
+  if (args.open) {
     config.open = true;
     console.warn(
       "dis-hive: --open — other operators of the project will be able to give tasks to your agent. On a Claude/ChatGPT subscription this may violate the provider's terms (accounts are not shared with others); use an API key for shared agents.",
     );
   }
-  mkdirSync(join(homedir(), '.dis-hive'), { recursive: true });
-  writeFileSync(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  console.log(`dis-hive: settings saved to ${CONFIG_FILE}`);
-  void checkHub(url, token);
+  mkdirSync(dirname(configFile), { recursive: true, mode: 0o700 });
+  writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  // mode действует только при создании файла: у уже существующего права могли быть шире.
+  try {
+    chmodSync(configFile, 0o600);
+  } catch {
+    // Windows: права задаются папкой пользователя
+  }
+  console.log(`dis-hive: settings saved to ${configFile}`);
+  return (io.check ?? checkHub)(args.url, token);
 }
 
-/** Проверка из `--setup`: Hub отвечает и принимает токен. */
-async function checkHub(url: string, token: string): Promise<void> {
-  const socket = new WebSocket(url);
-  const timer = setTimeout(() => {
-    console.error('dis-hive: Hub did not answer within 15 s — check the address');
-    process.exit(1);
-  }, 15_000);
-  socket.addEventListener('open', () =>
-    socket.send(
-      JSON.stringify({
-        t: 'hello',
-        v: 1,
-        token,
-        agents: [{ name: 'setup-check', harness: 'other', open: false }],
-      }),
-    ),
-  );
-  socket.addEventListener('message', (event) => {
-    const msg = JSON.parse(String(event.data)) as ServerMessage;
-    if (msg.t === 'welcome') {
-      console.log(
-        `dis-hive: Hub accepted the token — project ${msg.project}, user ${msg.user.name}`,
-      );
+/** Проверка из `--setup`: Hub отвечает и принимает токен. Возвращает код выхода. */
+function checkHub(url: string, token: string): Promise<number> {
+  return new Promise((resolve) => {
+    const socket = new WebSocket(url);
+    const timer = setTimeout(() => {
+      console.error('dis-hive: Hub did not answer within 15 s — check the address');
+      resolve(1);
+    }, 15_000);
+    const done = (code: number) => {
       clearTimeout(timer);
-      socket.close();
-      process.exit(0);
-    }
-  });
-  socket.addEventListener('close', (event) => {
-    if (event.code === 4003) {
-      console.error(`dis-hive: Hub rejected the token (${event.reason})`);
-      process.exit(1);
-    }
-  });
-  socket.addEventListener('error', () => {
-    console.error(`dis-hive: cannot reach ${url}`);
-    process.exit(1);
+      try {
+        socket.close();
+      } catch {
+        // уже закрыт
+      }
+      resolve(code);
+    };
+    socket.addEventListener('open', () =>
+      socket.send(
+        JSON.stringify({
+          t: 'hello',
+          v: 1,
+          token,
+          agents: [{ name: 'setup-check', harness: 'other', open: false }],
+        }),
+      ),
+    );
+    socket.addEventListener('message', (event) => {
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(String(event.data)) as ServerMessage;
+      } catch {
+        return;
+      }
+      if (msg.t === 'welcome') {
+        console.log(
+          `dis-hive: Hub accepted the token — project ${msg.project}, user ${msg.user.name}`,
+        );
+        done(0);
+      }
+    });
+    socket.addEventListener('close', (event) => {
+      if (event.code === 4003) {
+        console.error(`dis-hive: Hub rejected the token (${event.reason})`);
+        done(1);
+      }
+    });
+    socket.addEventListener('error', () => {
+      console.error(`dis-hive: cannot reach ${url}`);
+      done(1);
+    });
   });
 }

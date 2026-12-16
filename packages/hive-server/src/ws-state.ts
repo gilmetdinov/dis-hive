@@ -1,7 +1,7 @@
 /** Сообщения подключений о состоянии: статусы агентов, сессии сервиса запуска, закрытие отделов лидом. */
 import type { ClientMessage } from './wire.js';
 import { sessionsUrgent, statusUrgent } from './pacing.js';
-import { send } from './delivery.js';
+import { flushOutbox, send } from './delivery.js';
 import { hostDialogs, syncAlert } from './alerts.js';
 import { scheduleOffice } from './office-board.js';
 import { dropRetired } from './agent-control.js';
@@ -24,10 +24,8 @@ export function onStatus(
     const wasLive = live(agent);
     agent.status = status;
     agent.statusAt = Date.now();
-    // Место рига включилось — отдать то, что ждало в очереди.
-    if (!wasLive && live(agent))
-      for (const queued of agent.queue.splice(0))
-        send(conn, { t: 'deliver', agent: agent.name, msg: queued });
+    // Место рига включилось — отдать то, что ждало в ящике.
+    if (!wasLive && live(agent)) flushOutbox(agent);
     urgent ||= statusUrgent(before, status.state, wasLive, live(agent));
     void syncAlert(ctx, project, agent);
   }

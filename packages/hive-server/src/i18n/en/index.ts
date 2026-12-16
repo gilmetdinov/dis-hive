@@ -7,6 +7,7 @@ import { limits } from './limits.js';
 import { office } from './office.js';
 import { channels, commands, common, language, project, reasons } from './server.js';
 import { codes, voice } from './voice.js';
+import { restore, state } from './restore.js';
 
 /** Английский словарь: тип берётся у русского, поэтому пропущенный ключ или другие параметры не соберутся. */
 export const en: typeof ru = {
@@ -37,4 +38,6 @@ export const en: typeof ru = {
   route,
   voice,
   codes,
+  restore,
+  state,
 };

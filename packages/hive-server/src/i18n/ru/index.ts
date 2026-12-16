@@ -6,6 +6,7 @@ import { limits } from './limits.js';
 import { office } from './office.js';
 import { channels, commands, common, language, project, reasons } from './server.js';
 import { codes, voice } from './voice.js';
+import { restore, state } from './restore.js';
 
 /** Русский словарь — образец: английский обязан повторять его ключи и параметры. */
 export const ru = {
@@ -36,4 +37,6 @@ export const ru = {
   route,
   voice,
   codes,
+  restore,
+  state,
 };

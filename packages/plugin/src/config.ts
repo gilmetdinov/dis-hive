@@ -8,7 +8,8 @@ export const VERSION = '0.1.0';
 
 /**
  * Настройки: переменные окружения важнее файла ~/.dis-hive/plugin.json (%USERPROFILE%\.dis-hive
- * на Windows). Файл пишет `node dis-hive-mcp.mjs --setup <hub-url> <token> [--agent имя] [--role отдел]`,
+ * на Windows). Файл пишет `node dis-hive-mcp.mjs --setup <hub-url> [--agent имя] [--role отдел]`
+ * (токен — через stdin или DISHIVE_TOKEN, не аргументом: аргументы видны в списке процессов),
  * чтобы не возиться с переменными окружения в разных ОС и харнесах.
  */
 export const CONFIG_FILE =

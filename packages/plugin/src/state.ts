@@ -1,4 +1,5 @@
-import { type Harness, type ServerMessage } from 'hive-server/wire';
+import { randomUUID } from 'node:crypto';
+import { Receipts, type Harness, type ServerMessage } from 'hive-server/wire';
 import { type Language } from 'hive-server/i18n';
 
 /**
@@ -20,7 +21,21 @@ export const state = {
   waiters: [] as Array<() => void>,
   /** Ответы Hub на запросы с reqId: list, history, threads. */
   pendingReqs: new Map<string, (msg: ServerMessage) => void>(),
-  pendingAcks: [] as Array<(ack: Extract<ServerMessage, { t: 'ack' }>) => void>,
+  pendingAcks: [] as Array<{
+    resolve: (ack: Extract<ServerMessage, { t: 'ack' }>) => void;
+    reject: (error: Error) => void;
+  }>,
+  /** Метка этого процесса: по ней Hub узнаёт, что вопрос задавала именно эта сессия. */
+  session: randomUUID(),
+  /** Hub подтверждает квитанции (объявил в `welcome`): шлём `got` на письма, ответы и вердикты. */
+  hubReceipts: false,
+  /** Что уже получено: повтор после обрыва агенту не показываем. */
+  receipts: new Receipts(),
+  /**
+   * Запросы разрешения, на которые ещё нет вердикта: после переподключения (в том числе к
+   * перезапущенному Hub) отправляются снова — Hub узнаёт их по id и новую карточку не плодит.
+   */
+  pendingPermissions: new Map<string, { payload: Record<string, unknown>; at: number }>(),
   /** Место OpenRig, в котором мы живём (если живём). */
   rigSeat: undefined as string | undefined,
   mode: 'off' as 'studio' | 'member' | 'off',

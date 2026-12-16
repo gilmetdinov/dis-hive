@@ -11,8 +11,14 @@ import {
 } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
+/**
+ * Имя агента по ссылке из Discord (reply на его сообщение, его тред). Имя теперь у агента другого
+ * человека — ссылка не его: `undefined`.
+ */
 export function agentOf(ref: AgentRef | undefined, project: Project): string | undefined {
-  return ref && ref.project === project.id ? ref.agent : undefined;
+  if (!ref || ref.project !== project.id) return undefined;
+  const now = project.agents.get(ref.agent);
+  return ref.owner && now && now.ownerId !== ref.owner ? undefined : ref.agent;
 }
 
 /** Выключенные агенты человека, которых можно убрать из офиса (кроме лида и мест рига). */
@@ -61,7 +67,23 @@ export function leadOf(ctx: HubCtx, project: Project, ownerId: string): AgentEnt
 }
 
 export function agentFor(ctx: HubCtx, ref: AgentRef | undefined): AgentEntry | undefined {
-  return ref ? ctx.projects.get(ref.project)?.agents.get(ref.agent) : undefined;
+  const check = ref ? checkRef(ctx, ref) : undefined;
+  return check && 'agent' in check ? check.agent : undefined;
+}
+
+/**
+ * Кому принадлежит ссылка карточки: агент, или почему его нет — сессия закрыта (`gone`), имя
+ * занял агент другого человека (`owner`), агент перезапущен и спросившей сессии нет (`session`).
+ */
+export function checkRef(
+  ctx: HubCtx,
+  ref: AgentRef & { session?: string },
+): { agent: AgentEntry } | { why: 'gone' | 'owner' | 'session' } {
+  const agent = ctx.projects.get(ref.project)?.agents.get(ref.agent);
+  if (!agent) return { why: 'gone' };
+  if (ref.owner && agent.ownerId !== ref.owner) return { why: 'owner' };
+  if (ref.session && agent.session && agent.session !== ref.session) return { why: 'session' };
+  return { agent };
 }
 
 /** Сервис запуска человека в проекте (на его компьютере). */

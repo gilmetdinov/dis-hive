@@ -2,19 +2,29 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { ensureMentionableRole } from 'discord';
-import { WIRE_VERSION, parseClientMessage, type ClientMessage } from './wire.js';
-import { listing, send } from './delivery.js';
+import { FEATURE_RECEIPTS, WIRE_VERSION, parseClientMessage, type ClientMessage } from './wire.js';
+import {
+  RateLimiter,
+  clientAddress,
+  matchInvite,
+  messageBytes,
+  raisePayloadLimit,
+  type ClientAddress,
+  type ConnectionGate,
+  type WsLimits,
+} from './ws-limits.js';
+import { flushOutbox, listing, send } from './delivery.js';
+import { enterAgent, onGot } from './agent-entry.js';
+import { onAsk, onPermission } from './questions.js';
 import { forgetAgent, forgetLater, onControlResult } from './agent-control.js';
 import { scheduleOffice } from './office-board.js';
 import {
   onArchive,
-  onAsk,
   onDoc,
   onGoal,
   onGrant,
   onHistory,
   onNote,
-  onPermission,
   onPost,
   onReview,
   onSend,
@@ -25,77 +35,212 @@ import { onUsage } from './limits-panel.js';
 import type { AgentEntry, Connection } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-export function onConnection(ctx: HubCtx, ws: WebSocket, req: IncomingMessage): void {
-  const pending = { alive: true };
-  const timer = setTimeout(() => ws.close(4001, 'no hello'), 10_000);
+/** Закрыть соединение сразу: собеседник не обязан отвечать на закрытие, ждать его мы не будем. */
+function refuse(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    ws.terminate();
+    return;
+  }
+  setTimeout(() => ws.terminate(), 2_000).unref();
+}
+
+function sendError(ws: WebSocket, message: string, fatal = false): void {
+  if (ws.readyState === 1)
+    ws.send(JSON.stringify({ t: 'error', message, ...(fatal ? { fatal } : {}) }));
+}
+
+/** Что Hub узнаёт о входе: принят (место освобождается, пределы после входа) или отвергнут. */
+interface Access {
+  address: ClientAddress;
+  limits: WsLimits;
+  accepted(): void;
+  rejected(): void;
+}
+
+export function onConnection(
+  ctx: HubCtx,
+  ws: WebSocket,
+  req: IncomingMessage,
+  gate: ConnectionGate,
+): void {
+  const address = clientAddress(req);
+  const limits = gate.limits;
+  // Одно сообщение до входа — `hello`; ждём его не дольше helloTimeoutMs и не больше N соединений сразу.
+  const admission = gate.admit(address);
+  if (!admission.ok) {
+    ctx.log('connect_refused', { from: address.key, reason: admission.reason });
+    refuse(ws, 1013, 'try again later');
+    return;
+  }
+  let phase: 'new' | 'authing' | 'ready' = 'new';
+  let limiter: RateLimiter | undefined;
+  let lastNotice = 0;
+  const timer = setTimeout(() => {
+    ctx.log('hello_timeout', { from: address.key });
+    refuse(ws, 4001, 'no hello');
+  }, limits.helloTimeoutMs);
+  const access: Access = {
+    address,
+    limits,
+    accepted() {
+      phase = 'ready';
+      admission.release();
+      gate.recordSuccess(address);
+      limiter = new RateLimiter(limits);
+      if (!raisePayloadLimit(ws, limits.postAuthMaxBytes))
+        ctx.log('payload_limit_unavailable', { limit: limits.preAuthMaxBytes });
+    },
+    rejected() {
+      gate.recordFailure(address);
+    },
+  };
+
   ws.on('pong', () => {
-    pending.alive = true;
     const conn = ctx.connections.get(ws);
     if (conn) conn.alive = true;
   });
-  ws.on('message', (data) => {
-    const parsed = parseClientMessage(data.toString());
-    const conn = ctx.connections.get(ws);
-    if ('error' in parsed) {
-      if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'error', message: parsed.error }));
-      return;
+  // Без обработчика `error` (слишком большой кадр, битый протокол) ws бросает исключение на весь процесс.
+  ws.on('error', (error) => {
+    ctx.log('ws_error', { from: address.key, error: String(error.message).slice(0, 200) });
+    if (phase !== 'ready') gate.recordFailure(address);
+  });
+  ws.on('message', (data, isBinary) => {
+    try {
+      if (phase !== 'ready') {
+        if (phase === 'authing') {
+          refuse(ws, 4001, 'hello first');
+          return;
+        }
+        phase = 'authing';
+        clearTimeout(timer);
+        const parsed = isBinary ? { error: 'binary message' } : parseClientMessage(data.toString());
+        if ('error' in parsed || parsed.t !== 'hello') {
+          access.rejected();
+          sendError(ws, 'error' in parsed ? parsed.error : 'hello first');
+          refuse(ws, 4001, 'hello first');
+          return;
+        }
+        void onHello(ctx, ws, parsed, access).catch((error) => {
+          ctx.log('hello_error', { error: String(error) });
+          refuse(ws, 1011, 'hello failed');
+        });
+        return;
+      }
+      const verdict = limiter?.take(messageBytes(data)) ?? 'ok';
+      if (verdict === 'close') {
+        ctx.log('rate_limit_close', { from: address.key });
+        refuse(ws, 4008, 'rate limit');
+        return;
+      }
+      if (verdict === 'drop') {
+        // Сообщить клиенту раз в секунду, а не на каждое отброшенное.
+        if (Date.now() - lastNotice > 1_000) {
+          lastNotice = Date.now();
+          sendError(ws, 'rate limit exceeded');
+        }
+        return;
+      }
+      const parsed = parseClientMessage(data.toString());
+      const conn = ctx.connections.get(ws);
+      if ('error' in parsed) {
+        sendError(ws, parsed.error);
+        return;
+      }
+      if (!conn) {
+        refuse(ws, 4001, 'hello first');
+        return;
+      }
+      void onClient(ctx, conn, parsed).catch((error) => {
+        ctx.log('client_error', { error: String(error) });
+        try {
+          send(conn, { t: 'error', message: String(error) });
+        } catch (sendFailure) {
+          ctx.log('client_error', { error: String(sendFailure) });
+        }
+      });
+    } catch (error) {
+      // Что бы ни случилось с одним сообщением, остальные клиенты и сообщения продолжают работать.
+      ctx.log('message_error', { from: address.key, error: String(error) });
     }
-    if (parsed.t === 'hello') {
-      clearTimeout(timer);
-      void onHello(ctx, ws, parsed).catch((error) =>
-        ctx.log('hello_error', { error: String(error) }),
-      );
-      return;
-    }
-    if (!conn) {
-      ws.close(4001, 'hello first');
-      return;
-    }
-    void onClient(ctx, conn, parsed).catch((error) => {
-      ctx.log('client_error', { error: String(error) });
-      send(conn, { t: 'error', message: String(error) });
-    });
   });
   ws.on('close', () => {
     clearTimeout(timer);
-    const conn = ctx.connections.get(ws);
-    ctx.connections.delete(ws);
-    if (!conn) return;
-    for (const name of conn.agents) {
-      const agent: AgentEntry | undefined = conn.project.agents.get(name);
-      agent?.hands?.delete(conn);
-      if (agent && agent.conn === conn) {
-        delete agent.conn;
-        ctx.log('agent_offline', { project: conn.project.id, agent: name });
-        if (agent.retired) forgetAgent(ctx, conn.project, name, 'closed');
-      }
-    }
-    conn.project.rigs?.delete(conn);
-    conn.project.hosts?.delete(conn);
-    forgetLater(ctx, conn.project, [...conn.agents]);
-    scheduleOffice(ctx, conn.project, 0);
+    admission.release();
+    dropConnection(ctx, ws);
   });
-  ctx.log('connect', { from: req.headers['cf-connecting-ip'] ?? req.socket.remoteAddress });
+  ctx.log('connect', { from: address.key });
+}
+
+/** Соединение закрылось: агенты офлайн, его сервис запуска и риги забыты. */
+function dropConnection(ctx: HubCtx, ws: WebSocket): void {
+  const conn = ctx.connections.get(ws);
+  ctx.connections.delete(ws);
+  if (!conn) return;
+  for (const name of conn.agents) {
+    const agent: AgentEntry | undefined = conn.project.agents.get(name);
+    agent?.hands?.delete(conn);
+    if (agent && agent.conn === conn) {
+      delete agent.conn;
+      ctx.log('agent_offline', { project: conn.project.id, agent: name });
+      if (agent.retired) forgetAgent(ctx, conn.project, name, 'closed');
+    }
+  }
+  conn.project.rigs?.delete(conn);
+  conn.project.hosts?.delete(conn);
+  forgetLater(ctx, conn.project, [...conn.agents]);
+  scheduleOffice(ctx, conn.project, 0);
+}
+
+/** Не ждать Discord дольше срока: ник — украшение, из-за него вход не должен зависать. */
+async function within<T>(work: Promise<T> | undefined, ms: number): Promise<T | undefined> {
+  if (!work) return undefined;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function onHello(
   ctx: HubCtx,
   ws: WebSocket,
   hello: Extract<ClientMessage, { t: 'hello' }>,
+  access: Access,
 ): Promise<void> {
-  const invite = ctx.store.resolve(hello.token);
+  const invite = matchInvite(ctx.store.allInvites(), hello.token);
   const project = invite ? ctx.projects.get(invite.project) : undefined;
   if (!invite || !project) {
-    if (ws.readyState === 1)
-      ws.send(JSON.stringify({ t: 'error', message: 'token rejected', fatal: true }));
-    ws.close(4003, 'token rejected');
-    ctx.log('hello_rejected', {});
+    access.rejected();
+    sendError(ws, 'token rejected', true);
+    refuse(ws, 4003, 'token rejected');
+    ctx.log('hello_rejected', { from: access.address.key });
     return;
   }
+  access.accepted();
   // Подпись агентов — ник в Discord, а не имя токена («owner» у выданных из CLI).
-  const member = await ctx.guild?.members.fetch(invite.userId).catch(() => null);
+  const member = await within(
+    ctx.guild?.members.fetch(invite.userId).catch(() => null),
+    access.limits.authLookupMs,
+  );
+  if (ws.readyState !== 1) return;
   const ownerName = member?.displayName ?? invite.userName;
-  const conn: Connection = { ws, invite, project, agents: new Set(), alive: true, ownerName };
+  const conn: Connection = {
+    ws,
+    invite,
+    project,
+    agents: new Set(),
+    alive: true,
+    ownerName,
+    receipts: hello.features?.includes(FEATURE_RECEIPTS) ?? false,
+  };
   if (hello.host)
     (project.hosts ??= new Map()).set(conn, {
       info: hello.host,
@@ -104,6 +249,7 @@ async function onHello(
     });
   ctx.connections.set(ws, conn);
   const hands: string[] = [];
+  const entered: AgentEntry[] = [];
   for (const original of hello.agents) {
     if (original.attach) {
       const target = project.agents.get(original.name);
@@ -134,19 +280,7 @@ async function onHello(
       });
       continue;
     }
-    const entry: AgentEntry = {
-      ...decl,
-      project: project.id,
-      ownerId: invite.userId,
-      ownerName,
-      conn,
-      queue: existing?.queue ?? [],
-      // Переподключение — тот же агент: ответ, приёмка и лимит чата не сбрасываются.
-      ...(existing?.pending ? { pending: existing.pending } : {}),
-      ...(existing?.posts ? { posts: existing.posts } : {}),
-      ...(existing?.review ? { review: existing.review } : {}),
-      ...(existing?.docs ? { docs: existing.docs } : {}),
-    };
+    const entry = enterAgent(ctx, conn, decl, existing);
     project.agents.set(decl.name, entry);
     conn.agents.add(decl.name);
     if (decl.role && ctx.guild) {
@@ -156,8 +290,7 @@ async function onHello(
         `${project.id}-dept-${decl.role}`,
       ).catch((error) => ctx.log('role_error', { error: String(error) }));
     }
-    for (const msg of entry.queue.splice(0))
-      send(entry.conn, { t: 'deliver', agent: entry.name, msg });
+    entered.push(entry);
   }
   send(conn, {
     t: 'welcome',
@@ -166,8 +299,13 @@ async function onHello(
     user: { id: invite.userId, name: invite.userName },
     agents: [...conn.agents],
     lang: ctx.lang,
+    features: [FEATURE_RECEIPTS],
   });
+  // Почта — после приветствия: клиент уже знает, подтверждать ли её квитанциями.
+  for (const entry of entered) flushOutbox(entry);
   ctx.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
+  // Закрылось, пока шли ожидания выше: close-обработчик уже отработал вхолостую — убираем за ним.
+  if (ws.readyState !== 1) dropConnection(ctx, ws);
   scheduleOffice(ctx, project, 0);
 }
 
@@ -218,18 +356,26 @@ async function onClient(ctx: HubCtx, conn: Connection, msg: ClientMessage): Prom
     case 'control_result':
       onControlResult(ctx, conn, msg);
       return;
+    case 'got':
+      onGot(conn, msg);
+      return;
     case 'hello':
       return;
   }
 }
 
 export function heartbeat(ctx: HubCtx): void {
-  for (const [ws, conn] of ctx.connections) {
-    if (!conn.alive) {
-      ws.terminate();
-      continue;
+  for (const [ws, conn] of [...ctx.connections]) {
+    // Сбой на одном соединении не должен оставить без проверки остальные.
+    try {
+      if (!conn.alive) {
+        ws.terminate();
+        continue;
+      }
+      conn.alive = false;
+      ws.ping();
+    } catch (error) {
+      ctx.log('heartbeat_error', { error: String(error) });
     }
-    conn.alive = false;
-    ws.ping();
   }
 }

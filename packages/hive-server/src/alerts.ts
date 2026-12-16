@@ -5,6 +5,7 @@ import { CARD_GRACE_MS, cardStep, cardText, type CardWanted } from './cards.js';
 import { dialogKey } from './terminal.js';
 import { agentButtons } from './agent-buttons.js';
 import { audit } from './discord-io.js';
+import { agentChanged } from './volatile.js';
 import type { AgentEntry, Connection, Project } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
@@ -37,12 +38,14 @@ async function applyAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Pro
   const step = cardStep(agent.alert, wanted, now);
   const card = agent.alert;
   if (step === 'keep' && card) {
+    if (card.goneAt !== undefined) agentChanged(ctx);
     delete card.goneAt;
     clearTimeout(agent.alertTimer);
     delete agent.alertTimer;
     return;
   }
   if (step === 'fade' && card) {
+    if (card.goneAt === undefined) agentChanged(ctx);
     card.goneAt ??= now;
     agent.alertTimer ??= setTimeout(
       () => {
@@ -65,6 +68,7 @@ async function closeAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Pro
   const alert = agent.alert;
   if (!alert) return;
   delete agent.alert;
+  agentChanged(ctx, true);
   // Человек уже ответил кнопкой: сообщение обновлено, второй раз его не трогаем.
   if (alert.done) return;
   const channel = project.channels.decisions ?? project.channels.work;
@@ -97,13 +101,16 @@ async function sendAlert(
     allowedMentions: { users: [agent.ownerId] },
   });
   agent.alert = { id: sent.id, kind: wanted.kind, key: wanted.key };
+  agentChanged(ctx, true);
   void audit(ctx, ctx.t.alert.audit(wanted.kind === 'waiting', agent.name, project.id));
 }
 
 /** Человек ответил на карточку вопроса сессии кнопкой: сообщение уже обновлено. */
 export function markHostAlertDone(ctx: HubCtx, projectId: string, name: string): void {
   const asked = ctx.hostAlerts.get(`${projectId}/${name}`);
-  if (asked) asked.done = true;
+  if (!asked) return;
+  asked.done = true;
+  agentChanged(ctx, true);
 }
 
 /**
@@ -131,10 +138,12 @@ export async function hostDialogs(ctx: HubCtx, project: Project, conn: Connectio
       : undefined;
     const step = cardStep(shown && { kind: 'waiting', ...shown }, wanted, Date.now());
     if (step === 'keep' && shown) {
+      if (shown.goneAt !== undefined) agentChanged(ctx);
       delete shown.goneAt;
       clearTimeout(shown.timer);
       delete shown.timer;
     } else if (step === 'fade' && shown) {
+      if (shown.goneAt === undefined) agentChanged(ctx);
       shown.goneAt ??= Date.now();
       shown.timer ??= setTimeout(
         () => {
@@ -149,6 +158,7 @@ export async function hostDialogs(ctx: HubCtx, project: Project, conn: Connectio
       if (shown) {
         clearTimeout(shown.timer);
         ctx.hostAlerts.delete(key);
+        agentChanged(ctx, true);
         const message = shown.done
           ? null
           : await channel.messages.fetch(shown.id).catch(() => null);
@@ -179,6 +189,7 @@ export async function hostDialogs(ctx: HubCtx, project: Project, conn: Connectio
         allowedMentions: { users: [conn.invite.userId] },
       });
       ctx.hostAlerts.set(key, { id: sent.id, key: wanted.key });
+      agentChanged(ctx, true);
     }
   }
 }

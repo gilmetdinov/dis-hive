@@ -12,6 +12,9 @@ import {
   type ServerMessage,
 } from 'hive-server/wire';
 import { listWorktrees, removeConfirmedWorktree } from 'hive-server/worktrees';
+import { cleanInbox } from 'hive-server/attachments';
+import { hubUrlProblem } from 'hive-server/hub-url';
+import { EXIT_CONFIG, describeError, installProcessGuards } from 'hive-server/process-guard';
 import { closeDepartment } from './closing.js';
 import {
   readClaudeUsage,
@@ -109,6 +112,7 @@ function saveFolder(project: string, cwd: string): void {
 /** Файлы настроек с адресом Hub и токеном: по одному подключению на проект. */
 export function discoverConfigs(
   dir = DIR,
+  onProblem?: (config: string, problem: string) => void,
 ): Array<{ config: string; hubUrl: string; token: string }> {
   const explicit = readHostFile().configs;
   const files =
@@ -126,6 +130,12 @@ export function discoverConfigs(
         token?: unknown;
       };
       if (typeof data.hubUrl !== 'string' || typeof data.token !== 'string') continue;
+      // ws:// не на этом компьютере отправил бы токен открытым текстом.
+      const problem = hubUrlProblem(data.hubUrl);
+      if (problem) {
+        onProblem?.(config, problem);
+        continue;
+      }
       if (seen.has(data.token)) continue;
       seen.add(data.token);
       out.push({ config, hubUrl: data.hubUrl, token: data.token });
@@ -181,11 +191,32 @@ function prompt(req: LaunchRequest, project: string, language?: Language): strin
 }
 
 export function runHost(self: { command: string; args: string[] }, log: Log): void {
-  const links: ProjectLink[] = discoverConfigs().map((c) => ({ ...c, retry: 0 }));
+  const links: ProjectLink[] = discoverConfigs(DIR, (config, problem) =>
+    log(`${config}: skipped — ${problem}`),
+  ).map((c) => ({ ...c, retry: 0 }));
   if (links.length === 0) {
     log('нет настроек проектов в ~/.dis-hive (подключи папку: dis-hive connect)');
-    process.exit(1);
+    // Повторный запуск ничего не изменит — присмотрщик такой код не перезапускает.
+    process.exit(EXIT_CONFIG);
   }
+
+  // Ошибка в фоновой задаче не должна ронять сервис запуска: необработанный reject — в лог; исключение — выход
+  // (сессии tmux живут отдельно, при следующем запуске сервис подхватит их из реестра).
+  installProcessGuards({
+    log: (event, data) => log(`${event} ${JSON.stringify(data ?? {})}`),
+    stop: async () => {
+      for (const link of links) link.ws?.close();
+    },
+    stopTimeoutMs: 3_000,
+  });
+  /** Сбой в одном обработчике или у одного проекта не мешает остальным. */
+  const guarded = (what: string, fn: () => void): void => {
+    try {
+      fn();
+    } catch (error) {
+      log(`${what}: ${JSON.stringify(describeError(error))}`);
+    }
+  };
 
   const mcpConfigFor = (config: string) =>
     JSON.stringify({
@@ -211,7 +242,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     if (!force && key === usageKey) return;
     usageKey = key;
     for (const link of links)
-      if (link.ws?.readyState === 1) link.ws.send(JSON.stringify({ t: 'usage', accounts }));
+      if (link.ws?.readyState === 1 && link.welcomed)
+        guarded('usage', () => link.ws?.send(JSON.stringify({ t: 'usage', accounts })));
   };
 
   /**
@@ -259,8 +291,20 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     usdPerPct = meter.refresh()?.all ?? usdPerPct;
     reportUsage();
   };
-  void refreshLimits();
-  setInterval(() => void refreshLimits(), 5 * 60_000);
+  const refreshSafely = () =>
+    void refreshLimits().catch((error: unknown) =>
+      log(`refreshLimits: ${JSON.stringify(describeError(error))}`),
+    );
+  refreshSafely();
+  setInterval(refreshSafely, 5 * 60_000);
+  // Скачанные вложения (~/.dis-hive/inbox) старше недели удаляем раз в час.
+  const tidyInbox = () =>
+    guarded('cleanInbox', () => {
+      const removed = cleanInbox();
+      if (removed > 0) log(`inbox: removed ${removed} old attachment folders`);
+    });
+  tidyInbox();
+  setInterval(tidyInbox, 60 * 60_000);
 
   const sessionsOf = (link: ProjectLink) =>
     readRegistry()
@@ -555,6 +599,11 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       } catch {
         return;
       }
+      // Исключение в обработчике события Node считает непойманным и роняет процесс: одно сообщение
+      // не должно останавливать сервис, а с ним сессии и остальные проекты.
+      guarded(`message ${msg.t}`, () => onHubMessage(link, msg));
+    });
+    const onHubMessage = (link: ProjectLink, msg: ServerMessage) => {
       if (msg.t === 'welcome') {
         const first = !link.project;
         link.project = msg.project;
@@ -573,7 +622,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         }
       } else if (msg.t === 'control') onControl(link, msg);
       else if (msg.t === 'error') log(`${link.project ?? link.config}: ${msg.message}`);
-    });
+    };
     // Встроенный WebSocket Node при неудачном подключении шлёт только `error`, без `close`:
     // повтор планируем из обоих, но один раз.
     let retrying = false;
@@ -613,8 +662,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   for (const link of links) connect(link);
   setInterval(() => reportUsage(), 60_000);
   setInterval(() => {
-    for (const link of links) reportSessions(link);
+    for (const link of links) guarded(`sessions ${link.config}`, () => reportSessions(link));
     for (const link of links)
-      if (link.ws?.readyState === 1) link.ws.send(JSON.stringify({ t: 'ping' }));
+      if (link.ws?.readyState === 1 && link.welcomed)
+        guarded(`ping ${link.config}`, () => link.ws?.send(JSON.stringify({ t: 'ping' })));
   }, 5_000);
 }

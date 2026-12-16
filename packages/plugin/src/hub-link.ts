@@ -1,5 +1,11 @@
-import { type DeliveredMessage, type ServerMessage } from 'hive-server/wire';
+import {
+  FEATURE_RECEIPTS,
+  receiptId,
+  type DeliveredMessage,
+  type ServerMessage,
+} from 'hive-server/wire';
 import { downloadAttachments } from 'hive-server/attachments';
+import { hubUrlProblem } from 'hive-server/hub-url';
 import { ownTerminal, typeLine } from 'hive-server/terminal';
 import { clearTask, rememberLanguage, trackTask } from 'hive-server/recap';
 import {
@@ -113,6 +119,12 @@ export function connect(): void {
     log(state.lastError);
     return;
   }
+  const problem = hubUrlProblem(HUB_URL);
+  if (problem) {
+    state.lastError = problem;
+    log(problem);
+    return;
+  }
   const socket = new WebSocket(HUB_URL);
   state.ws = socket;
   socket.addEventListener('open', () => {
@@ -123,9 +135,18 @@ export function connect(): void {
       open: env['DISHIVE_OPEN'] === '1',
       attach: state.rigSeat !== undefined,
       persistent: Boolean(process.env['DISHIVE_SESSION_ID'] || process.env['DISHIVE_MANAGED']),
+      session: state.session,
     };
     if (env['DISHIVE_ROLE']) agent['role'] = env['DISHIVE_ROLE'];
-    socket.send(JSON.stringify({ t: 'hello', v: 1, token: TOKEN, agents: [agent] }));
+    socket.send(
+      JSON.stringify({
+        t: 'hello',
+        v: 1,
+        token: TOKEN,
+        agents: [agent],
+        features: [FEATURE_RECEIPTS],
+      }),
+    );
   });
   socket.addEventListener('message', (event) => {
     let msg: ServerMessage;
@@ -149,6 +170,7 @@ export function connect(): void {
   };
   socket.addEventListener('close', (event) => {
     state.connected = false;
+    failPending(socket);
     if (event.code === 4003) {
       retrying = true;
       state.lastError = `Hub rejected the connection: ${event.reason || 'token'}`;
@@ -164,7 +186,55 @@ export function connect(): void {
   });
 }
 
+/**
+ * Соединение оборвалось: ответа на запросы, отправленные в него, уже не будет. Ждущим — ошибка
+ * сразу, а не через таймаут; иначе квитанция нового соединения досталась бы чужому ожиданию.
+ */
+function failPending(socket: WebSocket): void {
+  if (state.ws !== socket) return;
+  const error = new Error('connection to Hub lost');
+  for (const waiter of state.pendingAcks.splice(0)) waiter.reject(error);
+  state.pendingReqs.clear();
+}
+
+/** Запросы разрешения без вердикта — снова в Hub (после переподключения). */
+function resendPermissions(): void {
+  const old = Date.now() - PERMISSION_KEEP_MS;
+  for (const [id, pending] of state.pendingPermissions) {
+    if (pending.at < old) {
+      state.pendingPermissions.delete(id);
+      continue;
+    }
+    void sendHub(pending.payload).catch((error: unknown) =>
+      log(`permission ${id}: ${String(error)}`),
+    );
+  }
+}
+
+/** Запрос разрешения из Claude Code — в Hub; нет связи — уйдёт, когда она появится. */
+export function askPermission(payload: Record<string, unknown> & { requestId: string }): void {
+  state.pendingPermissions.set(payload.requestId, { payload, at: Date.now() });
+  while (state.pendingPermissions.size > PERMISSION_MAX) {
+    const oldest = state.pendingPermissions.keys().next().value;
+    if (oldest === undefined) break;
+    state.pendingPermissions.delete(oldest);
+  }
+  if (!state.connected) return;
+  void sendHub(payload).catch((error: unknown) => log(`permission: ${String(error)}`));
+}
+
+/** Сколько держать запрос разрешения без вердикта и сколько их помнить. */
+const PERMISSION_KEEP_MS = 6 * 60 * 60_000;
+const PERMISSION_MAX = 20;
+
 function onServer(msg: ServerMessage): void {
+  // Письмо, ответ, вердикт: подтвердить получение; повтор после обрыва агенту не показывать.
+  const receipt = receiptId(msg);
+  if (receipt) {
+    if (state.hubReceipts && state.ws?.readyState === WebSocket.OPEN)
+      state.ws.send(JSON.stringify({ t: 'got', agent: receipt.agent, ids: [receipt.id] }));
+    if (!state.receipts.fresh(receipt.agent, receipt.id)) return;
+  }
   switch (msg.t) {
     case 'welcome':
       state.welcome = msg;
@@ -179,8 +249,10 @@ function onServer(msg: ServerMessage): void {
         : `Hub did not accept the name ${state.agentName}`;
       state.serverLanguage = welcomeLanguage(msg.lang);
       rememberLanguage(state.serverLanguage);
+      state.hubReceipts = msg.features?.includes(FEATURE_RECEIPTS) ?? false;
       log(`подключено: проект ${msg.project} как ${msg.user.name}`);
       reportCodexUsage(true);
+      resendPermissions();
       return;
     case 'deliver': {
       const delivered = msg.msg;
@@ -230,6 +302,7 @@ function onServer(msg: ServerMessage): void {
       }
       return;
     case 'verdict':
+      state.pendingPermissions.delete(msg.requestId);
       // Ответ владельца на запрос разрешения — обратно в Claude Code (кто первый ответил: Discord или терминал).
       if (state.channelCapable)
         notify('notifications/claude/channel/permission', {
@@ -238,7 +311,7 @@ function onServer(msg: ServerMessage): void {
         });
       return;
     case 'ack':
-      state.pendingAcks.shift()?.(msg);
+      state.pendingAcks.shift()?.resolve(msg);
       return;
     case 'error':
       state.lastError = msg.message;
@@ -275,11 +348,23 @@ export function sendHub(
     );
   const socket = state.ws;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Hub did not answer within 15 s')), 15_000);
-    state.pendingAcks.push((ack) => {
-      clearTimeout(timer);
-      resolve(ack);
-    });
+    const waiter = {
+      resolve: (ack: Extract<ServerMessage, { t: 'ack' }>) => {
+        clearTimeout(timer);
+        resolve(ack);
+      },
+      reject: (error: Error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    };
+    // Не дождались — убрать себя из очереди, иначе следующая квитанция уйдёт не тому запросу.
+    const timer = setTimeout(() => {
+      const index = state.pendingAcks.indexOf(waiter);
+      if (index >= 0) state.pendingAcks.splice(index, 1);
+      reject(new Error('Hub did not answer within 15 s'));
+    }, 15_000);
+    state.pendingAcks.push(waiter);
     socket.send(JSON.stringify(payload));
   });
 }

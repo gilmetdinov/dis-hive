@@ -7,7 +7,14 @@
  */
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
-import { WIRE_VERSION, type ClientMessage, type ServerMessage } from 'hive-server/wire';
+import {
+  FEATURE_RECEIPTS,
+  Receipts,
+  WIRE_VERSION,
+  receiptId,
+  type ClientMessage,
+  type ServerMessage,
+} from 'hive-server/wire';
 import {
   coded,
   CodedError,
@@ -21,6 +28,7 @@ import { RigAdapter } from './adapter.js';
 import { managedCompactionActive } from './compaction.js';
 import { RigCli } from './rig.js';
 import { downloadAttachments } from 'hive-server/attachments';
+import { hubUrlProblem } from 'hive-server/hub-url';
 
 const { values } = parseArgs({
   options: {
@@ -47,6 +55,11 @@ if (!token || token.length < 16) {
 }
 const authToken: string = token;
 const hubUrl = values.hub ?? 'ws://127.0.0.1:8790';
+const hubProblem = hubUrlProblem(hubUrl);
+if (hubProblem) {
+  console.error(hubProblem);
+  process.exit(64);
+}
 const dryRun = values['dry-run'] ?? false;
 const tickMs = Math.max(500, Number(values['tick-ms']) || 2000);
 
@@ -58,6 +71,9 @@ function sendToHub(message: ClientMessage): void {
 
 /** Язык сервера: Hub сообщает при подключении и при смене. */
 let serverLanguage: Language | undefined;
+/** Hub подтверждает квитанции: письма подтверждаем, повтор после обрыва отсеиваем. */
+let hubReceipts = false;
+const receipts = new Receipts();
 
 const rigCli = new RigCli(rigName);
 const adapter = new RigAdapter({
@@ -167,6 +183,7 @@ async function connect(): Promise<void> {
         v: WIRE_VERSION,
         token: authToken,
         agents: decls,
+        features: [FEATURE_RECEIPTS],
       } satisfies ClientMessage),
     );
     pinger = setInterval(() => sendToHub({ t: 'ping' }), 25_000);
@@ -178,10 +195,17 @@ async function connect(): Promise<void> {
     } catch {
       return;
     }
+    // Письмо принято в очередь адаптера — подтвердить; повтор после обрыва не ставить второй раз.
+    const receipt = receiptId(msg);
+    if (receipt) {
+      if (hubReceipts) sendToHub({ t: 'got', agent: receipt.agent, ids: [receipt.id] });
+      if (!receipts.fresh(receipt.agent, receipt.id)) return;
+    }
     switch (msg.t) {
       case 'welcome':
         log(`подключено к проекту ${msg.project}, агентов: ${msg.agents.length}`);
         serverLanguage = welcomeLanguage(msg.lang);
+        hubReceipts = msg.features?.includes(FEATURE_RECEIPTS) ?? false;
         break;
       case 'lang':
         if (isLanguage(msg.lang)) serverLanguage = msg.lang;
@@ -193,10 +217,12 @@ async function connect(): Promise<void> {
           void adapter.tick();
           break;
         }
-        void downloadAttachments(delivered).then((files) => {
-          adapter.onDeliver(agent, { ...delivered, text: `${delivered.text}${files}` });
-          void adapter.tick();
-        });
+        void downloadAttachments(delivered)
+          .catch((error: unknown) => `\n(attachments failed to download: ${String(error)})`)
+          .then((files) => {
+            adapter.onDeliver(agent, { ...delivered, text: `${delivered.text}${files}` });
+            void adapter.tick();
+          });
         break;
       }
       case 'control':

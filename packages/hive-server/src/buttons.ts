@@ -30,10 +30,8 @@ import { onLaunchButton, onLaunchForm, onLaunchPick, onManage } from './launch.j
 import { onOfficeDetails } from './office-board.js';
 import { isAdmin } from './access.js';
 import { deleteProject } from './guild-setup.js';
-import { askOf, forgetAsk, forgetPermission, permissionOf } from './volatile.js';
+import { onAskButton, onPermissionButton } from './questions.js';
 import { agentFor } from './roster.js';
-import { send } from './delivery.js';
-import { audit } from './discord-io.js';
 import type { AgentEntry } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
@@ -90,52 +88,8 @@ export async function onButton(ctx: HubCtx, interaction: ButtonInteraction): Pro
     return false;
   };
 
-  if (kind === 'ask') {
-    const ask = askOf(ctx, key);
-    const agent = agentFor(ctx, ask);
-    if (!ask || !agent) return closed();
-    if (!(await ownerOnly(agent))) return;
-    const answer = ask.options[Number(value)] ?? '';
-    forgetAsk(ctx, key);
-    send(agent.conn, {
-      t: 'answer',
-      agent: agent.name,
-      askId: ask.askId,
-      answer,
-      author: interaction.user.username,
-    });
-    await interaction.update({
-      content: `${interaction.message.content}\n\n${ctx.t.ask.answered(answer, interaction.user.username)}`,
-      components: [],
-    });
-    return;
-  }
-
-  if (kind === 'perm') {
-    const request = permissionOf(ctx, key);
-    const agent = agentFor(ctx, request);
-    if (!request || !agent) return closed();
-    if (!(await ownerOnly(agent))) return;
-    forgetPermission(ctx, key);
-    const allow = value === 'allow';
-    send(agent.conn, {
-      t: 'verdict',
-      agent: agent.name,
-      requestId: request.requestId,
-      behavior: allow ? 'allow' : 'deny',
-      by: interaction.user.username,
-    });
-    ctx.log('permission', { agent: agent.name, tool: request.tool, allow });
-    void audit(
-      ctx,
-      ctx.t.permission.audit(allow, agent.name, request.tool, interaction.user.username),
-    );
-    await interaction.update({
-      content: `${interaction.message.content.split('\n-#')[0]}\n${(allow ? ctx.t.permission.allowed : ctx.t.permission.denied)(interaction.user.username)}`,
-      components: [],
-    });
-    return;
-  }
+  if (kind === 'ask') return onAskButton(ctx, interaction, key, value);
+  if (kind === 'perm') return onPermissionButton(ctx, interaction, key, value);
 
   if (kind === 'stop') {
     const agent = agentFor(ctx, { project: key, agent: value });

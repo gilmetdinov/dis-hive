@@ -81,9 +81,9 @@ export const project = {
   inviteText: (project: string, name: string, url: string, token: string) =>
     [
       `Приглашение для **${name}** в проект **${project}**. Перешли это сообщение целиком (токен показывается один раз):`,
-      'Распакуй архив dis-hive-plugin и в его папке выполни (имя агента — любое латиницей):',
+      'Распакуй архив dis-hive-plugin и в его папке выполни (имя агента — любое латиницей). Токен передаётся через stdin, поэтому его не видно в списке процессов:',
       '```',
-      `node dis-hive-mcp.mjs --setup ${url} ${token} --agent имя-агента`,
+      `echo ${token} | node dis-hive-mcp.mjs --setup ${url} --agent имя-агента`,
       '```',
       'Дальше — шаг 3 в README из архива (Codex или Claude Code).',
     ].join('\n'),

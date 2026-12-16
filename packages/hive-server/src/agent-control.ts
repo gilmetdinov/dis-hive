@@ -21,6 +21,8 @@ import { send } from './delivery.js';
 import { isOperator } from './access.js';
 import { agentButtons } from './agent-buttons.js';
 import { markHostAlertDone } from './alerts.js';
+import { closeSessionCards } from './questions.js';
+import { agentChanged, openAsks, openPermissions } from './volatile.js';
 import {
   type AgentEntry,
   type Connection,
@@ -32,8 +34,9 @@ import type { HubCtx } from './hub-ctx.js';
 
 /**
  * Временные агенты (обычные сессии) после отключения через 10 минут исчезают из проекта —
- * этого хватает, чтобы пережить перезапуск Hub или сессии. Остаются: места рига (их состав
- * знает риг), отделы из реестра, слушатель проекта и те, кому ждут недоставленные сообщения.
+ * этого хватает, чтобы пережить перезапуск сессии. Остаются: места рига (их состав знает риг),
+ * отделы из реестра, слушатель проекта, те, кому ждут недоставленные сообщения, и те, чьи вопросы
+ * и запросы разрешений ещё без ответа.
  */
 export function forgetLater(ctx: HubCtx, project: Project, names: string[]): void {
   setTimeout(() => {
@@ -48,25 +51,39 @@ export function forgetLater(ctx: HubCtx, project: Project, names: string[]): voi
         hostWith(project, name)
       )
         continue;
-      if (agent.queue.length > 0) continue;
+      if (agent.outbox.length > 0 || hasOpenCards(ctx, project, agent)) continue;
       project.agents.delete(name);
       changed = true;
       ctx.log('agent_forgotten', { project: project.id, agent: name });
     }
-    if (changed) scheduleOffice(ctx, project, 0);
+    if (changed) {
+      agentChanged(ctx, true);
+      scheduleOffice(ctx, project, 0);
+    }
   }, 10 * 60_000).unref();
 }
 
-/** Агента больше нет: пропадает из офиса, списков и адресатов. */
+/** У агента есть вопросы или разрешения без ответа: ответ ему ещё понадобится доставить. */
+function hasOpenCards(ctx: HubCtx, project: Project, agent: AgentEntry): boolean {
+  const his = (ref: { project: string; agent: string; owner?: string }) =>
+    ref.project === project.id && ref.agent === agent.name && ref.owner === agent.ownerId;
+  return (
+    openAsks(ctx).some(([, ref]) => his(ref)) || openPermissions(ctx).some(([, ref]) => his(ref))
+  );
+}
+
+/** Агента больше нет: пропадает из офиса, списков и адресатов; его вопросы закрываются. */
 export function forgetAgent(ctx: HubCtx, project: Project, name: string, why: string): void {
   const agent = project.agents.get(name);
   if (!agent) return;
   project.agents.delete(name);
+  closeSessionCards(ctx, project, name, agent.ownerId);
+  agentChanged(ctx, true);
   ctx.log('agent_forgotten', {
     project: project.id,
     agent: name,
     why,
-    ...(agent.queue.length > 0 ? { undelivered: agent.queue.length } : {}),
+    ...(agent.outbox.length > 0 ? { undelivered: agent.outbox.length } : {}),
   });
   scheduleOffice(ctx, project, 1000);
 }
@@ -314,6 +331,7 @@ export async function onAgentControl(ctx: HubCtx, interaction: ButtonInteraction
   const done = async (text: string) => {
     if (fromAlert && agent?.alert?.id === interaction.message.id) {
       agent.alert.done = true;
+      agentChanged(ctx, true);
       await interaction.update({
         content: `~~${interaction.message.content.split('\n')[0]}~~\n${text}`.slice(0, 1990),
         components: [],

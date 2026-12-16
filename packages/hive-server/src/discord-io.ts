@@ -68,7 +68,11 @@ export async function postAs(
       allowedMentions: { parse: [] },
       ...(where.threadId ? { threadId: where.threadId } : {}),
     });
-    rememberMessageAgent(ctx, sent.id, { project: agent.project, agent: agent.name });
+    rememberMessageAgent(ctx, sent.id, {
+      project: agent.project,
+      agent: agent.name,
+      owner: agent.ownerId,
+    });
     last = sent;
   }
   echoToVoice(ctx, agent, where.threadId, text);

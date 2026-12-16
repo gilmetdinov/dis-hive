@@ -3,13 +3,8 @@ import type { Client, ClientOptions, Message, TextChannel, VoiceBasedChannel } f
 import type { WebSocket } from 'ws';
 import type { OnlineAgent, PendingAnswer } from './routing.js';
 import type { Invite } from './store.js';
-import type {
-  DeliveredMessage,
-  AgentStatus,
-  CloseReport,
-  HostInfo,
-  ManagedSessionInfo,
-} from './wire.js';
+import type { Outbox } from './delivery.js';
+import type { AgentStatus, CloseReport, HostInfo, ManagedSessionInfo } from './wire.js';
 import type { OfficeRig } from './office.js';
 
 export interface HubOptions {
@@ -83,6 +78,8 @@ export interface Connection {
   alive: boolean;
   /** Ник владельца в Discord (подпись агентов, «владелец …»). */
   ownerName: string;
+  /** Клиент подтверждает доставку (`got`): письма держим у себя, пока не подтвердит. */
+  receipts: boolean;
 }
 
 export interface AgentEntry extends OnlineAgent {
@@ -90,7 +87,11 @@ export interface AgentEntry extends OnlineAgent {
   conn?: Connection;
   /** Подключения-«руки» (attach): инструменты от имени агента без доставки. */
   hands?: Set<Connection>;
-  queue: DeliveredMessage[];
+  /**
+   * Почта агенту: письма, ответы на вопросы и вердикты, которые ещё не дошли (агент не на связи)
+   * или не подтверждены клиентом с квитанциями. Переживает рестарт Hub (`volatile.ts`).
+   */
+  outbox: Outbox;
   status?: AgentStatus;
   statusAt?: number;
   /** Сообщение тревоги в decisions (ждёт/упал) — снимаем кнопки, когда прошло. */
@@ -122,20 +123,11 @@ export interface AgentEntry extends OnlineAgent {
 export interface AgentRef {
   project: string;
   agent: string;
-}
-
-const MAX_MAP = 5000;
-
-/** Ограниченная по размеру карта: старые привязки «сообщение → агент» вытесняются. */
-export class BoundedMap<V> extends Map<string, V> {
-  override set(key: string, value: V): this {
-    super.set(key, value);
-    if (this.size > MAX_MAP) {
-      const first = this.keys().next().value;
-      if (first !== undefined) this.delete(first);
-    }
-    return this;
-  }
+  /**
+   * Чей это был агент (Discord id владельца). Имя могло освободиться и достаться агенту другого
+   * человека — тогда ссылка ему не принадлежит. Нет у ссылок, созданных до появления поля.
+   */
+  owner?: string;
 }
 
 /**

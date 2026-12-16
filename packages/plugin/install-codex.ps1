@@ -54,7 +54,8 @@ do {
 
 Say ''
 Say 'Checking the connection to the Hub...'
-& node $Server --setup $hub $token --agent $agent
+# The token goes through stdin, not the command line: arguments are visible in the process list.
+$token | & node $Server --setup $hub --agent $agent
 if ($LASTEXITCODE -ne 0) {
   Fail 'The Hub did not accept the connection. Check the address and the token (the address changes when the owner restarts the server).'
 }

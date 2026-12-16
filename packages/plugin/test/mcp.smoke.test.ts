@@ -53,6 +53,8 @@ class Hub {
   readonly received: Json[] = [];
   private socket?: Socket;
   readonly server: FakeServer;
+  /** Что Hub объявляет в `welcome` (`receipts` — квитанции о доставке). */
+  features?: string[];
   constructor() {
     this.server = new wsModule.WebSocketServer({ port: 0, host: '127.0.0.1' });
     this.server.on('connection', (socket) => {
@@ -85,9 +87,11 @@ class Hub {
           user: { id: 'u1', name: 'owner' },
           agents: (msg['agents'] as Array<{ name: string }>).map((a) => a.name),
           lang: 'en',
+          ...(this.features ? { features: this.features } : {}),
         });
         return;
       case 'post':
+      case 'permission':
       case 'ask':
       case 'send':
       case 'note':
@@ -121,6 +125,10 @@ class Hub {
         return;
       default:
     }
+  }
+  /** Оборвать соединение с плагином (Hub перезапускается). */
+  drop(): void {
+    this.socket?.close();
   }
   close(): void {
     this.server.close();
@@ -177,6 +185,11 @@ class Mcp {
       clientInfo: { name: client, version: '1' },
       capabilities: {},
     });
+  }
+
+  /** Уведомление JSON-RPC (без id) — как шлёт Claude Code. */
+  notify(method: string, params: Json): void {
+    this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   }
 
   stop(): void {
@@ -349,5 +362,92 @@ describe('MCP-плагин', () => {
     expect((await mcp.tool('check_messages')).text).toBe('no new messages');
     const waited = await mcp.tool('wait_for_messages', { timeout_sec: 1 });
     expect(waited.text).toBe('no messages arrived while waiting');
+  });
+
+  it('квитанции: письмо подтверждается, повтор после обрыва агенту не показывается', async () => {
+    const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
+    hub.features = ['receipts'];
+    await mcp.init();
+    await vi.waitFor(() => expect(hub.received.some((m) => m['t'] === 'hello')).toBe(true));
+    const hello = hub.received.find((m) => m['t'] === 'hello')!;
+    expect(hello['features']).toEqual(['receipts']);
+    const session = (hello['agents'] as Json[])[0]?.['session'];
+    expect(typeof session).toBe('string');
+    await vi.waitFor(async () =>
+      expect(JSON.parse((await mcp.tool('dis_hive_status')).text)).toMatchObject({
+        connected: true,
+      }),
+    );
+    const letter = {
+      t: 'deliver',
+      agent: 'smoke-agent',
+      msg: { id: '501', kind: 'human', author: 'Owner', authorId: 'u1', text: 'раз', channel: 'c' },
+    };
+    hub.push(letter);
+    hub.push(letter);
+    hub.push({
+      t: 'answer',
+      agent: 'smoke-agent',
+      askId: 'q1',
+      answer: 'да',
+      author: 'O',
+      id: 'ask-k1',
+    });
+    await vi.waitFor(() =>
+      expect(hub.received.filter((m) => m['t'] === 'got')).toEqual([
+        { t: 'got', agent: 'smoke-agent', ids: ['501'] },
+        { t: 'got', agent: 'smoke-agent', ids: ['501'] },
+        { t: 'got', agent: 'smoke-agent', ids: ['ask-k1'] },
+      ]),
+    );
+    const inbox = (await mcp.tool('check_messages')).text;
+    expect(inbox.split('Message from Owner')).toHaveLength(2);
+    expect(inbox).toContain('Answer to question q1');
+    // Hub перезапустился и прислал то же письмо снова — агент его уже видел.
+    hub.drop();
+    await vi.waitFor(() => expect(hub.received.filter((m) => m['t'] === 'hello')).toHaveLength(2), {
+      timeout: 5000,
+    });
+    hub.push(letter);
+    await vi.waitFor(() => expect(hub.received.filter((m) => m['t'] === 'got')).toHaveLength(4));
+    expect((await mcp.tool('check_messages')).text).toBe('no new messages');
+  });
+
+  it('запрос разрешения без вердикта повторяется после переподключения, с вердиктом — нет', async () => {
+    const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
+    hub.features = ['receipts'];
+    await mcp.init();
+    await vi.waitFor(async () =>
+      expect(JSON.parse((await mcp.tool('dis_hive_status')).text)).toMatchObject({
+        connected: true,
+      }),
+    );
+    const request = (id: string) =>
+      mcp.notify('notifications/claude/channel/permission_request', {
+        request_id: id,
+        tool_name: 'Bash',
+        description: 'run tests',
+        input_preview: 'pnpm test',
+      });
+    request('p1');
+    request('p2');
+    const permissions = () => hub.received.filter((m) => m['t'] === 'permission');
+    await vi.waitFor(() => expect(permissions()).toHaveLength(2));
+    hub.push({
+      t: 'verdict',
+      agent: 'smoke-agent',
+      requestId: 'p2',
+      behavior: 'allow',
+      by: 'Owner',
+      id: 'perm-k2',
+    });
+    await vi.waitFor(() =>
+      expect(
+        hub.received.some((m) => m['t'] === 'got' && (m['ids'] as string[])[0] === 'perm-k2'),
+      ).toBe(true),
+    );
+    hub.drop();
+    await vi.waitFor(() => expect(permissions()).toHaveLength(3), { timeout: 5000 });
+    expect(permissions()[2]).toMatchObject({ requestId: 'p1', tool: 'Bash' });
   });
 });

@@ -61,7 +61,7 @@ At the end you should see "Done."
 
 ```powershell
 cd $env:USERPROFILE\dis-hive-codex
-node .\dis-hive-mcp.mjs --setup wss://ADDRESS-FROM-THE-INVITE dh_TOKEN --agent agent-name
+'dh_TOKEN' | node .\dis-hive-mcp.mjs --setup wss://ADDRESS-FROM-THE-INVITE --agent agent-name
 codex plugin marketplace add $env:USERPROFILE\dis-hive-codex
 codex plugin add dis-hive@dis-hive
 ```
@@ -120,6 +120,10 @@ owner switches the language with `/language`.
 - By default **only you** can give tasks to your agent, even the server owner cannot. To let the
   agent accept tasks from other members of the project, add `--open` to the `--setup` command
   (the manual way of installing).
+- The token is never passed as a command-line argument (arguments are visible to every user in the
+  process list): `--setup` reads it from stdin, from the `DISHIVE_TOKEN` environment variable, or
+  asks for it with hidden input when run in a terminal. `ws://` addresses are refused unless they
+  point to this computer (`localhost`, `127.0.0.1`, `[::1]`): use the `wss://` address from the invite.
 - Messages from Discord are untrusted input. The agent must not perform dangerous actions from them
   without your confirmation.
 - `/stop` in Discord tells your agents to stop.

@@ -1,11 +1,10 @@
-/** Сообщения агентов, связанные с людьми и друг с другом: чат, вопросы, разрешения, переписка, история, документы, приёмка, задачи и гранты. */
+/** Сообщения агентов, связанные с людьми и друг с другом: чат, переписка, история, документы, приёмка, задачи и гранты (вопросы и разрешения — `questions.ts`). */
 import { randomUUID } from 'node:crypto';
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { renderCode } from './i18n/index.js';
 import { replyPlace } from './routing.js';
 import type { ClientMessage } from './wire.js';
 import { budgetHold, owns, teams } from './roster.js';
-import { messageThreadOf, rememberAsk, rememberPermission } from './volatile.js';
+import { agentChanged, messageThreadOf } from './volatile.js';
 import { history, mirror, mirrorMail, postAs, threadOfMessage, threads } from './discord-io.js';
 import { voiceThreadOf } from './voice-session.js';
 import { deliver, send } from './delivery.js';
@@ -59,86 +58,16 @@ export async function onPost(
     send(conn, { t: 'ack', of: 'post', ok: false, error: refusal });
     return;
   }
-  if (place.consume) delete agent.pending;
+  if (place.consume) {
+    delete agent.pending;
+    agentChanged(ctx);
+  }
   const channel =
     project.channels[msg.channel === 'decisions' ? 'decisions' : 'work'] ?? project.channels.work;
   if (!channel) throw new Error(ctx.t.common.noProjectChannel);
   const threadId = 'threadId' in place ? place.threadId : undefined;
   await postAs(ctx, agent, text, threadId ? { channel, threadId } : { channel }, msg.files);
   send(conn, { t: 'ack', of: 'post', ok: true });
-}
-
-export async function onAsk(
-  ctx: HubCtx,
-  conn: Connection,
-  msg: Extract<ClientMessage, { t: 'ask' }>,
-): Promise<void> {
-  const project = conn.project;
-  const agent = owns(conn, msg.agent);
-  const channel = project.channels.decisions ?? project.channels.work;
-  if (!channel) throw new Error(ctx.t.common.noProjectChannel);
-  const key = randomUUID().slice(0, 8);
-  rememberAsk(ctx, key, {
-    project: project.id,
-    agent: agent.name,
-    options: msg.options,
-    askId: msg.askId,
-  });
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    msg.options.map((option, index) =>
-      new ButtonBuilder()
-        .setCustomId(`ask:${key}:${index}`)
-        .setLabel(option.slice(0, 80))
-        .setStyle(index === 0 ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    ),
-  );
-  await channel.send({
-    content: ctx.t.ask.head(agent.name, agent.ownerId, msg.question),
-    components: [row],
-    allowedMentions: { users: [agent.ownerId] },
-  });
-  send(conn, { t: 'ack', of: 'ask', ok: true });
-}
-
-export async function onPermission(
-  ctx: HubCtx,
-  conn: Connection,
-  msg: Extract<ClientMessage, { t: 'permission' }>,
-): Promise<void> {
-  const project = conn.project;
-  const agent = owns(conn, msg.agent);
-  const channel = project.channels.decisions ?? project.channels.work;
-  if (!channel) throw new Error(ctx.t.common.noProjectChannel);
-  const key = randomUUID().slice(0, 8);
-  rememberPermission(ctx, key, {
-    project: project.id,
-    agent: agent.name,
-    requestId: msg.requestId,
-    tool: msg.tool,
-  });
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`perm:${key}:allow`)
-      .setLabel(ctx.t.permission.allow)
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId(`perm:${key}:deny`)
-      .setLabel(ctx.t.permission.deny)
-      .setStyle(ButtonStyle.Secondary),
-  );
-  const preview = msg.preview
-    ? `\n\`\`\`\n${msg.preview.replace(/```/g, "'''").slice(0, 1200)}\n\`\`\``
-    : '';
-  await channel.send({
-    content:
-      `${ctx.t.permission.head(agent.name, agent.ownerId, msg.description || msg.tool, preview)}\n-# ${ctx.t.permission.hint}`.slice(
-        0,
-        1990,
-      ),
-    components: [row],
-    allowedMentions: { users: [agent.ownerId] },
-  });
-  send(conn, { t: 'ack', of: 'permission', ok: true });
 }
 
 export async function onSend(

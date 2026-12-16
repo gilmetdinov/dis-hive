@@ -28,14 +28,15 @@ import {
 } from './goals.js';
 import { GRANT_OVER_MS } from './departments.js';
 import { scheduleOffice } from './office-board.js';
-import { agentFor, goalOf, hostFor, leadOf } from './roster.js';
+import { agentFor, checkRef, goalOf, hostFor, leadOf } from './roster.js';
+import { closeForGone, explainClosed } from './card-closing.js';
 import { notice } from './delivery.js';
 import { stopAgent } from './agent-control.js';
 import { audit } from './discord-io.js';
 import { isOperator } from './access.js';
-import { forgetProposal, proposalOf, rememberProposal } from './volatile.js';
+import { forgetProposal, proposalOf, rememberClosed, rememberProposal } from './volatile.js';
 import { type AgentEntry, type Project, live } from './hub-types.js';
-import type { HubCtx } from './hub-ctx.js';
+import type { GoalProposal, HubCtx } from './hub-ctx.js';
 
 /** Новые траты агентов владельца в проекте → сверка бюджета его задач. */
 export async function observeGoals(
@@ -391,6 +392,7 @@ export async function proposeGoal(
   rememberProposal(ctx, key, {
     project: project.id,
     agent: agent.name,
+    owner: agent.ownerId,
     title: msg.title,
     summary: msg.summary,
     budgetPct: msg.budgetPct,
@@ -423,26 +425,49 @@ export async function proposeGoal(
   return undefined;
 }
 
+/** Предложение задачи и его лид; нет — нажавшему объяснено почему, `undefined`. */
+async function openProposal(
+  ctx: HubCtx,
+  interaction: ButtonInteraction | ModalSubmitInteraction,
+  key: string,
+): Promise<{ proposal: GoalProposal; agent: AgentEntry } | undefined> {
+  const proposal = proposalOf(ctx, key);
+  if (!proposal || !ctx.projects.has(proposal.project)) {
+    await explainClosed(ctx, interaction, key);
+    return undefined;
+  }
+  const check = checkRef(ctx, proposal);
+  if ('why' in check) {
+    if (proposal.owner && interaction.user.id !== proposal.owner) {
+      await interaction.reply({
+        content: ctx.t.common.proposalOwner(`<@${proposal.owner}>`),
+        flags: MessageFlags.Ephemeral,
+      });
+      return undefined;
+    }
+    forgetProposal(ctx, key);
+    await closeForGone(ctx, interaction, key, proposal.agent, check.why);
+    return undefined;
+  }
+  if (interaction.user.id !== check.agent.ownerId) {
+    await interaction.reply({
+      content: ctx.t.common.proposalOwner(check.agent.ownerName),
+      flags: MessageFlags.Ephemeral,
+    });
+    return undefined;
+  }
+  return { proposal, agent: check.agent };
+}
+
 export async function onGoalProposalButton(
   ctx: HubCtx,
   interaction: ButtonInteraction,
   key: string,
   action: string,
 ): Promise<void> {
-  const proposal = proposalOf(ctx, key);
-  const agent = agentFor(ctx, proposal);
-  const project = proposal ? ctx.projects.get(proposal.project) : undefined;
-  if (!proposal || !agent || !project) {
-    await interaction.reply({ content: ctx.t.common.closed, flags: MessageFlags.Ephemeral });
-    return;
-  }
-  if (interaction.user.id !== agent.ownerId) {
-    await interaction.reply({
-      content: ctx.t.common.proposalOwner(agent.ownerName),
-      flags: MessageFlags.Ephemeral,
-    });
-    return;
-  }
+  const open = await openProposal(ctx, interaction, key);
+  if (!open) return;
+  const { proposal } = open;
   if (action === 'ok') {
     await acceptGoalProposal(ctx, interaction, key, proposal.budgetPct, '');
     return;
@@ -472,12 +497,9 @@ export async function onGoalProposalForm(
   key: string,
   action: string,
 ): Promise<void> {
-  const proposal = proposalOf(ctx, key);
-  const agent = agentFor(ctx, proposal);
-  if (!proposal || !agent) {
-    await interaction.reply({ content: ctx.t.common.closed, flags: MessageFlags.Ephemeral });
-    return;
-  }
+  const open = await openProposal(ctx, interaction, key);
+  if (!open) return;
+  const { proposal, agent } = open;
   const comment = interaction.fields.getTextInputValue('comment').trim();
   if (action === 'edit') {
     const budget = parseBudget(interaction.fields.getTextInputValue('budget'));
@@ -492,6 +514,7 @@ export async function onGoalProposalForm(
     return;
   }
   forgetProposal(ctx, key);
+  rememberClosed(ctx, key, { why: 'answered', agent: agent.name, by: interaction.user.username });
   notice(
     agent,
     `↩️ The owner did not approve the task "${proposal.title}": ${comment}\nFix it and propose again (propose_goal).`,
@@ -518,6 +541,7 @@ async function acceptGoalProposal(
   const project = proposal ? ctx.projects.get(proposal.project) : undefined;
   if (!proposal || !agent || !project) return;
   forgetProposal(ctx, key);
+  rememberClosed(ctx, key, { why: 'answered', agent: agent.name, by: interaction.user.username });
   if (goalOf(ctx, project.id, agent.ownerId)) {
     await interaction.reply({
       content: ctx.t.goal.alreadyOpenShort,

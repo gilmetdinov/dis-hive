@@ -225,10 +225,10 @@ describe('вопросы и разрешения', () => {
     await waitFor(() => expect(owner.called('update')).toBe(true));
     expect(owner.said).toContain(ru.ask.answered('Второй', `name-${OWNER}`));
 
-    // Карточка закрыта: повторное нажатие — «уже закрыто».
+    // Карточка закрыта: повторное нажатие — кто уже ответил, а не безличное «уже закрыто».
     const again = h.button(second, OWNER, card);
     await waitFor(() => expect(again.called('reply')).toBe(true));
-    expect(again.said).toContain(ru.common.closed);
+    expect(again.said).toContain(ru.restore.answeredBy(`name-${OWNER}`));
   });
 
   it('запрос разрешения: карточка, «разрешить» доходит вердиктом, в журнале запись', async () => {

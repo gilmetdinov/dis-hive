@@ -16,6 +16,7 @@ import { rememberMessageThread } from './volatile.js';
 import { deliver } from './delivery.js';
 import { type AgentEntry, type Project, live } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
+import { background } from './process-guard.js';
 
 export async function onVoiceState(
   ctx: HubCtx,
@@ -97,7 +98,11 @@ export function voiceThreadOf(ctx: HubCtx, projectId?: string): string | undefin
 /** Язык сменился: если идёт разговор, предупредить, что на новом языке озвучки нет. */
 export function recheckVoice(ctx: HubCtx): void {
   if (ctx.voice.current)
-    void warnNoVoice(ctx, ctx.voice.current.project, ctx.voice.current.threadId);
+    background(
+      ctx.log,
+      'voice_error',
+      warnNoVoice(ctx, ctx.voice.current.project, ctx.voice.current.threadId),
+    );
 }
 
 /** Ответ агента в треде голосового разговора — озвучиваем его голосом. */
@@ -109,7 +114,7 @@ export function echoToVoice(
 ): void {
   const voice = ctx.voice.current;
   if (voice && threadId && threadId === voice.threadId && voice.project.id === agent.project)
-    if (text.trim()) void voiceSay(ctx, text, agent.name);
+    if (text.trim()) background(ctx.log, 'voice_error', voiceSay(ctx, text, agent.name));
 }
 
 /** Озвучена ли речь на языке сервера: у синтезатора должна быть модель этого языка. */

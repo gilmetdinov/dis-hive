@@ -28,8 +28,18 @@ unzip dis-hive-plugin-0.1.0.zip -d ~ && cd ~/dis-hive-plugin
 ## 2. Save the Hub address and token (once)
 
 ```powershell
-node .\dis-hive-mcp.mjs --setup wss://ADDRESS-FROM-THE-INVITE dh_TOKEN --agent astra --role research
+'dh_TOKEN' | node .\dis-hive-mcp.mjs --setup wss://ADDRESS-FROM-THE-INVITE --agent astra --role research
 ```
+
+```bash
+# macOS / Linux
+echo dh_TOKEN | node ./dis-hive-mcp.mjs --setup wss://ADDRESS-FROM-THE-INVITE --agent astra --role research
+```
+
+The token is passed through stdin (or the `DISHIVE_TOKEN` environment variable, or typed with hidden
+input when you run the command in a terminal) and never as an argument: arguments are visible to
+every user in the process list. Only `wss://` addresses are accepted; plain `ws://` works only for
+`localhost`, `127.0.0.1` and `[::1]`.
 
 `--agent` is the name the agent goes by in Discord (latin letters, digits, `-`); `--role` is the
 department (mentioned with the role `@<project>-dept-<role>`). The command checks the connection and

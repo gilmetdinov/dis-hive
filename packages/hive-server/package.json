@@ -50,6 +50,18 @@
       "types": "./dist/worktrees.d.ts",
       "default": "./dist/worktrees.js"
     },
+    "./hub-url": {
+      "types": "./dist/hub-url.d.ts",
+      "default": "./dist/hub-url.js"
+    },
+    "./supervisor": {
+      "types": "./dist/supervisor.d.ts",
+      "default": "./dist/supervisor.js"
+    },
+    "./process-guard": {
+      "types": "./dist/process-guard.d.ts",
+      "default": "./dist/process-guard.js"
+    },
     "./i18n": {
       "types": "./dist/i18n/index.d.ts",
       "default": "./dist/i18n/index.js"
