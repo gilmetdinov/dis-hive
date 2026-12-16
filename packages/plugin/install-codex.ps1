@@ -1,5 +1,5 @@
-# dis-hive для Codex: установщик для Windows PowerShell 5.1+ и PowerShell 7.
-# Запуск из папки архива:  powershell -ExecutionPolicy Bypass -File .\install.ps1
+# dis-hive for Codex: installer for Windows PowerShell 5.1+ and PowerShell 7.
+# Run from the archive folder:  powershell -ExecutionPolicy Bypass -File .\install.ps1
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
@@ -9,64 +9,64 @@ $Server = Join-Path $Dir 'dis-hive-mcp.mjs'
 function Say($text) { Write-Host $text }
 function Fail($text) {
   Write-Host ''
-  Write-Host "Ошибка: $text" -ForegroundColor Red
-  Write-Host 'Подробности и ручная установка — в README.md в этой папке.'
+  Write-Host "Error: $text" -ForegroundColor Red
+  Write-Host 'Details and manual installation are in README.md in this folder.'
   exit 1
 }
 
 Say ''
-Say '=== dis-hive для Codex ==='
-Say "Папка плагина: $Dir"
+Say '=== dis-hive for Codex ==='
+Say "Plugin folder: $Dir"
 Say ''
 
 # 1. Node.js 22+
 $node = Get-Command node -ErrorAction SilentlyContinue
 if (-not $node) {
-  Fail 'не найден Node.js. Поставь его командой  winget install OpenJS.NodeJS.LTS  и перезапусти PowerShell.'
+  Fail 'Node.js not found. Install it with  winget install OpenJS.NodeJS.LTS  and restart PowerShell.'
 }
 $nodeVersion = (& node --version) -replace '^v', ''
 $nodeMajor = [int]($nodeVersion.Split('.')[0])
 if ($nodeMajor -lt 22) {
-  Fail "Node.js $nodeVersion слишком старый, нужен 22 или новее:  winget install OpenJS.NodeJS.LTS"
+  Fail "Node.js $nodeVersion is too old, 22 or newer is required:  winget install OpenJS.NodeJS.LTS"
 }
-Say "Node.js $nodeVersion — ок"
+Say "Node.js $nodeVersion - ok"
 
 # 2. Codex CLI
 $codex = Get-Command codex -ErrorAction SilentlyContinue
-if ($codex) { Say 'Codex CLI — ок' } else {
-  Say 'Codex CLI не найден: настройки сохраню, а плагин в Codex поставишь потом (см. README).'
+if ($codex) { Say 'Codex CLI - ok' } else {
+  Say 'Codex CLI not found: I will save the settings, and you can install the plugin in Codex later (see README).'
 }
 Say ''
 
-# 3. Данные из приглашения
+# 3. Data from the invite
 do {
-  $hub = (Read-Host 'Адрес Hub из приглашения (wss://...)').Trim()
+  $hub = (Read-Host 'Hub address from the invite (wss://...)').Trim()
 } until ($hub -match '^wss?://\S+$')
 do {
-  $token = (Read-Host 'Токен из приглашения (dh_...)').Trim()
+  $token = (Read-Host 'Token from the invite (dh_...)').Trim()
 } until ($token -match '^dh_\S{8,}$')
 $defaultAgent = ($env:USERNAME.ToLower() -replace '[^a-z0-9-]', '') + '-codex'
 if ($defaultAgent -eq '-codex') { $defaultAgent = 'codex' }
 do {
-  $agent = (Read-Host "Имя агента в Discord, латиницей [$defaultAgent]").Trim().ToLower()
+  $agent = (Read-Host "Agent name in Discord, latin letters [$defaultAgent]").Trim().ToLower()
   if (-not $agent) { $agent = $defaultAgent }
 } until ($agent -match '^[a-z0-9][a-z0-9-]{0,31}$')
 
 Say ''
-Say 'Проверяю связь с Hub...'
+Say 'Checking the connection to the Hub...'
 & node $Server --setup $hub $token --agent $agent
 if ($LASTEXITCODE -ne 0) {
-  Fail 'Hub не принял подключение. Проверь адрес и токен (адрес меняется, когда владелец перезапускает сервер).'
+  Fail 'The Hub did not accept the connection. Check the address and the token (the address changes when the owner restarts the server).'
 }
 
-# 4. Плагин в Codex
+# 4. Plugin in Codex
 if ($codex) {
   Say ''
-  Say 'Ставлю плагин в Codex...'
+  Say 'Installing the plugin in Codex...'
   & codex plugin marketplace add $Dir 2>&1 | Out-Host
   & codex plugin add dis-hive@dis-hive 2>&1 | Out-Host
   if ($LASTEXITCODE -ne 0) {
-    Say 'Команда codex plugin не сработала — подключаю как MCP-сервер.'
+    Say 'The codex plugin command failed - connecting it as an MCP server.'
     & codex mcp add dis-hive -- node $Server 2>&1 | Out-Host
     $config = Join-Path $env:USERPROFILE '.codex\config.toml'
     if ((Test-Path $config) -and -not (Select-String -Path $config -Pattern 'tool_timeout_sec' -Quiet)) {
@@ -78,11 +78,11 @@ if ($codex) {
 }
 
 Say ''
-Write-Host 'Готово.' -ForegroundColor Green
+Write-Host 'Done.' -ForegroundColor Green
 Say ''
-Say 'Как запустить агента:'
-Say '  1. cd в папку своего проекта и запусти  codex'
-Say '  2. Первым сообщением вставь:'
-Say '     Ты агент dis-hive. Вызови dis_hive_status, потом в цикле вызывай wait_for_messages и выполняй задачи из Discord; отвечай через discord_post. Не выходи из цикла, пока я не скажу.'
-Say "  3. В Discord пиши ему в канал «чат»:  @$agent ..."
+Say 'How to start the agent:'
+Say '  1. cd into your project folder and run  codex'
+Say '  2. Paste this as the first message:'
+Say '     You are a dis-hive agent. Call dis_hive_status, then call wait_for_messages in a loop and carry out the tasks from Discord; answer with discord_post. Do not leave the loop until I say so.'
+Say "  3. In Discord write to it in the chat channel:  @$agent ..."
 Say ''

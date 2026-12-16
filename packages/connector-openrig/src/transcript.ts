@@ -15,6 +15,8 @@ export interface TranscriptTurn {
   /** Нарратив до последнего инструмента — не ответ. */
   interim: string;
   tools: number;
+  /** Человек прервал ход (Esc): пометку для людей добавляет тот, кто показывает ответ. */
+  interrupted: boolean;
 }
 
 export interface TranscriptPollResult {
@@ -96,6 +98,7 @@ export class TranscriptTail {
 
   private texts: string[] = [];
   private tools = 0;
+  private interrupted = false;
   private boundary = 0;
   private endTurnAt: number | null = null;
 
@@ -183,7 +186,7 @@ export class TranscriptTail {
       if (text.length > 0) {
         result.inputs.push(text);
         if (text.includes('[Request interrupted')) {
-          this.texts.push('_(ход прерван)_');
+          this.interrupted = true;
           this.finish(result);
         }
       }
@@ -215,7 +218,7 @@ export class TranscriptTail {
   }
 
   private finish(result: TranscriptPollResult): void {
-    if (this.texts.length > 0 || this.tools > 0) {
+    if (this.texts.length > 0 || this.tools > 0 || this.interrupted) {
       const finalPart = this.texts.slice(this.boundary);
       const final = finalPart.length > 0 ? finalPart : this.texts.slice(-1);
       const interim = this.texts.slice(0, this.texts.length - final.length);
@@ -223,11 +226,13 @@ export class TranscriptTail {
         final: final.join('\n\n'),
         interim: interim.join('\n\n'),
         tools: this.tools,
+        interrupted: this.interrupted,
       });
     }
     this.texts = [];
     this.tools = 0;
     this.boundary = 0;
+    this.interrupted = false;
     this.endTurnAt = null;
   }
 }

@@ -2,18 +2,22 @@ import { PermissionFlagsBits } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
   apiChannelType,
-  defaultGuildTemplate,
   diffPlan,
   effectivePermissions,
   expectedMatrix,
+  guildTemplate,
+  liveChannelNames,
   planGuild,
   toApiOverwrites,
   toExistingGuild,
   verifyMatrix,
+  type ChannelNames,
   type RawChannel,
   type RawGuild,
   type RawRole,
 } from '../src/index';
+
+import { EN, RU } from './names';
 
 const GUILD = 'g-1';
 const BOT_USER = 'bot-user';
@@ -21,9 +25,9 @@ const BOT_USER = 'bot-user';
 const DEFAULT_EVERYONE = '2248473465835073';
 
 /** Сервер, на который план «применён»: то же, что сделает applyGuildPlan. */
-function simulatedGuild(projects: string[]): RawGuild {
+function simulatedGuild(projects: string[], names: ChannelNames = RU): RawGuild {
   const plan = planGuild(
-    defaultGuildTemplate,
+    guildTemplate(names),
     projects.map((id) => ({ id })),
   );
   const roles: RawRole[] = [
@@ -57,7 +61,7 @@ function simulatedGuild(projects: string[]): RawGuild {
 describe('сервер ↔ план (spec 8.5)', () => {
   it('применённый план читается обратно без отличий — повторный запуск ничего не делает', () => {
     const guild = simulatedGuild(['demo']);
-    const diff = diffPlan(planGuild(defaultGuildTemplate, { id: 'demo' }), toExistingGuild(guild));
+    const diff = diffPlan(planGuild(guildTemplate(RU), { id: 'demo' }), toExistingGuild(guild));
     expect(diff.rolesToCreate).toEqual([]);
     expect(diff.rolesToUpdate).toEqual([]);
     expect(diff.channelsToCreate).toEqual([]);
@@ -86,7 +90,7 @@ describe('матрица 9.1 на сервере с правами @everyone п�
     for (const projects of [['demo'], ['demo', 'other']]) {
       const guild = simulatedGuild(projects);
       const failed = projects.flatMap((id) =>
-        verifyMatrix(guild, expectedMatrix(id)).filter((result) => !result.ok),
+        verifyMatrix(guild, expectedMatrix(id, RU)).filter((result) => !result.ok),
       );
       expect(failed).toEqual([]);
     }
@@ -96,10 +100,20 @@ describe('матрица 9.1 на сервере с правами @everyone п�
     const guild = simulatedGuild(['demo']);
     const work = guild.channels.find((channel) => channel.name === 'чат');
     if (work) work.permission_overwrites = [];
-    const failed = verifyMatrix(guild, expectedMatrix('demo')).filter((result) => !result.ok);
+    const failed = verifyMatrix(guild, expectedMatrix('demo', RU)).filter((result) => !result.ok);
     expect(failed.some((item) => item.subject === '@everyone' && item.channel === 'demo/чат')).toBe(
       true,
     );
+  });
+
+  it('на английском сервере матрица та же', () => {
+    const guild = simulatedGuild(['demo', 'other'], EN);
+    const failed = ['demo', 'other'].flatMap((id) =>
+      verifyMatrix(guild, expectedMatrix(id, EN)).filter((result) => !result.ok),
+    );
+    expect(failed).toEqual([]);
+    // Каналы английские: русских имён нет.
+    expect(guild.channels.map((channel) => channel.name).join(' ')).not.toMatch(/[А-Яа-я]/);
   });
 
   it('Administrator даёт всё независимо от overwrites', () => {
@@ -115,5 +129,54 @@ describe('матрица 9.1 на сервере с правами @everyone п�
     expect(audit).toBeDefined();
     if (!audit) return;
     expect(effectivePermissions(guild, audit, { roleIds: [admin.id] })).toBe(~0n);
+  });
+});
+
+describe('liveChannelNames: смена языка не доведена до конца', () => {
+  const known = Object.fromEntries(
+    (Object.keys(RU) as Array<keyof ChannelNames>).map((key) => [key, [RU[key], EN[key]]]),
+  ) as Record<keyof ChannelNames, string[]>;
+  const channel = (id: string, name: string, type: number, parent?: string): RawChannel => ({
+    id,
+    name,
+    type,
+    ...(parent ? { parent_id: parent } : {}),
+  });
+  const guild = {
+    channels: [
+      channel('cat', 'demo', 4),
+      channel('w', 'чат', 0, 'cat'),
+      channel('o', 'office', 0, 'cat'),
+      channel('v', 'голос', 2, 'cat'),
+      channel('j', 'журнал', 0),
+      // Чужие каналы с такими же именами: в другой категории и голосовой «chat» — не наши.
+      channel('other', 'other', 4),
+      channel('x', 'decisions', 0, 'other'),
+      channel('y', 'chat', 2, 'cat'),
+    ],
+  };
+
+  it('находит каналы проекта в его категории и общие вне категорий — на любом языке', () => {
+    expect(liveChannelNames(guild, 'demo', known)).toEqual({
+      project: { work: 'чат', office: 'office', voice: 'голос' },
+      server: { journal: 'журнал' },
+    });
+  });
+
+  it('план с этими именами не заводит дублей рядом с каналами на прежнем языке', () => {
+    const live = liveChannelNames(guild, 'demo', known);
+    const plan = planGuild(guildTemplate(EN), { id: 'demo', names: live.project }, live.server);
+    const names = plan.channels.map((c) => c.name);
+    expect(names).toContain('чат');
+    expect(names).toContain('журнал');
+    expect(names).not.toContain('chat');
+    expect(names).not.toContain('hive-log');
+    // Чего на сервере нет совсем, заводится на новом языке.
+    expect(names).toContain('decisions');
+    expect(names).toContain('hive-limits');
+  });
+
+  it('проекта ещё нет — ничего не находит', () => {
+    expect(liveChannelNames(guild, 'fresh', known).project).toEqual({});
   });
 });

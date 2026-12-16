@@ -1,3 +1,4 @@
+import type { Messages } from './i18n/index.js';
 import type { UsageAccount } from './wire.js';
 
 /**
@@ -10,20 +11,19 @@ export interface PersonUsage {
   accounts: UsageAccount[];
 }
 
-const PROVIDER = { claude: 'Claude', codex: 'ChatGPT / Codex' } as const;
-
 function bar(used: number): string {
   const n = Math.max(0, Math.min(10, Math.round(used / 10)));
   return `${'█'.repeat(n)}${'░'.repeat(10 - n)}`;
 }
 
-function windowLabel(w: UsageAccount['windows'][number]): string {
-  if (w.kind === 'session') return 'сессия (5 ч)';
-  if (w.kind === 'week') return 'неделя';
-  return `неделя, ${w.label ?? 'модель'}`;
+function windowLabel(w: UsageAccount['windows'][number], m: Messages): string {
+  if (w.kind === 'session') return m.limits.session;
+  if (w.kind === 'week') return m.limits.week;
+  return m.limits.weekModel(w.label ?? m.limits.weekModelDefault);
 }
 
-export function limitsLines(person: PersonUsage, nowSec: number): string[] {
+export function limitsLines(person: PersonUsage, nowSec: number, m: Messages): string[] {
+  const provider = { claude: m.limits.providerClaude, codex: m.limits.providerCodex };
   const lines = [`**${person.name}**`];
   for (const account of person.accounts) {
     for (const w of account.windows) {
@@ -31,33 +31,34 @@ export function limitsLines(person: PersonUsage, nowSec: number): string[] {
       const warn = used >= 90 ? ' ⚠️' : '';
       const reset =
         w.resetsAt && w.resetsAt > nowSec
-          ? ` · сброс <t:${w.resetsAt}:R>`
+          ? m.limits.resetsAt(w.resetsAt)
           : w.resetsAt
-            ? ' · уже сброшен'
+            ? m.limits.resetDone
             : '';
       lines.push(
-        `${PROVIDER[account.provider]} · ${windowLabel(w)} \`${bar(used)}\` ${used}%${warn}${reset}`,
+        `${provider[account.provider]} · ${windowLabel(w, m)} \`${bar(used)}\` ${used}%${warn}${reset}`,
       );
     }
     const at = Math.floor(Date.parse(account.at) / 1000);
-    if (Number.isFinite(at)) lines.push(`-# ${PROVIDER[account.provider]}: цифры от <t:${at}:R>`);
+    if (Number.isFinite(at)) lines.push(m.limits.dataFrom(provider[account.provider], at));
   }
   return lines;
 }
 
 /** Текст сообщения-панели целиком. */
-export function renderLimits(people: PersonUsage[], hiddenCount: number, nowSec: number): string {
+export function renderLimits(
+  people: PersonUsage[],
+  hiddenCount: number,
+  nowSec: number,
+  m: Messages,
+): string {
   const blocks = people
     .filter((p) => p.accounts.length > 0)
-    .map((p) => limitsLines(p, nowSec).join('\n'));
-  const head = '**Лимиты подписок** — сколько уже израсходовано; обновляется само.';
-  const empty =
-    'Пока пусто. Цифры приходят от сервиса dis-hive на компьютере каждого — после первой работы агента.';
-  const foot = [
-    hiddenCount > 0 ? `Ещё ${hiddenCount} чел. не показывают свои лимиты.` : '',
-    'Показывать или скрыть свои — кнопкой ниже. Видно всем участникам сервера.',
-  ]
+    .map((p) => limitsLines(p, nowSec, m).join('\n'));
+  const foot = [hiddenCount > 0 ? m.limits.hidden(hiddenCount) : '', m.limits.foot]
     .filter(Boolean)
     .join(' ');
-  return [head, '', blocks.join('\n\n') || empty, '', `-# ${foot}`].join('\n').slice(0, 1990);
+  return [m.limits.head, '', blocks.join('\n\n') || m.limits.empty, '', `-# ${foot}`]
+    .join('\n')
+    .slice(0, 1990);
 }

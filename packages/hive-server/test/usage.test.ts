@@ -6,6 +6,7 @@ import {
   parsePlanUsage,
   statuslineText,
 } from '../src/usage';
+import { messages } from '../src/i18n';
 import { renderLimits } from '../src/limits';
 
 describe('лимиты подписок', () => {
@@ -22,7 +23,7 @@ describe('лимиты подписок', () => {
     ]);
     expect(windows[2]?.label).toBe('Fable');
     expect(statuslineText({ rate_limits: { five_hour: { used_percentage: 7 } } })).toBe(
-      'dis-hive · сессия 7%',
+      'dis-hive · session 7%',
     );
   });
 
@@ -56,9 +57,29 @@ describe('лимиты подписок', () => {
       ],
       1,
       1_900_000_000,
+      messages('ru'),
     );
     expect(text).toContain('Claude · неделя `██████████` 98% ⚠️ · сброс <t:2000000000:R>');
     expect(text).toContain('Ещё 1 чел. не показывают');
+  });
+
+  it('панель на английском: та же полоска, слова английские', () => {
+    const people = [
+      {
+        name: 'owner',
+        accounts: [
+          {
+            provider: 'claude' as const,
+            windows: [{ kind: 'week' as const, usedPct: 98, resetsAt: 2_000_000_000 }],
+            at: '2026-12-14T17:00:00Z',
+          },
+        ],
+      },
+    ];
+    const text = renderLimits(people, 1, 1_900_000_000, messages('en'));
+    expect(text).toContain('`██████████` 98% ⚠️');
+    expect(text).toContain('<t:2000000000:R>');
+    expect(text).not.toMatch(/[А-Яа-яЁё]/);
   });
 });
 

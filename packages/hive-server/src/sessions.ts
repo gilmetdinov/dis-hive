@@ -289,7 +289,7 @@ export function confirmDevChannel(
     }
     if (/I am using this for local development/.test(screen)) {
       tmux(['send-keys', '-t', session, 'Enter']);
-      log(`${session}: подтверждён dev-канал`);
+      log(`${session}: dev channel confirmed`);
       return;
     }
     if (Date.now() < deadline) setTimeout(tick, 1000).unref();
@@ -303,7 +303,7 @@ export function startSession(
   command: string[],
   log: (text: string) => void = () => undefined,
 ): void {
-  if (!hasTmux()) throw new Error('нужен tmux (macOS/Linux: brew install tmux)');
+  if (!hasTmux()) throw new Error('tmux is required (macOS/Linux: brew install tmux)');
   if (sessionAlive(dep.session))
     // respawn-pane выполняет сервер tmux: старый процесс убивается, новый стартует в той же сессии.
     tmux(['respawn-pane', '-k', '-t', dep.session, '-c', dep.cwd, ...envArgs(dep), ...command]);
@@ -326,7 +326,7 @@ export function startSession(
 }
 
 export const RESTART_PROMPT =
-  'Тебя перезапустили из Discord. Продолжай с того места, где остановился; коротко отпишись в Discord, на чём ты.';
+  'You were restarted from Discord. Continue where you left off; briefly tell people in Discord what you are on.';
 
 /** Перезапуск: Claude — тот же разговор (--resume), Codex — новая сессия с той же ролью. */
 export function relaunchSession(
@@ -337,7 +337,7 @@ export function relaunchSession(
   const mode = dep.harness === 'codex' ? { kind: 'new' as const } : { kind: 'resume' as const };
   const prompt =
     dep.harness === 'codex'
-      ? `${RESTART_PROMPT} Ты агент dis-hive «${dep.name}»: сообщения приходят через инструмент wait_for_messages — вызови его.`
+      ? `${RESTART_PROMPT} You are the dis-hive agent "${dep.name}": messages arrive through the wait_for_messages tool — call it.`
       : RESTART_PROMPT;
   startSession(dep, sessionCommand(dep, mode, prompt, mcpServer), log);
 }

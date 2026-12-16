@@ -61,7 +61,7 @@ export function readSubagents(sessionDir: string, startedAt: number, now = Date.
         (v): v is string => typeof v === 'string' && v.trim() !== '',
       );
       out.running.push({
-        task: (task ?? 'субагент').slice(0, 80),
+        task: (task ?? '').slice(0, 80),
         ...(typeof meta.model === 'string' && meta.model !== 'inherit'
           ? { model: meta.model.slice(0, 40) }
           : {}),

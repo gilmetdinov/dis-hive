@@ -17,11 +17,16 @@ const ZERO_WIDTH = '​';
  * портит. Три обратные кавычки подряд внутри команды закрыли бы блок — разбиваем их невидимым
  * пробелом. Не влезает — режем середину (начало, конец и вопрос остаются) с пометкой.
  */
-export function cardText(head: string, body: string, max = CARD_MAX): string {
+export function cardText(
+  head: string,
+  body: string,
+  clipped: (skipped: number) => string,
+  max = CARD_MAX,
+): string {
   if (body.trim() === '') return head.slice(0, max);
   const safe = body.replace(/`{3,}/g, (run) => (run.match(/`{1,2}/g) ?? []).join(ZERO_WIDTH));
   const frame = '\n```\n'.length + '\n```'.length;
-  return `${head}\n\`\`\`\n${clipMiddle(safe, Math.max(200, max - head.length - frame))}\n\`\`\``;
+  return `${head}\n\`\`\`\n${clipMiddle(safe, Math.max(200, max - head.length - frame), clipped)}\n\`\`\``;
 }
 
 export interface CardShown {

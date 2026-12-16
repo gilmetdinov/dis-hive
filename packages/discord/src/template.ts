@@ -28,7 +28,25 @@ export interface RoleTemplate {
   permissions: string[];
 }
 
+/** Логический канал продукта: язык сервера меняет его имя, но не суть и права. */
+export type ChannelKey = 'work' | 'office' | 'decisions' | 'docs' | 'voice' | 'journal' | 'limits';
+
+/** Имена каналов на одном языке: словарь Hub передаёт их параметром, пакет языков не знает. */
+export type ChannelNames = Record<ChannelKey, string>;
+
+export const CHANNEL_KEYS: readonly ChannelKey[] = [
+  'work',
+  'office',
+  'decisions',
+  'docs',
+  'voice',
+  'journal',
+  'limits',
+];
+
 export interface ChannelTemplate {
+  /** Логический канал: у него есть имя на языке сервера. У категории проекта ключа нет. */
+  key?: ChannelKey;
   name: string;
   type: 'category' | 'text' | 'voice';
   parentName?: string;
@@ -49,20 +67,6 @@ export interface GuildTemplate {
   /** Категория и каналы проекта: на каждый проект. */
   projectChannels: ChannelTemplate[];
 }
-
-/**
- * Имена каналов. Каналы проекта лежат в категории с id проекта и называются коротко —
- * поэтому канал однозначно определяется парой «категория/имя» (`channelKey`).
- */
-export const CHANNEL_NAMES = {
-  work: 'чат',
-  office: 'офис',
-  decisions: 'решения',
-  docs: 'документы',
-  voice: 'голос',
-  journal: 'журнал',
-  limits: 'лимиты',
-} as const;
 
 /** Старые имена (до упрощения): `<proj>-work` и т.д. — для переезда существующих серверов. */
 export const LEGACY_CHANNEL_NAMES = {
@@ -135,8 +139,13 @@ export const serverRoles: RoleTemplate[] = [
   { name: 'hive-member', permissions: [] },
 ];
 
-const projectText = (name: string, operatorText: ChannelAccess): ChannelTemplate => ({
-  name,
+const projectText = (
+  key: ChannelKey,
+  names: ChannelNames,
+  operatorText: ChannelAccess,
+): ChannelTemplate => ({
+  key,
+  name: names[key],
   type: 'text',
   parentName: '{proj}',
   access: {
@@ -147,7 +156,11 @@ const projectText = (name: string, operatorText: ChannelAccess): ChannelTemplate
   },
 });
 
-export const defaultGuildTemplate: GuildTemplate = {
+/**
+ * Шаблон сервера для имён каналов одного языка. Каналы проекта лежат в категории с id проекта
+ * и называются коротко — поэтому канал определяется парой «категория/имя» (`channelKey`).
+ */
+export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
   serverRoles,
   projectRoles,
   projectChannels: [
@@ -161,15 +174,16 @@ export const defaultGuildTemplate: GuildTemplate = {
         '{proj}-operator-text': { view: true },
       },
     },
-    projectText(CHANNEL_NAMES.work, readerSend),
+    projectText('work', names, readerSend),
     // Офис — доска бота: писать в него не может никто, кроме бота.
-    projectText(CHANNEL_NAMES.office, reader),
+    projectText('office', names, reader),
     // Решения — кнопками утверждающих (8.4); писать сюда могут только операторы.
-    projectText(CHANNEL_NAMES.decisions, readerSend),
+    projectText('decisions', names, readerSend),
     // Документы — отчёты, сравнения, скриншоты агентов: пост бота + тред для обсуждения.
-    projectText(CHANNEL_NAMES.docs, readerSend),
+    projectText('docs', names, readerSend),
     {
-      name: CHANNEL_NAMES.voice,
+      key: 'voice',
+      name: names.voice,
       type: 'voice',
       parentName: '{proj}',
       access: {
@@ -184,7 +198,8 @@ export const defaultGuildTemplate: GuildTemplate = {
   serverChannels: [
     {
       // Журнал — события всех проектов, поэтому только владельцу (9.1 «отказы видны владельцу»).
-      name: CHANNEL_NAMES.journal,
+      key: 'journal',
+      name: names.journal,
       type: 'text',
       access: {
         [EVERYONE]: everyoneText,
@@ -195,7 +210,8 @@ export const defaultGuildTemplate: GuildTemplate = {
     {
       // Лимиты подписок — только участникам улья (владелец и приглашённые), пишет только бот;
       // показываются только те, кто сам разрешил.
-      name: CHANNEL_NAMES.limits,
+      key: 'limits',
+      name: names.limits,
       type: 'text',
       access: {
         [EVERYONE]: everyoneText,
@@ -205,4 +221,4 @@ export const defaultGuildTemplate: GuildTemplate = {
       },
     },
   ],
-};
+});

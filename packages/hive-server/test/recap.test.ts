@@ -2,7 +2,16 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { clearTask, readPending, recapHook, recapText, redact, trackTask } from '../src/recap';
+import {
+  clearTask,
+  readPending,
+  recalledLanguage,
+  recapHook,
+  recapText,
+  redact,
+  rememberLanguage,
+  trackTask,
+} from '../src/recap';
 import {
   AUTOCOMPACT_DEFAULT,
   agentSettings,
@@ -98,26 +107,41 @@ describe('--settings сессии', () => {
 describe('памятка после сжатия', () => {
   it('сотрудник отдела: имя, проект, роль, вводная, куда отвечать', () => {
     const text = recapText(dep(), []);
-    expect(text).toContain('«combat-1» проекта demo');
-    expect(text).toContain('сотрудник отдела «combat»');
+    expect(text).toContain('the dis-hive agent "combat-1" of project demo');
+    expect(text).toContain('a member of the department "combat"');
     expect(text).toContain('Сделай боёвку: удар, блок, перекат.');
     expect(text).toContain('mcp__dis-hive__discord_post');
-    expect(text).toContain('Неотвеченных поручений плагин не помнит.');
+    expect(text).toContain('The plugin remembers no unanswered assignments.');
   });
 
   it('лид и канал плагина', () => {
     const lead = dep({ name: 'lead', role: 'lead', dept: undefined, lead: true, brief: undefined });
     delete (lead as { dept?: string }).dept;
     const text = recapText({ ...lead, channel: 'plugin:dis-hive@dis-hive' }, []);
-    expect(text).toContain('главный агент (лид)');
+    expect(text).toContain('lead agent of the project');
     expect(text).toContain('mcp__plugin_dis-hive_dis-hive__discord_post');
-    expect(text).toContain('Исходной задачи при запуске не было');
+    expect(text).toContain('There was no task at launch');
   });
 
   it('запись старого формата без lead: роль lead без отдела — лид', () => {
     const old = dep({ role: 'lead' });
     delete (old as { dept?: string }).dept;
-    expect(recapText(old, [])).toContain('главный агент (лид)');
+    expect(recapText(old, [])).toContain('lead agent of the project');
+  });
+
+  it('памятка называет язык сервера, когда он известен', () => {
+    expect(recapText(dep(), [], 'ru')).toContain('in Russian');
+    expect(recapText(dep(), [], 'en')).toContain('in English');
+    expect(recapText(dep(), [])).toContain('server language');
+  });
+
+  it('язык сервера запоминается на диске для хука', () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'dis-hive-lang-')), 'language');
+    expect(recalledLanguage(file)).toBeUndefined();
+    rememberLanguage('en', file);
+    expect(recalledLanguage(file)).toBe('en');
+    rememberLanguage('ru', file);
+    expect(recalledLanguage(file)).toBe('ru');
   });
 
   it('токены и секреты не попадают в памятку', () => {

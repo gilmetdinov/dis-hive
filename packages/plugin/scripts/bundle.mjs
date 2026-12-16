@@ -15,7 +15,7 @@ const json = (file, data) => {
   writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 };
 const description =
-  'Подключает сессию к Discord-проекту dis-hive: задачи из Discord, ответы, вопросы кнопками, связь агентов.';
+  'Connects a session to a dis-hive Discord project: tasks from Discord, replies, questions with buttons, agent-to-agent mail.';
 const author = { name: 'dis-hive' };
 
 rmSync(out, { recursive: true, force: true });
@@ -51,7 +51,7 @@ json(join(codex, '.codex-plugin', 'plugin.json'), {
   mcpServers: './.mcp.json',
   interface: {
     displayName: 'dis-hive',
-    shortDescription: 'Агенты в Discord',
+    shortDescription: 'Agents in Discord',
     category: 'Productivity',
     developerName: 'dis-hive',
   },
@@ -105,9 +105,9 @@ writeFileSync(join(codexOut, 'install.ps1'), `\uFEFF${ps1}`);
 const codexZip = join(root, 'dist', `dis-hive-codex-${version}.zip`);
 rmSync(codexZip, { force: true });
 execFileSync('zip', ['-qr', codexZip, 'dis-hive-codex'], { cwd: join(root, 'dist') });
-console.log(`архив Codex: ${codexZip}`);
+console.log(`Codex archive: ${codexZip}`);
 
 const zip = join(root, 'dist', `dis-hive-plugin-${version}.zip`);
 rmSync(zip, { force: true });
 execFileSync('zip', ['-qr', zip, 'dis-hive-plugin'], { cwd: join(root, 'dist') });
-console.log(`собрано: ${out}\nархив: ${zip}`);
+console.log(`built: ${out}\narchive: ${zip}`);

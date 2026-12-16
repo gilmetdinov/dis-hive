@@ -64,7 +64,7 @@ export class RigCli implements RigPort {
     const tmuxKey =
       { enter: 'Enter', escape: 'Escape', up: 'Up', down: 'Down' }[key as string] ?? key;
     if (!/^(Enter|Escape|Up|Down|\d)$/.test(tmuxKey))
-      throw new Error(`клавиша ${key} не поддерживается`);
+      throw new Error(`key ${key} is not supported`);
     await execFileAsync('tmux', ['send-keys', '-t', seatId, tmuxKey], { timeout: 10_000 });
   }
 

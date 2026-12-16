@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Goal } from './goals.js';
+import { isLanguage, type Language } from './i18n/index.js';
 
 /**
  * Состояние Hub MVP в одном JSON-файле: токены приглашений (только хеши) и привязки
@@ -32,6 +33,8 @@ export interface HubState {
   shareUsage?: Record<string, boolean>;
   /** Задачи студии с бюджетом и гранты отделов. */
   goals?: Goal[];
+  /** Язык сервера. Нет в файле — установка старая (русский) или ещё пустая (английский). */
+  language?: Language;
 }
 
 export function hashToken(token: string): string {
@@ -70,6 +73,8 @@ export class Store {
   /** Выдать токен: прежние активные токены этого человека в проекте отзываются. */
   issue(input: Omit<Invite, 'hash' | 'createdAt' | 'revokedAt'>, now = new Date()): string {
     this.load();
+    // Первое приглашение не должно превратить новую установку в «старую»: язык фиксируем до него.
+    this.state.language = this.derivedLanguage();
     for (const invite of this.state.invites) {
       if (invite.userId === input.userId && invite.project === input.project && !invite.revokedAt) {
         invite.revokedAt = now.toISOString();
@@ -105,8 +110,49 @@ export class Store {
     return [...(this.state.projects ?? [])];
   }
 
+  /**
+   * Язык сервера. Поля в файле нет: если в нём уже есть проекты или приглашения, это установка
+   * до перевода — русский; иначе установка новая — английский. Выбор запоминается (`initLanguage`), пока
+   * проектов ещё нет, иначе первый же проект перевернул бы язык на русский.
+   */
+  language(): Language {
+    this.load();
+    return this.derivedLanguage();
+  }
+
+  private derivedLanguage(usedElsewhere = false): Language {
+    const saved = this.state.language;
+    if (isLanguage(saved)) return saved;
+    // Выданные приглашения — признак установки, которой уже пользовались (проекты могли идти
+    // только аргументами командной строки): она русская.
+    const used =
+      usedElsewhere || (this.state.projects ?? []).length > 0 || this.state.invites.length > 0;
+    return used ? 'ru' : 'en';
+  }
+
+  /**
+   * Записать язык в файл, если его там ещё нет. `usedElsewhere` — проекты, известные не из файла
+   * (аргументы запуска Hub): такая установка тоже прежняя, русская.
+   */
+  initLanguage(usedElsewhere = false): Language {
+    this.load();
+    const language = this.derivedLanguage(usedElsewhere);
+    if (this.state.language !== language) {
+      this.state.language = language;
+      this.save();
+    }
+    return language;
+  }
+
+  setLanguage(language: Language): void {
+    this.load();
+    this.state.language = language;
+    this.save();
+  }
+
   addProject(project: string): void {
     this.load();
+    this.state.language = this.derivedLanguage();
     const list = new Set(this.state.projects ?? []);
     list.add(project);
     this.state.projects = [...list].sort();

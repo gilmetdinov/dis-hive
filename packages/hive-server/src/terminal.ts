@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { coded, type Coded } from './i18n/codes.js';
 
 /**
  * Терминал агента: прочитать экран и нажать клавишу. Где агент живёт — tmux (места OpenRig,
@@ -63,7 +64,7 @@ export function pressKey(ref: TerminalRef, key: Key): void {
   const tmuxKey = TMUX_KEYS[key] ?? key;
   const herdrKey = HERDR_KEYS[key] ?? key;
   if (!/^(Enter|Escape|Up|Down|\d)$/.test(tmuxKey) || !/^(enter|esc|up|down|\d)$/.test(herdrKey))
-    throw new Error(`клавиша ${key} не поддерживается`);
+    throw new Error(`key ${key} is not supported`);
   if (ref.kind === 'tmux') run('tmux', ['send-keys', '-t', ref.target, tmuxKey]);
   else run('herdr', ['pane', 'send-keys', ref.pane, herdrKey]);
 }
@@ -78,7 +79,7 @@ export function chooseOption(ref: TerminalRef, key: string): void {
     return;
   }
   const m = /^p(\d)$/.exec(key);
-  if (!m?.[1]) throw new Error(`вариант ${key} не распознан`);
+  if (!m?.[1]) throw new Error(`option ${key} not recognized`);
   for (let i = 0; i < 8; i += 1) pressKey(ref, 'up');
   for (let i = 0; i < Number(m[1]); i += 1) pressKey(ref, 'down');
   pressKey(ref, 'enter');
@@ -86,14 +87,17 @@ export function chooseOption(ref: TerminalRef, key: string): void {
 
 /** Набрать строку и отправить (будильник Codex: «пришло сообщение»). Только tmux. */
 export function typeLine(ref: TerminalRef, text: string): void {
-  if (ref.kind !== 'tmux') throw new Error('ввод текста — только в tmux');
+  if (ref.kind !== 'tmux') throw new Error('typing text works only in tmux');
   run('tmux', ['send-keys', '-t', ref.target, '-l', text]);
   run('tmux', ['send-keys', '-t', ref.target, 'Enter']);
 }
 
 /** Вопрос в терминале: текст и варианты «1. Yes / 2. No». */
 export interface ScreenDialog {
+  /** Причина «ждёт»: английская фраза (запасная), для людей — `reasonCode`. */
   reason: string;
+  /** Фиксированная причина кодом: Hub скажет её на языке сервера. У вопросов из самого терминала кода нет. */
+  reasonCode?: Coded;
   question: string;
   options: Array<{ key: string; label: string }>;
 }
@@ -137,9 +141,13 @@ export const DIALOG_QUESTION_MAX = 1500;
  * Сократить текст до `max` знаков, оставив начало и конец: в хвосте обычно конец команды и сам
  * вопрос. Обрезка помечена («пропущено N симв.»), режем по границам строк, где это недалеко.
  */
-export function clipMiddle(text: string, max: number): string {
+export function clipMiddle(
+  text: string,
+  max: number,
+  marker: (skipped: number) => string = (n) => `… ${n} chars skipped …`,
+): string {
   if (text.length <= max) return text;
-  const reserve = `\n… пропущено ${text.length} симв. …\n`.length;
+  const reserve = `\n${marker(text.length)}\n`.length;
   const room = Math.max(0, max - reserve);
   const headLen = Math.floor(room * 0.4);
   const tailLen = room - headLen;
@@ -149,7 +157,7 @@ export function clipMiddle(text: string, max: number): string {
   if (cut > headLen / 2) head = head.slice(0, cut);
   const nl = tail.indexOf('\n');
   if (nl >= 0 && nl < tailLen / 2) tail = tail.slice(nl + 1);
-  return `${head}\n… пропущено ${text.length - head.length - tail.length} симв. …\n${tail}`;
+  return `${head}\n${marker(text.length - head.length - tail.length)}\n${tail}`;
 }
 
 /** Верх диалога: угол рамки или сплошная линия на всю ширину (пунктир ╌ — внутри диалога). */
@@ -204,8 +212,9 @@ function dialogQuestion(raw: string[], first: number): string {
  * линия), а не последние строки. Без нумерованных вариантов — только причина (Enter/Esc).
  */
 export function screenDialog(screen: string): ScreenDialog | undefined {
-  const reason = screenWaits(screen);
-  if (!reason) return undefined;
+  const wait = screenWait(screen);
+  if (!wait) return undefined;
+  const { reason, reasonCode } = wait;
   const raw = screen.split('\n');
   const base = Math.max(0, raw.length - 24);
   const lines = raw.slice(base).map((line) => line.replace(BOX, ''));
@@ -226,10 +235,16 @@ export function screenDialog(screen: string): ScreenDialog | undefined {
   if (options.length === 0) {
     const menu = cursorMenu(raw.slice(base));
     if (menu)
-      return { reason, question: dialogQuestion(raw, base + menu.first), options: menu.options };
+      return {
+        reason,
+        ...(reasonCode ? { reasonCode } : {}),
+        question: dialogQuestion(raw, base + menu.first),
+        options: menu.options,
+      };
   }
   return {
     reason,
+    ...(reasonCode ? { reasonCode } : {}),
     question: dialogQuestion(raw, first >= 0 ? base + first : raw.length),
     options: options.slice(0, 6),
   };
@@ -290,17 +305,22 @@ export function screenCompacting(screen: string): boolean {
  * («Do you want to…», «❯ 1. Yes», «Allow …?»). Проверяем низ экрана.
  */
 export function screenWaits(screen: string): string | undefined {
+  return screenWait(screen)?.reason;
+}
+
+function screenWait(screen: string): { reason: string; reasonCode?: Coded } | undefined {
   const tail = screen.split('\n').slice(-18).join('\n');
   const m =
     /Do you want to ([^\n?]{3,120})\?/i.exec(tail) ??
     /(Allow [^\n?]{3,120})\?/i.exec(tail) ??
     /(Would you like to [^\n?]{3,120})\?/i.exec(tail);
-  if (m) return m[1]?.trim();
+  if (m?.[1]) return { reason: m[1].trim() };
   if (/trust the files in this folder|I trust this folder|review what's in this folder/i.test(tail))
-    return 'доверять ли папке проекта';
-  if (/enter to confirm\s*·\s*esc to cancel/i.test(tail)) return 'выбор в терминале';
+    return { reason: 'whether to trust the project folder', reasonCode: coded('dialog.trust', {}) };
+  if (/enter to confirm\s*·\s*esc to cancel/i.test(tail))
+    return { reason: 'a choice in the terminal', reasonCode: coded('dialog.choice', {}) };
   if (/❯\s*1\.\s*Yes/.test(tail) || /Press Enter to continue/i.test(tail))
-    return 'диалог в терминале';
+    return { reason: 'a dialog in the terminal', reasonCode: coded('dialog.terminal', {}) };
   return undefined;
 }
 

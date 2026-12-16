@@ -358,7 +358,7 @@ export function readCodexUsage(
 /** Строка состояния dis-hive: коротко лимиты, если своей строки у человека нет. */
 export function statuslineText(input: unknown): string {
   const windows = claudeWindows((input as { rate_limits?: unknown } | null)?.rate_limits);
-  const label = { session: 'сессия', week: 'неделя', week_model: 'неделя' };
+  const label = { session: 'session', week: 'week', week_model: 'week' };
   return windows.length
     ? `dis-hive · ${windows.map((w) => `${w.label ?? label[w.kind]} ${Math.round(w.usedPct)}%`).join(' · ')}`
     : 'dis-hive';

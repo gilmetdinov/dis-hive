@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { enPlural, ruPlural } from '../src/i18n/plural';
 import { describe, expect, it } from 'vitest';
 import {
   approveGrant,
@@ -8,7 +9,6 @@ import {
   grantSpent,
   newGoal,
   observeCost,
-  plural,
   teamBrief,
   teamNames,
   teamOf,
@@ -69,10 +69,10 @@ describe('отдел из нескольких сотрудников', () => {
   });
 
   it('вводная: разбивку предлагает первый, с частями — у каждого своя', () => {
-    expect(teamBrief(grant(), 'combat-1', 'lead', 'HUD')).toContain('Начни с разбивки');
-    expect(teamBrief(grant(), 'combat-2', 'lead', 'HUD')).toContain('пришлёт combat-1');
+    expect(teamBrief(grant(), 'combat-1', 'lead', 'HUD')).toContain('Start with the split');
+    expect(teamBrief(grant(), 'combat-2', 'lead', 'HUD')).toContain('combat-1 will send the split');
     const split = teamBrief(grant({ parts: ['ядро', 'эффекты'] }), 'combat-2', 'lead', 'HUD');
-    expect(split).toContain('Ты начинаешь с этого: эффекты');
+    expect(split).toContain('You start with this: эффекты');
   });
 
   it('сообщение отделу по имени и в его треде — всем сотрудникам', () => {
@@ -94,8 +94,16 @@ describe('отдел из нескольких сотрудников', () => {
     ).toEqual(['combat-1', 'combat-2']);
   });
 
+  it('число по-английски', () => {
+    expect([1, 2, 0].map((n) => enPlural(n, 'session'))).toEqual([
+      '1 session',
+      '2 sessions',
+      '0 sessions',
+    ]);
+  });
+
   it('число по-русски', () => {
-    const say = (n: number) => plural(n, 'сессия', 'сессии', 'сессий');
+    const say = (n: number) => ruPlural(n, 'сессия', 'сессии', 'сессий');
     expect([1, 2, 5, 11, 12, 21, 22].map(say).map((t) => t.split(' ')[1])).toEqual([
       'сессия',
       'сессии',

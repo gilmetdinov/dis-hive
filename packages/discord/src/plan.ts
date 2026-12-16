@@ -3,6 +3,7 @@ import {
   BOT,
   channelKey,
   type ChannelAccess,
+  type ChannelNames,
   type ChannelTemplate,
   type GuildTemplate,
 } from './template.js';
@@ -73,14 +74,18 @@ function overwriteFor(role: string, access: ChannelAccess): OverwritePlan {
   return { role, allow, deny };
 }
 
-function planChannel(channel: ChannelTemplate, replace: (value: string) => string): ChannelPlan {
+function planChannel(
+  channel: ChannelTemplate,
+  replace: (value: string) => string,
+  names: Partial<ChannelNames> = {},
+): ChannelPlan {
   const overwrites = Object.entries(channel.access)
     .map(([role, access]) => overwriteFor(replace(role), access))
     .filter((overwrite) => overwrite.allow.length > 0 || overwrite.deny.length > 0)
     .sort((a, b) => a.role.localeCompare(b.role));
 
   const plan: ChannelPlan = {
-    name: replace(channel.name),
+    name: (channel.key ? names[channel.key] : undefined) ?? replace(channel.name),
     type: channel.type,
     overwrites,
   };
@@ -88,14 +93,22 @@ function planChannel(channel: ChannelTemplate, replace: (value: string) => strin
   return plan;
 }
 
+/** Проект плана; `names` — имена его каналов, если они не по шаблону (сервер ещё на прежнем языке). */
+export interface PlanProject {
+  id: string;
+  names?: Partial<ChannelNames>;
+}
+
 /**
  * План сервера: роли и каналы каждого проекта (`{proj}` → id) плюс общие роли и
- * каналы сервера ровно один раз. Общие каналы не зависят от состава проектов,
+ * каналы сервера ровно один раз. Имена каналов, которые на сервере уже называются иначе
+ * (идёт смена языка), передаются в `names`, чтобы план не завёл дубли. Общие каналы не зависят от состава проектов,
  * поэтому добавление проекта не переписывает их права (spec 8.5, идемпотентность).
  */
 export function planGuild(
   template: GuildTemplate,
-  projects: { id: string } | Array<{ id: string }>,
+  projects: PlanProject | PlanProject[],
+  serverNames: Partial<ChannelNames> = {},
 ): GuildPlan {
   const list = Array.isArray(projects) ? projects : [projects];
   const same = (value: string): string => value;
@@ -116,10 +129,10 @@ export function planGuild(
   const channels: ChannelPlan[] = [
     ...list.flatMap((project) =>
       template.projectChannels.map((channel) =>
-        planChannel(channel, (value) => value.replaceAll('{proj}', project.id)),
+        planChannel(channel, (value) => value.replaceAll('{proj}', project.id), project.names),
       ),
     ),
-    ...template.serverChannels.map((channel) => planChannel(channel, same)),
+    ...template.serverChannels.map((channel) => planChannel(channel, same, serverNames)),
   ];
 
   return { roles, channels: withBotAccess(channels) };
@@ -181,7 +194,7 @@ export function requiredBotPermissions(template: GuildTemplate): bigint {
   for (const overwrite of templateOverwrites(template)) {
     for (const name of [...overwrite.allow, ...overwrite.deny]) {
       const bit = PermissionFlagsBits[name as keyof typeof PermissionFlagsBits];
-      if (bit === undefined) throw new Error(`неизвестное право Discord: ${name}`);
+      if (bit === undefined) throw new Error(`unknown Discord permission: ${name}`);
       bits.add(bit);
     }
   }

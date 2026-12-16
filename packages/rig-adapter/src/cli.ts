@@ -8,6 +8,15 @@
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
 import { WIRE_VERSION, type ClientMessage, type ServerMessage } from 'hive-server/wire';
+import {
+  coded,
+  CodedError,
+  isLanguage,
+  said,
+  welcomeLanguage,
+  type Coded,
+  type Language,
+} from 'hive-server/i18n';
 import { RigAdapter } from './adapter.js';
 import { managedCompactionActive } from './compaction.js';
 import { RigCli } from './rig.js';
@@ -29,11 +38,11 @@ const log = (line: string): void => {
 const rigName = values.rig;
 const token = process.env.DISHIVE_TOKEN;
 if (!rigName) {
-  console.error('нужен --rig <имя рига>');
+  console.error('--rig <rig name> is required');
   process.exit(64);
 }
 if (!token || token.length < 16) {
-  console.error('нужна переменная окружения DISHIVE_TOKEN (≥ 16 символов)');
+  console.error('the DISHIVE_TOKEN environment variable is required (at least 16 characters)');
   process.exit(64);
 }
 const authToken: string = token;
@@ -44,19 +53,31 @@ const tickMs = Math.max(500, Number(values['tick-ms']) || 2000);
 let socket: WebSocket | null = null;
 function sendToHub(message: ClientMessage): void {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-  else log(`hub недоступен, потеряно: ${message.t}`);
+  else log(`hub unavailable, lost: ${message.t}`);
 }
+
+/** Язык сервера: Hub сообщает при подключении и при смене. */
+let serverLanguage: Language | undefined;
 
 const rigCli = new RigCli(rigName);
 const adapter = new RigAdapter({
   rig: rigCli,
-  post: (agent, text, replyTo) => sendToHub({ t: 'post', agent, text, replyTo }),
+  post: (agent, text, replyTo, notice, tail) =>
+    sendToHub({
+      t: 'post',
+      agent,
+      text,
+      replyTo,
+      ...(notice ? { notice } : {}),
+      ...(tail ? { tail } : {}),
+    }),
+  language: () => serverLanguage,
   dryRun,
   log,
   compactionActive: (seat) => managedCompactionActive(seat.id, seat.cwd),
 });
 
-if (dryRun) log('dry-run: rig send не вызывается');
+if (dryRun) log('dry-run: rig send is not called');
 setInterval(() => void adapter.tick(), tickMs);
 
 // Офис: статус мест раз в 5 с (Hub шлёт дальше только изменения).
@@ -69,7 +90,7 @@ setInterval(() => {
     .then((agents) =>
       sendToHub({ t: 'status', agents, rig: { name: rigName, ...adapter.rigSummary() } }),
     )
-    .catch((error: unknown) => log(`статус: ${String(error)}`))
+    .catch((error: unknown) => log(`status: ${String(error)}`))
     .finally(() => {
       statusBusy = false;
     });
@@ -78,6 +99,7 @@ setInterval(() => {
 async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise<void> {
   let ok = true;
   let text = '';
+  let result: Coded | undefined;
   try {
     switch (msg.action) {
       case 'peek':
@@ -87,29 +109,37 @@ async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): Promise
       case 'escape':
         if (dryRun) throw new Error('dry-run');
         await adapter.key(msg.agent, msg.action);
-        text = 'нажато';
+        result = coded('rig.pressed', {});
         break;
       case 'key':
         if (dryRun) throw new Error('dry-run');
-        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
+        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new CodedError('rig.needOption', {});
         await adapter.choose(msg.agent, msg.target);
-        text = `выбран вариант ${msg.target}`;
+        result = coded('rig.chosen', { key: msg.target });
         break;
       case 'rig_up':
       case 'rig_down':
       case 'rig_restart':
         if (dryRun) throw new Error('dry-run');
-        log(`риг ${rigName}: ${msg.action} по кнопке ${msg.by}`);
+        log(`rig ${rigName}: ${msg.action} by button, ${msg.by}`);
         text = await rigCli.lifecycle(msg.action.slice(4) as 'up' | 'down' | 'restart');
         break;
       default:
-        throw new Error(`место OpenRig: «${msg.action}» — через кнопки команды в «Управлении»`);
+        throw new CodedError('rig.useTeamButtons', { action: msg.action });
     }
   } catch (error) {
     ok = false;
     text = error instanceof Error ? error.message : String(error);
+    if (error instanceof CodedError) result = error.coded;
   }
-  sendToHub({ t: 'control_result', reqId: msg.reqId, ok, text: text.slice(-6000) });
+  if (result && !text) text = said(result.code, result.params as never).text;
+  sendToHub({
+    t: 'control_result',
+    reqId: msg.reqId,
+    ok,
+    text: text.slice(-6000),
+    ...(result ? { result } : {}),
+  });
 }
 
 let backoff = 1_000;
@@ -118,12 +148,12 @@ async function connect(): Promise<void> {
   try {
     decls = await adapter.discover();
   } catch (error) {
-    log(`rig ps не удался: ${error instanceof Error ? error.message : String(error)}`);
+    log(`rig ps failed: ${error instanceof Error ? error.message : String(error)}`);
     setTimeout(() => void connect(), backoff);
     backoff = Math.min(backoff * 2, 30_000);
     return;
   }
-  log(`места рига ${rigName}: ${decls.map((d) => d.name).join(', ') || '—'}`);
+  log(`rig seats ${rigName}: ${decls.map((d) => d.name).join(', ') || '—'}`);
 
   const ws = new WebSocket(hubUrl);
   socket = ws;
@@ -151,6 +181,10 @@ async function connect(): Promise<void> {
     switch (msg.t) {
       case 'welcome':
         log(`подключено к проекту ${msg.project}, агентов: ${msg.agents.length}`);
+        serverLanguage = welcomeLanguage(msg.lang);
+        break;
+      case 'lang':
+        if (isLanguage(msg.lang)) serverLanguage = msg.lang;
         break;
       case 'deliver': {
         const { agent, msg: delivered } = msg;
@@ -176,7 +210,7 @@ async function connect(): Promise<void> {
         log(`hub: ${msg.message}`);
         break;
       case 'ack':
-        if (!msg.ok) log(`ack ${msg.of}: ${msg.error ?? 'отказ'}`);
+        if (!msg.ok) log(`ack ${msg.of}: ${msg.error ?? 'refused'}`);
         break;
       default:
         break;

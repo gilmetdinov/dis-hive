@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { BOT, CHANNEL_NAMES, EVERYONE, channelKey } from './template.js';
+import { BOT, EVERYONE, channelKey, type ChannelNames } from './template.js';
 import { effectivePermissions, type RawGuild } from './guild.js';
 
 /**
@@ -14,7 +14,7 @@ export interface MatrixExpectation {
   expected: boolean;
 }
 
-export function expectedMatrix(projectId: string): MatrixExpectation[] {
+export function expectedMatrix(projectId: string, names: ChannelNames): MatrixExpectation[] {
   const p = (suffix: string) => `${projectId}-${suffix}`;
   const c = (name: string) => `${projectId}/${name}`;
   const out: MatrixExpectation[] = [];
@@ -25,12 +25,12 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
     expected: boolean,
   ) => out.push({ channel, subject, permission, expected });
 
-  const work = c(CHANNEL_NAMES.work);
-  const decisions = c(CHANNEL_NAMES.decisions);
-  const docs = c(CHANNEL_NAMES.docs);
-  const office = c(CHANNEL_NAMES.office);
-  const voice = c(CHANNEL_NAMES.voice);
-  const journal = CHANNEL_NAMES.journal;
+  const work = c(names.work);
+  const decisions = c(names.decisions);
+  const docs = c(names.docs);
+  const office = c(names.office);
+  const voice = c(names.voice);
+  const journal = names.journal;
   const textChannels = [work, decisions, docs, office];
   const readers = [p('reader')];
   const everyChannel = [...textChannels, voice, journal];
@@ -71,7 +71,7 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
   add(journal, p('reader'), 'ViewChannel', false);
   add(journal, p('operator-text'), 'ViewChannel', false);
 
-  const limits = CHANNEL_NAMES.limits;
+  const limits = names.limits;
   add(limits, EVERYONE, 'ViewChannel', false);
   add(limits, 'hive-owner', 'ViewChannel', true);
   add(limits, 'hive-member', 'ViewChannel', true);

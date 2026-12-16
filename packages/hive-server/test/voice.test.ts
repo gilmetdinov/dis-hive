@@ -1,19 +1,46 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { messages } from '../src/i18n';
 import {
   cleanTranscript,
   voiceVocabulary,
   isNoise,
   monoToStereo,
   voicedSeconds,
+  ANNOUNCER,
   speakerFor,
+  ttsLanguages,
   to16kMono,
   wav,
 } from '../src/voice';
 
 describe('голос', () => {
   it('голос агента стабилен и из набора Silero', () => {
-    expect(speakerFor('lead')).toBe(speakerFor('lead'));
-    expect(['aidar', 'eugene', 'baya', 'kseniya', 'xenia']).toContain(speakerFor('level-design'));
+    expect(speakerFor('lead', 'ru')).toBe(speakerFor('lead', 'ru'));
+    expect(['aidar', 'eugene', 'baya', 'kseniya', 'xenia']).toContain(
+      speakerFor('level-design', 'ru'),
+    );
+  });
+
+  it('английский голос — из английских, русский никогда не читает английский', () => {
+    for (const name of ['lead', 'level-design', 'combat-2', 'ui']) {
+      expect(speakerFor(name, 'en')).toMatch(/^en_\d+$/);
+      expect(speakerFor(name, 'ru')).not.toMatch(/^en_/);
+    }
+    expect(ANNOUNCER.en).toMatch(/^en_\d+$/);
+  });
+
+  it('какие языки умеет озвучивать сервер: новый — по списку, старый — только русский, молчит — не знаем', async () => {
+    const reply = (body: unknown, ok = true) =>
+      vi.fn().mockResolvedValue({ ok, json: () => Promise.resolve(body) });
+    vi.stubGlobal('fetch', reply({ ok: true, languages: { ru: 'x.pt', en: 'y.pt' } }));
+    expect([...((await ttsLanguages('http://tts')) ?? [])].sort()).toEqual(['en', 'ru']);
+    vi.stubGlobal('fetch', reply({ ok: true, languages: { ru: 'x.pt' } }));
+    expect([...((await ttsLanguages('http://tts')) ?? [])]).toEqual(['ru']);
+    vi.stubGlobal('fetch', reply({ ok: true }));
+    expect([...((await ttsLanguages('http://tts')) ?? [])]).toEqual(['ru']);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('down')));
+    expect(await ttsLanguages('http://tts')).toBeUndefined();
+    vi.unstubAllGlobals();
   });
 
   it('шум и галлюцинации Whisper отсекаются', () => {
@@ -21,6 +48,8 @@ describe('голос', () => {
     expect(isNoise('Продолжение следует...')).toBe(true);
     expect(isNoise('[музыка]')).toBe(true);
     expect(isNoise('заведи отдел графики')).toBe(false);
+    expect(isNoise('Thanks for watching!')).toBe(true);
+    expect(isNoise('start a graphics department')).toBe(false);
   });
 
   it('48 кГц стерео → 16 кГц моно и обратно в стерео', () => {
@@ -68,9 +97,14 @@ describe('галлюцинации и энергия', () => {
 
 describe('словарь Whisper', () => {
   it('имена агентов без суффикса рига, через пробел', () => {
-    const v = voiceVocabulary('demo-game', ['lead', 'level-design', 'orch-lead.tl']);
-    expect(v).toContain('demo game');
-    expect(v).toContain('level design');
-    expect(v).toContain('orch lead');
+    const agents = ['lead', 'level-design', 'orch-lead.tl'];
+    for (const language of ['ru', 'en'] as const) {
+      const v = voiceVocabulary('demo-game', agents, messages(language));
+      expect(v).toContain('demo game');
+      expect(v).toContain('level design');
+      expect(v).toContain('orch lead');
+    }
+    expect(voiceVocabulary('p', agents, messages('en'))).not.toMatch(/[А-Яа-яЁё]/);
+    expect(voiceVocabulary('p', agents, messages('ru'))).toMatch(/[А-Яа-яЁё]/);
   });
 });

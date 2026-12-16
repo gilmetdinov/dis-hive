@@ -57,7 +57,7 @@ export async function applyGuildPlan(
   for (const role of diff.rolesToCreate) {
     await rest.post(Routes.guildRoles(guildId), {
       body: { name: role.name, permissions: permissionBits(role.permissions).toString() },
-      reason: 'dis-hive: шаблон сервера',
+      reason: 'dis-hive: server template',
     });
     actions.push(`create role ${role.name}`);
   }
@@ -66,7 +66,7 @@ export async function applyGuildPlan(
     if (!current) continue;
     await rest.patch(Routes.guildRole(guildId, current.id), {
       body: { permissions: permissionBits(role.permissions).toString() },
-      reason: 'dis-hive: шаблон сервера',
+      reason: 'dis-hive: server template',
     });
     actions.push(`update role ${role.name}`);
   }
@@ -78,7 +78,7 @@ export async function applyGuildPlan(
     const parent = guild.channels.find(
       (candidate) => candidate.type === 4 && candidate.name === channel.parentName,
     );
-    if (!parent) throw new Error(`категория не найдена: ${channel.parentName}`);
+    if (!parent) throw new Error(`category not found: ${channel.parentName}`);
     return parent.id;
   };
 
@@ -90,7 +90,7 @@ export async function applyGuildPlan(
         parent_id: parentId(channel),
         permission_overwrites: toApiOverwrites(channel.overwrites, guild),
       },
-      reason: 'dis-hive: шаблон сервера',
+      reason: 'dis-hive: server template',
     })) as RawChannel;
     guild.channels.push(created);
     actions.push(`create ${channel.type} ${channel.name}`);
@@ -110,7 +110,7 @@ export async function applyGuildPlan(
         parent_id: parentId(channel),
         permission_overwrites: toApiOverwrites(channel.overwrites, guild),
       },
-      reason: 'dis-hive: шаблон сервера',
+      reason: 'dis-hive: server template',
     });
     actions.push(`update ${channel.type} ${channel.name}`);
   };
@@ -145,7 +145,7 @@ export async function ensureMentionableRole(
   }
   const created = (await rest.post(Routes.guildRoles(guildId), {
     body: { name, permissions: '0', mentionable: true },
-    reason: 'dis-hive: роль департамента',
+    reason: 'dis-hive: department role',
   })) as RawRole;
   return { id: created.id, created: true };
 }

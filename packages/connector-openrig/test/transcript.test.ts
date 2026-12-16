@@ -31,7 +31,7 @@ describe('TranscriptTail: обычный ход (F9)', () => {
     const result = tail.poll();
     expect(result.inputs).toEqual(['Привет, почини лимитер']);
     expect(result.turns).toEqual([
-      { final: 'Здравствуйте, смотрю лимитер', interim: '', tools: 0 },
+      { final: 'Здравствуйте, смотрю лимитер', interim: '', tools: 0, interrupted: false },
     ]);
   });
 
@@ -66,6 +66,7 @@ describe('TranscriptTail: ход с инструментами', () => {
       final: 'Тесты проходят',
       interim: 'Смотрю файлы тестов',
       tools: 1,
+      interrupted: false,
     });
   });
 });
@@ -93,7 +94,7 @@ describe('TranscriptTail: таймаут после end_turn (8 с)', () => {
 
     clock.advance(8_001);
     const second = tail.poll();
-    expect(second.turns).toEqual([{ final: 'Готово', interim: '', tools: 0 }]);
+    expect(second.turns).toEqual([{ final: 'Готово', interim: '', tools: 0, interrupted: false }]);
   });
 
   it('до истечения таймаута ход не закрывается', () => {
@@ -170,5 +171,17 @@ describe('cleanTui (порт из Telegram-бота)', () => {
 
   it('убирает строку-приглашение ❯', () => {
     expect(cleanTui('❯\nготово')).toEqual(['готово']);
+  });
+});
+
+describe('TranscriptTail: прерванный ход', () => {
+  it('закрывает ход с пометкой interrupted, текста пометки в нём нет', () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'tail-')), 'run.jsonl');
+    writeFileSync(
+      path,
+      '{"type":"user","message":{"role":"user","content":"[Request interrupted by user]"}}\n',
+    );
+    const result = new TranscriptTail(path).poll();
+    expect(result.turns).toEqual([{ final: '', interim: '', tools: 0, interrupted: true }]);
   });
 });

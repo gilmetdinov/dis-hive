@@ -26,12 +26,15 @@ import { join } from 'node:path';
 import { REST, Routes } from 'discord.js';
 import {
   applyGuildPlan,
-  defaultGuildTemplate,
   expectedMatrix,
+  fetchGuild,
+  guildTemplate,
+  liveChannelNames,
   planGuild,
   verifyMatrix,
 } from 'discord';
 import { Hub } from './hub.js';
+import { knownChannelNames, messages } from './i18n/index.js';
 import { Store } from './store.js';
 
 function arg(name: string): string | undefined {
@@ -41,7 +44,7 @@ function arg(name: string): string | undefined {
 function need(name: string): string {
   const value = process.env[name];
   if (!value) {
-    console.error(`нужна переменная окружения ${name}`);
+    console.error(`environment variable ${name} is required`);
     process.exit(2);
   }
   return value;
@@ -59,7 +62,7 @@ const projects = [...args('--project'), ...(envProject ? [envProject] : [])];
 const project = projects[0] ?? '';
 for (const id of projects) {
   if (!/^[a-z0-9][a-z0-9-]{1,30}$/.test(id)) {
-    console.error(`неверный id проекта «${id}» (a-z0-9-)`);
+    console.error(`invalid project id "${id}" (a-z0-9-)`);
     process.exit(2);
   }
 }
@@ -81,9 +84,11 @@ const stateFile = join(dataDir, 'hub.json');
     try {
       const data = JSON.parse(readFileSync(join(dataDir, file), 'utf8')) as { invites?: unknown };
       if (!Array.isArray(data.invites)) continue;
+      // Файлы по проекту остались от установки до перевода интерфейса: она русская.
+      if (store.projects().length === 0) store.setLanguage('ru');
       const moved = store.absorb(data.invites as Parameters<Store['absorb']>[0]);
       store.addProject(file.slice(0, -'.json'.length));
-      if (moved > 0) console.error(`перенесено приглашений из ${file}: ${moved}`);
+      if (moved > 0) console.error(`moved invites from ${file}: ${moved}`);
     } catch {
       // не файл состояния Hub (plugin.json и т.п.)
     }
@@ -95,15 +100,27 @@ if (command === 'setup') {
   const guildId = need('DISCORD_SERVER_ID');
   const rest = new REST({ version: '10' }).setToken(token);
   const me = (await rest.get(Routes.user('@me'))) as { id: string };
+  // Каналы создаются на языке сервера: у новой установки это английский, у прежней — русский.
+  const store = new Store(stateFile);
+  const names = messages(store.initLanguage()).channels;
+  // Каналы, уже названные на другом языке (смену языка не довели до конца), обновляются на месте.
+  const live = liveChannelNames(
+    await fetchGuild(rest, guildId, me.id),
+    project,
+    knownChannelNames(),
+  );
   const result = await applyGuildPlan(rest, {
     guildId,
     botUserId: me.id,
-    plan: planGuild(defaultGuildTemplate, { id: project }),
+    plan: planGuild(guildTemplate(names), { id: project, names: live.project }, live.server),
   });
-  console.log(result.actions.length ? result.actions.join('\n') : 'изменений нет');
-  new Store(stateFile).addProject(project);
-  const failed = verifyMatrix(result.guild, expectedMatrix(project)).filter((r) => !r.ok);
-  console.log(failed.length === 0 ? 'права: OK' : `права: ${failed.length} расхождений`);
+  console.log(result.actions.length ? result.actions.join('\n') : 'no changes');
+  store.addProject(project);
+  const failed = verifyMatrix(
+    result.guild,
+    expectedMatrix(project, { ...names, ...live.project, ...live.server }),
+  ).filter((r) => !r.ok);
+  console.log(failed.length === 0 ? 'permissions: OK' : `permissions: ${failed.length} mismatches`);
   process.exit(failed.length === 0 ? 0 : 1);
 }
 
@@ -117,7 +134,7 @@ if (command === 'connect') {
     store.allInvites().find((m) => m.userName === 'owner')?.userId;
   if (!owner) {
     console.error(
-      'не знаю Discord id владельца: dis-hive connect --project <id> --user <discordId>',
+      'unknown Discord id of the owner: dis-hive connect --project <id> --user <discordId>',
     );
     process.exit(2);
   }
@@ -176,7 +193,7 @@ if (command === 'connect') {
   const cleaned = current.replace(/\[mcp_servers\.dis-hive\][^[]*/s, '').trimEnd();
   writeFileSync(
     toml,
-    `${cleaned ? `${cleaned}\n\n` : ''}# dis-hive: проект ${project}\n${block}\n`,
+    `${cleaned ? `${cleaned}\n\n` : ''}# dis-hive: project ${project}\n${block}\n`,
   );
   const exclude = join(dir, '.git', 'info', 'exclude');
   if (
@@ -185,12 +202,14 @@ if (command === 'connect') {
   )
     appendFileSync(exclude, '\n.codex/\n');
   console.log(
-    `✅ ${dir} → проект ${project}${config['agent'] ? `, агент ${String(config['agent'])}` : ''}`,
+    `✅ ${dir} → project ${project}${config['agent'] ? `, agent ${String(config['agent'])}` : ''}`,
   );
   console.log(
-    'Claude (живые сообщения): claude --dangerously-load-development-channels server:dis-hive --permission-mode auto',
+    'Claude (live messages): claude --dangerously-load-development-channels server:dis-hive --permission-mode auto',
   );
-  console.log('Codex: обычный запуск; попроси агента слушать Discord через wait_for_messages.');
+  console.log(
+    'Codex: start it as usual; ask the agent to listen to Discord via wait_for_messages.',
+  );
   process.exit(0);
 }
 
@@ -200,7 +219,7 @@ if (command === 'invite') {
   const role = (arg('--role') ?? 'operator') as 'operator' | 'reader';
   if (!user || !name) {
     console.error(
-      'dis-hive invite --project <id> --user <discordId> --name <имя> [--role operator|reader]',
+      'dis-hive invite --project <id> --user <discordId> --name <name> [--role operator|reader]',
     );
     process.exit(2);
   }
@@ -252,7 +271,7 @@ if (command === 'hub') {
     tunnel.stdout.on('data', onData);
     tunnel.stderr.on('data', onData);
     tunnel.on('exit', (code) => {
-      console.error(`cloudflared завершился (${code}); Hub продолжает работать локально`);
+      console.error(`cloudflared exited (${code}); Hub keeps running locally`);
       publicUrl = undefined;
     });
     const stopAll = () => {

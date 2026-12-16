@@ -14,6 +14,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
 import prism from 'prism-media';
+import type { Language, Messages } from './i18n/index.js';
 
 /**
  * Голос проекта (MVP, всё локально на машине Hub):
@@ -32,6 +33,8 @@ export interface VoiceOptions {
   bargeInMs?: number;
   /** Длительность затухания при перебивании, мс. */
   fadeMs?: number;
+  /** Язык сервера сейчас: на нём распознаём речь и по нему выбираем голос. Читается при каждой реплике — смена языка действует сразу. */
+  language: () => Language;
   /** Словарь для Whisper: имена агентов, проект, термины — их он перестаёт коверкать. */
   vocabulary?: () => string;
   onUtterance: (userId: string, text: string) => void;
@@ -40,31 +43,60 @@ export interface VoiceOptions {
   log: (event: string, data?: Record<string, unknown>) => void;
 }
 
-const SPEAKERS = ['aidar', 'eugene', 'baya', 'kseniya', 'xenia'];
-/** Частые «галлюцинации» Whisper на шуме и тишине. */
+/** Голоса по языкам: русские — Silero v4, английские — Silero v3 (en_N). */
+const SPEAKERS: Record<Language, string[]> = {
+  ru: ['aidar', 'eugene', 'baya', 'kseniya', 'xenia'],
+  en: ['en_0', 'en_5', 'en_21', 'en_41', 'en_56', 'en_73', 'en_89', 'en_99'],
+};
+/** Файлы моделей озвучки по языкам — их показываем людям, когда модели нет. */
+export const TTS_MODEL_FILE: Record<Language, string> = {
+  ru: '~/.dis-hive/models/silero_v4_ru.pt',
+  en: '~/.dis-hive/models/silero_v3_en.pt',
+};
+
+/** Голос объявлений бота (приветствие, «агент не в сети»). */
+export const ANNOUNCER: Record<Language, string> = { ru: 'baya', en: 'en_21' };
+
+/** Частые «галлюцинации» Whisper на шуме и тишине — на обоих языках: распознаёт он как услышит. */
 const HALLUCINATION =
-  /^(продолжение следует|субтитры|редактор субтитров|спасибо за просмотр|подписывайтесь|до новых встреч)/i;
+  /^(продолжение следует|субтитры|редактор субтитров|спасибо за просмотр|подписывайтесь|до новых встреч|thanks for watching|thank you for watching|subtitles by|please subscribe|see you (?:next time|in the next))/i;
 
 /**
  * Подсказка Whisper (initial prompt): стиль и словарь разговора. Имена агентов пишем и как есть,
  * и словами («level-design» → «левел-дизайн» он и так знает, а «orch-lead.tl» — нет).
  */
-export function voiceVocabulary(project: string, agents: string[]): string {
+export function voiceVocabulary(project: string, agents: string[], m: Messages): string {
   const names = agents.map((a) => a.replace(/\.[a-z0-9-]+$/, '').replace(/-/g, ' '));
   return [
-    `Рабочий созвон проекта ${project.replace(/-/g, ' ')}.`,
-    names.length ? `Агенты: ${[...new Set(names)].join(', ')}.` : '',
-    'Лид, отдел, тред, коммит, деплой, ревью, баг, фича, билд, релиз, бэкенд, фронтенд, геймдизайн, левел-дизайн, ассеты, спрайты, Discord, Claude, Codex.',
+    m.voice.vocabulary.call(project.replace(/-/g, ' ')),
+    names.length ? m.voice.vocabulary.agents([...new Set(names)].join(', ')) : '',
+    m.voice.vocabulary.terms,
   ]
     .filter(Boolean)
     .join(' ');
 }
 
 /** Голос агента: стабильный по имени (лид и отделы звучат по-разному). */
-export function speakerFor(name: string): string {
+export function speakerFor(name: string, language: Language): string {
   let hash = 0;
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return SPEAKERS[hash % SPEAKERS.length] ?? 'aidar';
+  const voices = SPEAKERS[language];
+  return voices[hash % voices.length] ?? ANNOUNCER[language];
+}
+
+/**
+ * Какие языки умеет озвучивать tts-server: его `/health` перечисляет языки с моделью.
+ * Старый сервер языков не перечисляет — он знает только русский. Не отвечает — `undefined`.
+ */
+export async function ttsLanguages(ttsUrl: string): Promise<Set<string> | undefined> {
+  try {
+    const response = await fetch(`${ttsUrl}/health`, { signal: AbortSignal.timeout(3000) });
+    if (!response.ok) return undefined;
+    const data = (await response.json()) as { languages?: Record<string, unknown> };
+    return new Set(data.languages ? Object.keys(data.languages) : ['ru']);
+  } catch {
+    return undefined;
+  }
 }
 
 export function isNoise(text: string): boolean {
@@ -74,9 +106,10 @@ export function isNoise(text: string): boolean {
 
 /** Хвост, который Whisper дописывает на тишине после фразы («…Спасибо.»). */
 const TAIL =
-  /(?:^|[.!?…]\s+)(?:спасибо(?: за внимание| за просмотр)?|продолжение следует|субтитры[^.!?]*)[.!?…]*\s*$/i;
+  /(?:^|[.!?…]\s+)(?:спасибо(?: за внимание| за просмотр)?|продолжение следует|субтитры[^.!?]*|thank you(?: for watching)?|thanks for watching|subtitles by[^.!?]*)[.!?…]*\s*$/i;
 /** Чистая благодарность без речи вокруг — почти всегда галлюцинация на шуме. */
-const THANKS_ONLY = /^(?:спасибо|благодарю)(?: (?:за внимание|большое))?$/i;
+const THANKS_ONLY =
+  /^(?:спасибо|благодарю)(?: (?:за внимание|большое))?$|^(?:thank you|thanks)(?: (?:so much|very much))?$/i;
 
 /**
  * Текст реплики без галлюцинаций Whisper; пустая строка — реплики не было.
@@ -172,7 +205,7 @@ export class VoiceRoom {
   private resource?: AudioResource;
   private fade?: ReturnType<typeof setInterval>;
   private readonly listening = new Set<string>();
-  private queue: Array<{ text: string; speaker: string }> = [];
+  private queue: Array<{ text: string; speaker: string; language: Language }> = [];
   private generation = 0;
   private playing = false;
 
@@ -224,8 +257,8 @@ export class VoiceRoom {
   }
 
   /** Озвучить текст (в очередь). */
-  say(text: string, speaker: string): void {
-    this.queue.push({ text, speaker });
+  say(text: string, speaker: string, language: Language): void {
+    this.queue.push({ text, speaker, language });
     if (!this.playing) void this.next();
   }
 
@@ -262,7 +295,7 @@ export class VoiceRoom {
     this.playing = true;
     const generation = this.generation;
     try {
-      const pcm = await serial('tts', () => this.synth(item.text, item.speaker));
+      const pcm = await serial('tts', () => this.synth(item.text, item.speaker, item.language));
       if (generation !== this.generation) return;
       this.resource = createAudioResource(Readable.from([monoToStereo(pcm)]), {
         inputType: StreamType.Raw,
@@ -276,11 +309,11 @@ export class VoiceRoom {
     }
   }
 
-  private async synth(text: string, speaker: string): Promise<Buffer> {
+  private async synth(text: string, speaker: string, language: Language): Promise<Buffer> {
     const response = await fetch(`${this.options.ttsUrl}/tts`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, speaker }),
+      body: JSON.stringify({ text, speaker, lang: language }),
       signal: AbortSignal.timeout(60_000),
     });
     if (!response.ok) throw new Error(`tts ${response.status}`);
@@ -348,7 +381,7 @@ export class VoiceRoom {
       'speech.wav',
     );
     form.append('response_format', 'json');
-    form.append('language', 'ru');
+    form.append('language', this.options.language());
     form.append('temperature', '0');
     const vocabulary = this.options.vocabulary?.();
     if (vocabulary) form.append('prompt', vocabulary.slice(0, 600));

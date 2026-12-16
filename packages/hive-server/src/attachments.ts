@@ -14,7 +14,7 @@ export async function downloadAttachments(
   const lines: string[] = [];
   for (const file of msg.attachments) {
     if (file.size > 25 * 1024 * 1024) {
-      lines.push(`- ${file.name}: больше 25 МБ, не скачан (${file.url})`);
+      lines.push(`- ${file.name}: over 25 MB, not downloaded (${file.url})`);
       continue;
     }
     try {
@@ -22,14 +22,14 @@ export async function downloadAttachments(
       if (!response.ok) throw new Error(String(response.status));
       const path = join(dir, safeName(file.name));
       writeFileSync(path, Buffer.from(await response.arrayBuffer()));
-      lines.push(`- ${path} (${file.contentType ?? 'файл'}, ${Math.ceil(file.size / 1024)} КБ)`);
+      lines.push(`- ${path} (${file.contentType ?? 'file'}, ${Math.ceil(file.size / 1024)} KB)`);
     } catch (error) {
       lines.push(
-        `- ${file.name}: не скачался (${error instanceof Error ? error.message : String(error)})`,
+        `- ${file.name}: download failed (${error instanceof Error ? error.message : String(error)})`,
       );
     }
   }
-  return `\nВложения (скачаны локально — открой файл, картинку посмотри):\n${lines.join('\n')}`;
+  return `\nAttachments (downloaded locally — open the file, look at images):\n${lines.join('\n')}`;
 }
 
 export function safeName(name: string): string {

@@ -30,9 +30,11 @@ function setup(opts: { dryRun?: boolean } = {}) {
     lifecycle: vi.fn(async () => 'ok'),
   };
   const posts: Array<[string, string, string | undefined]> = [];
+  /** Коды служебных фраз и пометок, что ушли вместе с постами. */
+  const codes: string[] = [];
   const pollQueue: Array<{
     inputs: string[];
-    turns: Array<{ final: string; interim: string; tools: number }>;
+    turns: Array<{ final: string; interim: string; tools: number; interrupted: boolean }>;
   }> = [];
   const tail = {
     seekEnd: vi.fn(),
@@ -42,12 +44,16 @@ function setup(opts: { dryRun?: boolean } = {}) {
   } as unknown as TranscriptTail;
   const adapter = new RigAdapter({
     rig,
-    post: (a, text, r) => posts.push([a, text, r]),
+    post: (a, text, r, notice, tail) => {
+      posts.push([a, text, r]);
+      if (notice) codes.push(notice.code);
+      if (tail) codes.push(tail.code);
+    },
     now: () => t,
     makeTail: () => tail,
     ...opts,
   });
-  return { adapter, rig, state, posts, pollQueue, advance: (ms: number) => (t += ms) };
+  return { adapter, rig, state, posts, codes, pollQueue, advance: (ms: number) => (t += ms) };
 }
 
 const msg = {
@@ -81,17 +87,20 @@ describe('RigAdapter', () => {
     await adapter.tick();
     expect(rig.send).toHaveBeenCalledWith(
       'dev-build@tl',
-      `[из Discord от md, msg 9] привет${DELIVERY_HINT}`,
+      `[from Discord, from owner, msg 9] привет${DELIVERY_HINT}`,
     );
-    pollQueue.push({ inputs: ['[из Discord от md, msg 9] привет'], turns: [] });
+    pollQueue.push({ inputs: ['[from Discord, from owner, msg 9] привет'], turns: [] });
     await adapter.tick();
-    pollQueue.push({ inputs: [], turns: [{ final: 'сделано', interim: '', tools: 2 }] });
+    pollQueue.push({
+      inputs: [],
+      turns: [{ final: 'сделано', interim: '', tools: 2, interrupted: false }],
+    });
     await adapter.tick();
     expect(posts).toEqual([['dev-build.tl', 'сделано', '9']]);
   });
 
   it('при компакции держит в очереди, один раз пишет уведомление, ретрай через 15 с', async () => {
-    const { adapter, rig, state, posts, advance } = setup();
+    const { adapter, rig, state, posts, codes, advance } = setup();
     await adapter.discover();
     state.screen = '✻ Compacting conversation… (3s)\n';
     adapter.onDeliver('dev-build.tl', msg);
@@ -99,7 +108,10 @@ describe('RigAdapter', () => {
     advance(5_000);
     await adapter.tick();
     expect(rig.send).not.toHaveBeenCalled();
-    expect(posts).toEqual([['dev-build.tl', '⏳ место занято, доставлю позже', undefined]]);
+    expect(posts).toEqual([
+      ['dev-build.tl', '⏳ the seat is busy, I will deliver this later', undefined],
+    ]);
+    expect(codes).toEqual(['rig.queued']);
     state.screen = '';
     advance(16_000);
     await adapter.tick();
@@ -118,8 +130,48 @@ describe('RigAdapter', () => {
     expect(rig.send).toHaveBeenCalledTimes(1);
     expect(rig.send).toHaveBeenCalledWith(
       'dev-build@tl',
-      '🛑 СТОП из Discord от md: прекрати текущую работу',
+      '🛑 STOP from Discord, from owner: stop what you are doing',
     );
+  });
+
+  it('язык сервера доходит до места: агенту подсказано, на чём писать людям', async () => {
+    const { adapter, rig } = setup({ language: () => 'en' });
+    await adapter.discover();
+    adapter.onDeliver('dev-build.tl', msg);
+    await adapter.tick();
+    expect(rig.send.mock.calls[0]?.[1]).toContain('Write to people in English');
+  });
+
+  it('прерванный ход с ответом: текст как есть, пометка кодом в хвосте (Hub скажет её на языке сервера)', async () => {
+    const { adapter, posts, codes, pollQueue } = setup();
+    await adapter.discover();
+    adapter.onDeliver('dev-build.tl', msg);
+    await adapter.tick();
+    pollQueue.push({ inputs: ['[from Discord, from owner, msg 9] привет'], turns: [] });
+    await adapter.tick();
+    pollQueue.push({
+      inputs: [],
+      turns: [{ final: 'начал', interim: '', tools: 0, interrupted: true }],
+    });
+    await adapter.tick();
+    expect(posts).toEqual([['dev-build.tl', 'начал', '9']]);
+    expect(codes).toEqual(['rig.interrupted']);
+  });
+
+  it('прерванный ход без ответа: пометка — вся реплика, и кодом, и текстом (старый Hub не примет пустую)', async () => {
+    const { adapter, posts, codes, pollQueue } = setup();
+    await adapter.discover();
+    adapter.onDeliver('dev-build.tl', msg);
+    await adapter.tick();
+    pollQueue.push({ inputs: ['[from Discord, from owner, msg 9] привет'], turns: [] });
+    await adapter.tick();
+    pollQueue.push({
+      inputs: [],
+      turns: [{ final: '', interim: '', tools: 0, interrupted: true }],
+    });
+    await adapter.tick();
+    expect(posts).toEqual([['dev-build.tl', '_(turn interrupted)_', '9']]);
+    expect(codes).toEqual(['rig.interrupted']);
   });
 
   it('dry-run не вызывает rig send', async () => {
@@ -132,7 +184,7 @@ describe('RigAdapter', () => {
   });
 
   it('сдаётся через 30 минут', async () => {
-    const { adapter, state, posts, advance } = setup();
+    const { adapter, state, posts, codes, advance } = setup();
     await adapter.discover();
     state.seat = mkSeat({ lifecycleState: 'recoverable' });
     adapter.onDeliver('dev-build.tl', msg);
@@ -141,7 +193,8 @@ describe('RigAdapter', () => {
     advance(31 * 60_000);
     await adapter.tick();
     expect(adapter.queued).toBe(0);
-    expect(posts.at(-1)?.[1]).toContain('не доставлено');
+    expect(posts.at(-1)?.[1]).toContain('not delivered');
+    expect(codes).toContain('rig.undelivered');
   });
 
   it('статус места для офиса: работает / ждёт / не в сети', async () => {

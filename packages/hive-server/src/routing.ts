@@ -34,7 +34,8 @@ export interface IncomingContext {
 
 export interface Routing {
   targets: string[];
-  denied: Array<{ agent: string; reason: string }>;
+  /** Отказ: `operator` — у автора нет права ставить задачи; `owner` — чужая закрытая сессия (её владелец — `owner`). */
+  denied: Array<{ agent: string; reason: 'operator' | 'owner'; owner: string }>;
   /** Сообщение адресовано агентам, но ни одного не нашлось. */
   unknown: string[];
 }
@@ -95,22 +96,21 @@ export function route(
       unknown.push(name);
       continue;
     }
-    if (!ctx.authorIsOperator)
-      denied.push({ agent: name, reason: 'нет права ставить задачи в проекте' });
-    else if (!canTask(agent, ctx.authorId)) {
-      denied.push({
-        agent: name,
-        reason: `сессия ${agent.ownerName}: задачи принимает только владелец`,
-      });
-    } else targets.push(name);
+    if (!ctx.authorIsOperator) denied.push({ agent: name, reason: 'operator', owner: '' });
+    else if (!canTask(agent, ctx.authorId))
+      denied.push({ agent: name, reason: 'owner', owner: agent.ownerName });
+    else targets.push(name);
   }
   return { targets, denied, unknown };
 }
 
-/** «Все», «всем», «совещание», «планёрка» в начале — сообщение всем агентам (своим и открытым). */
+/**
+ * «Все», «всем», «совещание», «планёрка», «everyone», «all hands», «meeting» в начале — сообщение
+ * всем агентам (своим и открытым). Слова обоих языков понимаются на любом языке сервера.
+ */
 export function isMeeting(text: string): boolean {
   // \b в JS не видит границ кириллических слов — граница задана явно.
-  return /^\s*@?(?:все|всем|всех|совещание|планерка|планёрка|летучка|собрание)(?=$|[\s,.:;!?—-])/i.test(
+  return /^\s*@?(?:все|всем|всех|совещание|планерка|планёрка|летучка|собрание|all(?:\s+hands)?|everyone|everybody|meeting|stand-?up|huddle)(?=$|[\s,.:;!?—-])/i.test(
     text,
   );
 }
@@ -194,7 +194,8 @@ export function spokenAgent(text: string, agents: string[], lead?: string): stri
     .split(/[^\p{L}\p{N}-]+/u)
     .filter(Boolean);
   // «Лид» в любом месте фразы — слушателю: обращаются и после «нет-нет-нет, лид, …».
-  if (lead && all.some((word) => /^(лид|лида|лиду|лидер|лидом|lead)$/.test(word))) return lead;
+  if (lead && all.some((word) => /^(лид|лида|лиду|лидер|лидом|lead|leader)$/.test(word)))
+    return lead;
   // Отделы — по имени в начале фразы (первые 8 слов), чтобы не цепляться за случайные слова.
   const words = all.slice(0, 8);
   for (const word of words) {

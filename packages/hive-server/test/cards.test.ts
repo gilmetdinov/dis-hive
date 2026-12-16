@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_GRACE_MS, cardStep, cardText } from '../src/cards';
+import { messages } from '../src/i18n';
+
+const clipped = messages('ru').alert.clipped;
 
 describe('текст карточки', () => {
   it('команда — в блоке кода: * и _ не превращаются в курсив', () => {
-    const text = cardText('🟡 **dev** ждёт', 'rm *_old_* ; echo $_VAR');
+    const text = cardText('🟡 **dev** ждёт', 'rm *_old_* ; echo $_VAR', clipped);
     expect(text).toBe('🟡 **dev** ждёт\n```\nrm *_old_* ; echo $_VAR\n```');
   });
 
   it('тройные обратные кавычки внутри команды не закрывают блок', () => {
-    const text = cardText('head', 'echo ```x``` and ````y`````` end');
+    const text = cardText('head', 'echo ```x``` and ````y`````` end', clipped);
     const body = text.slice('head\n```\n'.length, -'\n```'.length);
     expect(body).not.toContain('```');
     expect(body.replaceAll('​', '')).toBe('echo ```x``` and ````y`````` end');
@@ -21,7 +24,7 @@ describe('текст карточки', () => {
       ...Array.from({ length: 400 }, (_, i) => `cmd ${i} ${'z'.repeat(20)}`),
       'Do you want to proceed?',
     ].join('\n');
-    const text = cardText('🟡 **dev** ждёт (<@1>)', body, 1900);
+    const text = cardText('🟡 **dev** ждёт (<@1>)', body, clipped, 1900);
     expect(text.length).toBeLessThanOrEqual(1900);
     expect(text.endsWith('\n```')).toBe(true);
     expect(text).toContain('Bash command');
@@ -29,8 +32,15 @@ describe('текст карточки', () => {
     expect(text).toMatch(/пропущено \d+ симв/);
   });
 
+  it('на английском пометка обрезки английская', () => {
+    const body = Array.from({ length: 400 }, (_, i) => `cmd ${i} ${'z'.repeat(20)}`).join('\n');
+    const text = cardText('head', body, messages('en').alert.clipped, 1900);
+    expect(text).toMatch(/\d+ chars skipped/);
+    expect(text).not.toMatch(/[А-Яа-я]/);
+  });
+
   it('пустой вопрос — только заголовок', () => {
-    expect(cardText('head', '')).toBe('head');
+    expect(cardText('head', '', clipped)).toBe('head');
   });
 });
 

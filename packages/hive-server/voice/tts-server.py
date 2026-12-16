@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""dis-hive TTS: локальный синтез речи Silero (ru) для голосового канала.
+"""dis-hive TTS: локальный синтез речи Silero для голосового канала (ru и en).
 
-POST /tts  {"text": "...", "speaker": "aidar"}  ->  PCM s16le 48 кГц моно (application/octet-stream)
-GET  /health                                     ->  {"ok": true, "speakers": [...]}
+POST /tts  {"text": "...", "speaker": "aidar", "lang": "ru"}  ->  PCM s16le 48 кГц моно
+GET  /health  ->  {"ok": true, "languages": {"ru": [...голоса], "en": [...голоса]}, "speakers": [...ru]}
 
-Слушает только 127.0.0.1. Модель: ~/.dis-hive/models/silero_v4_ru.pt (torch.package).
+`lang` не указан — ru (старый Hub). Язык без модели: 501 {"error": "no_model", "lang": ...} — Hub
+такой язык не озвучивает. Голос из запроса, которого нет у модели языка, подбирается по хешу
+имени: у одного агента голос стабильный и на русском, и на английском.
+
+Слушает только 127.0.0.1. Модели (torch.package), каждая грузится, только если файл есть:
+  ru: ~/.dis-hive/models/silero_v4_ru.pt   (DISHIVE_TTS_MODEL)
+  en: ~/.dis-hive/models/silero_v3_en.pt   (DISHIVE_TTS_MODEL_EN)
 Один поток синтеза за раз (лок) — Mac не перегружается при наплыве реплик.
 """
 import json
@@ -12,6 +18,7 @@ import os
 import re
 import sys
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -23,38 +30,88 @@ except ImportError:
 
 import torch  # noqa: E402
 
-MODEL = os.path.expanduser(os.environ.get("DISHIVE_TTS_MODEL", "~/.dis-hive/models/silero_v4_ru.pt"))
+from speech_text import speakable  # noqa: E402
+
 PORT = int(os.environ.get("DISHIVE_TTS_PORT", "8792"))
 RATE = 48000
+TEXT_MAX = 1500  # после раскрытия чисел и слов; сверх — по границе слова
+CHUNK_MAX = 800  # предел Silero на один вызов
+MODEL_FILES = {
+    "ru": os.path.expanduser(os.environ.get("DISHIVE_TTS_MODEL", "~/.dis-hive/models/silero_v4_ru.pt")),
+    "en": os.path.expanduser(os.environ.get("DISHIVE_TTS_MODEL_EN", "~/.dis-hive/models/silero_v3_en.pt")),
+}
+# Английская модель знает en_0…en_117; для агентов берём небольшой набор, а не все подряд.
+EN_VOICES = ["en_0", "en_5", "en_21", "en_41", "en_56", "en_73", "en_89", "en_99"]
+# То, что бот говорит вместо кода и ссылок.
+PHRASES = {
+    "ru": {"code": " (код — в треде) ", "link": " ссылка в треде "},
+    "en": {"code": " (code in the thread) ", "link": " link in the thread "},
+}
 
 torch.set_num_threads(4)
-importer = torch.package.PackageImporter(MODEL)
-model = importer.load_pickle("tts_models", "model")
-model.to(torch.device("cpu"))
-SPEAKERS = [s for s in getattr(model, "speakers", ["aidar", "baya", "kseniya", "xenia", "eugene"]) if s != "random"]
+models: dict = {}
+speakers: dict = {}
+for lang, path in MODEL_FILES.items():
+    if not os.path.exists(path):
+        continue
+    loaded = torch.package.PackageImporter(path).load_pickle("tts_models", "model")
+    loaded.to(torch.device("cpu"))
+    models[lang] = loaded
+    names = [s for s in getattr(loaded, "speakers", []) if s != "random"]
+    speakers[lang] = names or ["aidar", "baya", "kseniya", "xenia", "eugene"]
+if not models:
+    print(f"dis-hive-tts: нет ни одной модели ({', '.join(MODEL_FILES.values())})", file=sys.stderr, flush=True)
+    sys.exit(1)
 lock = threading.Lock()
 
 
-def clean(text: str) -> str:
-    text = re.sub(r"```.*?```", " (код — в треде) ", text, flags=re.S)
+def clean(text: str, lang: str) -> str:
+    phrases = PHRASES[lang]
+    text = re.sub(r"```.*?```", phrases["code"], text, flags=re.S)
     text = re.sub(r"`([^`]*)`", r"\1", text)
-    text = re.sub(r"https?://\S+", " ссылка в треде ", text)
-    text = re.sub(r"[*_#>|~]+", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text[:900]
+    text = re.sub(r"https?://\S+", phrases["link"], text)
+    # Модель молча выбрасывает всё вне своего алфавита — числа и чужие буквы раскрываем в слова.
+    return (pieces(speakable(text, lang), TEXT_MAX) or [""])[0]
 
 
-def synth(text: str, speaker: str) -> bytes:
-    if speaker not in SPEAKERS:
-        speaker = SPEAKERS[0]
+def pieces(text: str, limit: int) -> list:
+    """Куски не длиннее limit, по возможности по границе слова."""
+    out = []
+    text = text.strip()
+    while len(text) > limit:
+        cut = text.rfind(" ", 0, limit + 1)
+        if cut <= 0:
+            cut = limit
+        out.append(text[:cut].strip())
+        text = text[cut:].strip()
+    if text:
+        out.append(text)
+    return out
+
+
+def pick_speaker(lang: str, speaker: str) -> str:
+    known = speakers[lang]
+    if lang == "en":
+        if speaker in known:
+            return speaker
+        pool = [v for v in EN_VOICES if v in known] or known
+    else:
+        if speaker in known:
+            return speaker
+        pool = known
+    return pool[zlib.crc32(speaker.encode()) % len(pool)]
+
+
+def synth(text: str, speaker: str, lang: str) -> bytes:
+    model = models[lang]
+    speaker = pick_speaker(lang, speaker)
     out = []
     # Silero ограничен длиной входа — синтезируем по предложениям.
     for sentence in re.split(r"(?<=[.!?…])\s+", text):
         sentence = sentence.strip()
         if not sentence:
             continue
-        for start in range(0, len(sentence), 800):
-            chunk = sentence[start : start + 800]
+        for chunk in pieces(sentence, CHUNK_MAX):
             with lock:
                 audio = model.apply_tts(text=chunk, speaker=speaker, sample_rate=RATE)
             out.append((audio.clamp(-1, 1) * 32767).to(torch.int16).numpy().tobytes())
@@ -75,7 +132,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send(200, json.dumps({"ok": True, "speakers": SPEAKERS}).encode(), "application/json")
+            body = {"ok": True, "languages": speakers, "speakers": speakers.get("ru", [])}
+            self._send(200, json.dumps(body).encode(), "application/json")
         else:
             self._send(404, b"{}", "application/json")
 
@@ -86,16 +144,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", "0"))
             data = json.loads(self.rfile.read(length) or b"{}")
-            text = clean(str(data.get("text", "")))
+            lang = str(data.get("lang") or "ru")
+            if lang not in models:
+                self._send(501, json.dumps({"error": "no_model", "lang": lang}).encode(), "application/json")
+                return
+            text = clean(str(data.get("text", "")), lang)
             if not text:
                 self._send(400, b'{"error":"empty"}', "application/json")
                 return
-            self._send(200, synth(text, str(data.get("speaker", ""))), "application/octet-stream")
+            self._send(200, synth(text, str(data.get("speaker", "")), lang), "application/octet-stream")
         except Exception as error:  # noqa: BLE001
             print(f"tts error: {error}", file=sys.stderr, flush=True)
             self._send(500, json.dumps({"error": str(error)}).encode(), "application/json")
 
 
 if __name__ == "__main__":
-    print(f"dis-hive-tts: 127.0.0.1:{PORT}, голоса {SPEAKERS}", flush=True)
+    print(f"dis-hive-tts: 127.0.0.1:{PORT}, языки {sorted(models)}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

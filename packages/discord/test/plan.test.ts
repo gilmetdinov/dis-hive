@@ -1,8 +1,8 @@
 import { PermissionFlagsBits } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import {
-  defaultGuildTemplate,
   diffPlan,
+  guildTemplate,
   planGuild,
   plannedPermissions,
   requiredBotPermissions,
@@ -10,7 +10,10 @@ import {
   type OverwritePlan,
 } from '../src/index';
 
+import { EN, RU } from './names';
+
 const project = { id: 'proj-x' };
+const defaultGuildTemplate = guildTemplate(RU);
 const plan = planGuild(defaultGuildTemplate, project);
 
 const channel = (value: GuildPlan, name: string) =>
@@ -56,6 +59,41 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     ]);
     expect(plan.channels[5]?.type).toBe('voice');
     expect(plan.channels[1]?.parentName).toBe('proj-x');
+  });
+
+  it('на английском: те же каналы с английскими именами', () => {
+    const english = planGuild(guildTemplate(EN), project);
+    expect(english.channels.map((item) => item.name)).toEqual([
+      'proj-x',
+      'chat',
+      'office',
+      'decisions',
+      'docs',
+      'voice',
+      'hive-log',
+      'hive-limits',
+    ]);
+    expect(english.channels.map((item) => item.overwrites)).toEqual(
+      plan.channels.map((item) => item.overwrites),
+    );
+  });
+
+  it('смена языка: каналы, что ещё называются по-старому, не дублируются', () => {
+    // Сервер на русском, шаблон уже английский, но имена проекта и общих каналов переданы как есть.
+    const mid = planGuild(guildTemplate(EN), { id: 'proj-x', names: RU }, RU);
+    expect(mid.channels.map((item) => item.name)).toEqual(plan.channels.map((item) => item.name));
+    const diff = diffPlan(mid, asExisting(plan));
+    expect(diff.channelsToCreate).toEqual([]);
+    expect(diff.channelsToUpdate).toEqual([]);
+  });
+
+  it('смена языка на полпути: часть каналов переименована, дублей нет', () => {
+    const half = { work: 'chat', office: 'office' };
+    const mid = planGuild(guildTemplate(EN), { id: 'proj-x', names: { ...RU, ...half } }, RU);
+    const names = mid.channels.map((item) => item.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names).toContain('chat');
+    expect(names).toContain('решения');
   });
 
   it('создаёт только живые роли: сервер и P-reader / P-operator-text', () => {

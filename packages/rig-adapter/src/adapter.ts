@@ -3,7 +3,8 @@ import type { AgentDecl, AgentStatus, DeliveredMessage } from 'hive-server/wire'
 import { existsSync } from 'node:fs';
 import { activityOf } from 'hive-server/activity';
 import { cleanScreen, screenDialog, type Key } from 'hive-server/terminal';
-import { formatDelivery, formatStop, QUEUE_NOTICE, truncateReply } from './format.js';
+import { coded, CodedError, said, type Coded, type Language } from 'hive-server/i18n';
+import { formatDelivery, formatStop, truncateReply } from './format.js';
 import { ReplyGate, REPLY_WINDOW_MS } from './gate.js';
 import { assignAgentNames } from './names.js';
 import { decideReadiness, screenShowsCompacting } from './readiness.js';
@@ -35,7 +36,9 @@ interface SeatRuntime {
 export interface AdapterOptions {
   rig: RigPort;
   /** Отправка `post` в Hub. */
-  post: (agent: string, text: string, replyTo?: string) => void;
+  post: (agent: string, text: string, replyTo?: string, notice?: Coded, tail?: Coded) => void;
+  /** Язык сервера (сообщает Hub): на нём агент пишет людям. */
+  language?: () => Language | undefined;
   dryRun?: boolean;
   now?: () => number;
   log?: (line: string) => void;
@@ -48,6 +51,7 @@ export interface AdapterOptions {
 export class RigAdapter {
   private readonly rig: RigPort;
   private readonly post: AdapterOptions['post'];
+  private readonly language: () => Language | undefined;
   private readonly dryRun: boolean;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
@@ -66,6 +70,7 @@ export class RigAdapter {
   constructor(options: AdapterOptions) {
     this.rig = options.rig;
     this.post = options.post;
+    this.language = options.language ?? (() => undefined);
     this.dryRun = options.dryRun ?? false;
     this.now = options.now ?? (() => Date.now());
     this.log = options.log ?? (() => undefined);
@@ -135,6 +140,7 @@ export class RigAdapter {
           if (seat.activity === 'unknown' && activity.state === 'working') status.state = 'working';
           if (activity.activity && status.state === 'working')
             status.activity = activity.activity.slice(0, 200);
+          if (activity.act && status.state === 'working') status.act = activity.act;
           if (activity.subagents) status.subagents = activity.subagents;
           if (activity.outputTokens) status.outputTokens = activity.outputTokens;
           if (activity.lastAt) status.lastAt = activity.lastAt;
@@ -147,10 +153,12 @@ export class RigAdapter {
         status.state = 'waiting';
         try {
           const dialog = screenDialog(cleanScreen(await this.rig.capture(seat.id)));
-          status.reason = (dialog?.reason ?? 'ждёт ответа').slice(0, 300);
+          status.reason = (dialog?.reason ?? said('rig.waiting', {}).text).slice(0, 300);
+          status.reasonCode = dialog ? dialog.reasonCode : coded('rig.waiting', {});
           if (dialog) status.dialog = { question: dialog.question, options: dialog.options };
         } catch {
-          status.reason = 'ждёт ответа';
+          status.reason = said('rig.waiting', {}).text;
+          status.reasonCode = coded('rig.waiting', {});
         }
       } else if (await this.isCompacting(seat)) status.state = 'compacting';
       out.push(status);
@@ -160,7 +168,7 @@ export class RigAdapter {
 
   async screen(agent: string): Promise<string> {
     const seatId = this.agentToSeat.get(agent);
-    if (!seatId) throw new Error(`нет места для ${agent}`);
+    if (!seatId) throw new CodedError('rig.noSeat', { agent });
     return cleanScreen(await this.rig.screen(seatId, 45));
   }
 
@@ -168,7 +176,7 @@ export class RigAdapter {
   async choose(agent: string, key: string): Promise<void> {
     if (/^\d$/.test(key)) return this.key(agent, key as `${number}`);
     const n = Number(/^p(\d)$/.exec(key)?.[1] ?? NaN);
-    if (!Number.isFinite(n)) throw new Error(`вариант ${key} не распознан`);
+    if (!Number.isFinite(n)) throw new CodedError('rig.needOption', {});
     for (let i = 0; i < 8; i += 1) await this.key(agent, 'up');
     for (let i = 0; i < n; i += 1) await this.key(agent, 'down');
     await this.key(agent, 'enter');
@@ -176,25 +184,25 @@ export class RigAdapter {
 
   async key(agent: string, key: Key): Promise<void> {
     const seatId = this.agentToSeat.get(agent);
-    if (!seatId) throw new Error(`нет места для ${agent}`);
+    if (!seatId) throw new CodedError('rig.noSeat', { agent });
     await this.rig.key(seatId, key);
   }
 
   onDeliver(agent: string, msg: DeliveredMessage): void {
     const seatId = this.agentToSeat.get(agent);
-    if (!seatId) return this.log(`deliver для неизвестного агента ${agent}`);
+    if (!seatId) return this.log(`deliver for an unknown agent ${agent}`);
     this.enqueue({
       kind: 'deliver',
       seatId,
       agent,
-      text: formatDelivery(msg.author, msg.id, msg.text),
+      text: formatDelivery(msg.author, msg.id, msg.text, this.language()),
       msgId: msg.id,
     });
   }
 
   onStop(agent: string, by: string): void {
     const seatId = this.agentToSeat.get(agent);
-    if (!seatId) return this.log(`stop для неизвестного агента ${agent}`);
+    if (!seatId) return this.log(`stop for an unknown agent ${agent}`);
     // Ещё не доставленные задачи этому месту теряют смысл: стоп их отменяет.
     this.queue = this.queue.filter((q) => !(q.seatId === seatId && q.kind === 'deliver'));
     this.enqueue({ kind: 'stop', seatId, agent, text: formatStop(by) });
@@ -245,7 +253,8 @@ export class RigAdapter {
     for (const item of this.queue) {
       const t = this.now();
       if (t - item.enqueuedAt > QUEUE_TTL_MS) {
-        this.post(item.agent, '⚠️ не доставлено: место недоступно более 30 минут');
+        const lost = said('rig.undelivered', {});
+        this.post(item.agent, lost.text, undefined, lost.coded);
         continue;
       }
       // Порядок внутри места сохраняем: пока первое не ушло, остальные ждут.
@@ -258,12 +267,11 @@ export class RigAdapter {
       const compacting = await this.isCompacting(seat);
       const readiness = decideReadiness(seat, compacting);
       if (!readiness.ready) {
-        this.log(
-          `${item.seatId}: ${readiness.state} (${readiness.reason ?? ''}), повтор через 15 с`,
-        );
+        this.log(`${item.seatId}: ${readiness.state} (${readiness.reason ?? ''}), retry in 15 s`);
         if (!item.noticed) {
           item.noticed = true;
-          this.post(item.agent, QUEUE_NOTICE);
+          const queued = said('rig.queued', {});
+          this.post(item.agent, queued.text, undefined, queued.coded);
         }
         item.nextTryAt = t + RETRY_MS;
         blocked.add(item.seatId);
@@ -319,7 +327,7 @@ export class RigAdapter {
       if (!this.warnedNoTranscript.has(seatId)) {
         this.warnedNoTranscript.add(seatId);
         this.log(
-          `${seatId}: нет транскрипта (${seat?.runtime ?? '?'}), ответы в Discord не зеркалятся`,
+          `${seatId}: no transcript (${seat?.runtime ?? '?'}), replies are not mirrored to Discord`,
         );
       }
       return undefined;
@@ -337,7 +345,16 @@ export class RigAdapter {
       if (!out) continue;
       const agent = [...this.agentToSeat].find(([, id]) => id === seatId)?.[0];
       const text = truncateReply(out.turn.final || out.turn.interim);
-      if (agent && text) this.post(agent, text, out.replyTo);
+      if (!agent) continue;
+      if (text) {
+        const stopped = out.turn.interrupted ? coded('rig.interrupted', {}) : undefined;
+        this.post(agent, text, out.replyTo, undefined, stopped);
+      } else if (out.turn.interrupted) {
+        // Ход прервали до ответа: пометка — вся реплика. Кодом и текстом (старый Hub не знает `tail`,
+        // а пустое сообщение Discord не примет).
+        const stopped = said('rig.interrupted', {});
+        this.post(agent, stopped.text, out.replyTo, stopped.coded);
+      }
     }
   }
 }

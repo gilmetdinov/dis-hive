@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { LANGUAGE_NAME_FOR_AGENTS, isLanguage, type Language } from './i18n/index.js';
 import { REGISTRY_FILE, readRegistry, type ManagedSession } from './sessions.js';
 
 /**
@@ -81,13 +82,13 @@ export function clearTask(
 /** Токены и пароли, попавшие в текст вводной или поручения, в памятку не идут. */
 export function redact(text: string): string {
   return text
-    .replace(/\b(?:sk|pk|ghp|gho|github_pat|xox[abprs]|AKIA)[-_A-Za-z0-9]{12,}/g, '[секрет скрыт]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [секрет скрыт]')
+    .replace(/\b(?:sk|pk|ghp|gho|github_pat|xox[abprs]|AKIA)[-_A-Za-z0-9]{12,}/g, '[secret hidden]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [secret hidden]')
     .replace(
       /\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api[_-]?key)[A-Za-z0-9_]*\s*[:=]\s*)\S+/gi,
-      '$1[секрет скрыт]',
+      '$1[secret hidden]',
     )
-    .replace(/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}\b/g, '[секрет скрыт]');
+    .replace(/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}\b/g, '[secret hidden]');
 }
 
 function clip(text: string, max: number): string {
@@ -100,44 +101,72 @@ export function isLead(dep: ManagedSession): boolean {
   return dep.lead ?? (dep.role === 'lead' && !dep.dept);
 }
 
-/** Текст памятки. */
-export function recapText(dep: ManagedSession, pending: PendingTask[]): string {
+/** Язык сервера, как его последний раз сообщил Hub: файл рядом с реестром сессий. */
+const LANGUAGE_FILE = join(dirname(REGISTRY_FILE), 'language');
+
+export function rememberLanguage(language: Language, file = LANGUAGE_FILE): void {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, `${language}\n`, { mode: 0o600 });
+  } catch {
+    // память о языке не обязательна: без неё в памятке просто нет названия языка
+  }
+}
+
+export function recalledLanguage(file = LANGUAGE_FILE): Language | undefined {
+  try {
+    const value = readFileSync(file, 'utf8').trim();
+    return isLanguage(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Текст памятки (для агента, поэтому по-английски; людям он пишет на языке сервера). */
+export function recapText(
+  dep: ManagedSession,
+  pending: PendingTask[],
+  language?: Language,
+): string {
   const prefix = dep.channel.startsWith('plugin:')
     ? 'mcp__plugin_dis-hive_dis-hive__'
     : 'mcp__dis-hive__';
   const post = `${prefix}discord_post`;
   const lines = [
-    `[dis-hive] Контекст этой сессии только что сжали, поэтому ниже напоминание о том, кто ты и что делал.`,
-    `Ты — агент dis-hive «${dep.name}» проекта ${dep.project}, тебя запустили из Discord.`,
+    `[dis-hive] This session's context was just compacted, so here is a reminder of who you are and what you were doing.`,
+    `You are the dis-hive agent "${dep.name}" of project ${dep.project}, started from Discord.`,
   ];
   if (isLead(dep))
     lines.push(
-      'Роль: главный агент (лид) проекта: принимаешь задачи из Discord, при необходимости заводишь отделы (spawn_department).',
+      'Role: lead agent of the project: you take tasks from Discord and, when needed, start departments (spawn_department).',
     );
   else if (dep.dept)
     lines.push(
-      `Роль: «${dep.role}», сотрудник отдела «${dep.dept}»: отдел работает над общим заданием, договаривайся с коллегами через send_to_agent.`,
+      `Role: "${dep.role}", a member of the department "${dep.dept}": the department works on a shared brief, coordinate with colleagues via send_to_agent.`,
     );
-  else lines.push(`Роль: «${dep.role}».`);
+  else lines.push(`Role: "${dep.role}".`);
   lines.push(
     dep.brief
-      ? `Исходная задача или вводная при запуске:\n${clip(dep.brief, BRIEF_MAX)}`
-      : 'Исходной задачи при запуске не было: работай по сообщениям из Discord.',
+      ? `Original task or brief at launch:\n${clip(dep.brief, BRIEF_MAX)}`
+      : 'There was no task at launch: work from Discord messages.',
   );
   const open = pending.slice(-KEEP);
   if (open.length > 0)
     lines.push(
-      `Поручения, на которые плагин не видел ответа (ответ без reply_to мог не засчитаться, сверься с историей):\n${open
+      `Assignments the plugin has not seen an answer to (a reply without reply_to may not have been counted, check the history):\n${open
         .map(
           (t) =>
-            `- от ${t.from}${t.kind === 'agent' ? ' (агент)' : ''}, id ${t.id}, #${t.channel}: ${clip(t.text, TASK_MAX)}`,
+            `- from ${t.from}${t.kind === 'agent' ? ' (agent)' : ''}, id ${t.id}, #${t.channel}: ${clip(t.text, TASK_MAX)}`,
         )
         .join('\n')}`,
     );
-  else lines.push('Неотвеченных поручений плагин не помнит.');
+  else lines.push('The plugin remembers no unanswered assignments.');
   lines.push(
-    `Куда отвечать: Discord — инструментом ${post} (reply_to — id сообщения); агенту — send_to_agent. Если инструмент отложен, загрузи его через ToolSearch с запросом "select:${post}".`,
-    'Продолжай с того места, где остановился.',
+    `Where to answer: Discord — with the tool ${post} (reply_to is the message id); another agent — send_to_agent. If the tool is deferred, load it through ToolSearch with the query "select:${post}".`,
+    language
+      ? `Write to people in Discord, in documents and by voice in ${LANGUAGE_NAME_FOR_AGENTS[language]}: it is this server's language.`
+      : 'Write to people in Discord, in documents and by voice in the server language (dis_hive_status shows it).',
+    'Continue where you left off.',
   );
   return lines.join('\n');
 }
@@ -168,7 +197,7 @@ export function recapHook(
       return named.length === 1 ? named[0] : undefined;
     })();
   if (!dep) return '';
-  const context = recapText(dep, readPending(dep.sessionId || sid, dir));
+  const context = recapText(dep, readPending(dep.sessionId || sid, dir), recalledLanguage());
   return JSON.stringify({
     hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context },
   });

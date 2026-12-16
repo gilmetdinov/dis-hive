@@ -14,6 +14,16 @@ import {
   refreshPlanUsage,
 } from 'hive-server/usage';
 import { WeekMeter } from 'hive-server/spend';
+import {
+  CodedError,
+  LANGUAGE_NAME_FOR_AGENTS,
+  isLanguage,
+  said,
+  welcomeLanguage,
+  type Language,
+  type Said,
+} from 'hive-server/i18n';
+import { rememberLanguage } from 'hive-server/recap';
 import { readSubagents } from 'hive-server/subagents';
 import { backgroundTasks, chooseOption, cleanScreen, screenDialog } from 'hive-server/terminal';
 import { execFileSync } from 'node:child_process';
@@ -69,6 +79,8 @@ interface ProjectLink {
   retry: number;
   /** Hub прислал welcome на текущее подключение. */
   welcomed?: boolean;
+  /** Язык сервера (из welcome и от смены языка): на нём агент пишет людям. */
+  language?: Language;
 }
 
 type Log = (text: string) => void;
@@ -134,29 +146,30 @@ function capabilities(link: ProjectLink) {
     ...(cwd ? { cwd } : {}),
     ...(tmux
       ? {}
-      : {
-          why:
-            process.platform === 'win32'
-              ? 'на Windows запуск агентов из Discord пока не поддерживается'
-              : 'не установлен tmux (brew install tmux)',
-        }),
+      : (() => {
+          const why = said(process.platform === 'win32' ? 'host.whyWindows' : 'host.whyNoTmux', {});
+          return { why: why.text, whyCode: why.coded };
+        })()),
   };
 }
 
-function prompt(req: LaunchRequest, project: string): string {
+function prompt(req: LaunchRequest, project: string, language?: Language): string {
   const who = req.lead
-    ? `главный агент (лид) проекта ${project}: принимаешь задачи из Discord, при необходимости заводишь отделы (spawn_department)`
-    : `агент «${req.role ?? req.name}» проекта ${project}`;
+    ? `the lead agent of project ${project}: you take tasks from Discord and, when needed, start departments (spawn_department)`
+    : `the agent "${req.role ?? req.name}" of project ${project}`;
   const lines = [
-    `Ты — ${who}. Твоё имя в dis-hive: ${req.name}. Тебя запустили из Discord, человек смотрит на тебя только через Discord.`,
+    `You are ${who}. Your name in dis-hive is ${req.name}. You were started from Discord, and people see you only through Discord.`,
     req.harness === 'codex'
-      ? 'Сообщения забирай инструментами dis-hive wait_for_messages / check_messages, отвечай discord_post.'
-      : 'Сообщения из Discord приходят сами; отвечай инструментом discord_post (если он отложен — загрузи через ToolSearch).',
+      ? 'Take messages with the dis-hive tools wait_for_messages / check_messages and answer with discord_post.'
+      : 'Discord messages arrive on their own; answer with the discord_post tool (if it is deferred, load it through ToolSearch).',
+    language
+      ? `Write to people in Discord, in documents and by voice in ${LANGUAGE_NAME_FOR_AGENTS[language]}: it is this server's language.`
+      : "Write to people in Discord, in documents and by voice in the server's language (dis_hive_status shows it).",
     req.task
-      ? `Первая задача: ${req.task}`
-      : 'Коротко поздоровайся в Discord (discord_post) и жди задач.',
+      ? `First task: ${req.task}`
+      : 'Say a short hello in Discord (discord_post) and wait for tasks.',
   ];
-  if (req.harness === 'codex') lines.push('Сейчас вызови wait_for_messages.');
+  if (req.harness === 'codex') lines.push('Call wait_for_messages now.');
   return lines.join('\n');
 }
 
@@ -289,13 +302,15 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const find = (link: ProjectLink, name: string): ManagedSession | undefined =>
     readRegistry().find((d) => d.project === link.project && d.name === name);
 
-  const launch = (link: ProjectLink, raw: string): string => {
-    if (!link.project) throw new Error('проект ещё не известен');
-    if (!hasTmux()) throw new Error(capabilities(link).why ?? 'запуск недоступен');
+  const launch = (link: ProjectLink, raw: string): Said => {
+    if (!link.project) throw new CodedError('host.noProject', {});
+    if (!hasTmux())
+      throw new CodedError(process.platform === 'win32' ? 'host.whyWindows' : 'host.whyNoTmux', {});
     const req = launchRequestSchema.parse(JSON.parse(raw));
     const existing = find(link, req.name);
     if (existing) {
-      if (sessionAlive(existing.session)) throw new Error(`${req.name} уже запущен`);
+      if (sessionAlive(existing.session))
+        throw new CodedError('host.alreadyRunning', { name: req.name });
       // Новая вводная (отдел взяли на следующую задачу) заменяет прежнюю в памятке после сжатия.
       const next = withSettings({
         ...existing,
@@ -304,11 +319,12 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       });
       upsertSession(next);
       relaunchSession(next, self, log);
-      return `${req.name} снова запущен (тот же разговор)`;
+      return said('host.resumed', { name: req.name });
     }
     const cwd = req.cwd ? resolve(req.cwd.replace(/^~(?=\/|$)/, homedir())) : folderOf(link);
-    if (!cwd) throw new Error('не знаю папку проекта — укажи её в форме запуска');
-    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error(`нет папки ${cwd}`);
+    if (!cwd) throw new CodedError('host.noFolder', {});
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory())
+      throw new CodedError('host.noDir', { path: cwd });
     if (req.cwd) saveFolder(link.project, cwd);
     const role = (req.role ?? (req.lead ? 'lead' : req.name))
       .toLowerCase()
@@ -335,17 +351,18 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     upsertSession(fresh);
     startSession(
       fresh,
-      sessionCommand(fresh, { kind: 'new' }, prompt(req, link.project), self),
+      sessionCommand(fresh, { kind: 'new' }, prompt(req, link.project, link.language), self),
       log,
     );
     log(
       `${link.project}/${req.name}: запущен (${req.harness}${req.model ? ` ${req.model}` : ''}) в ${cwd}`,
     );
-    return `${req.name} запускается в ${cwd}`;
+    return said('host.started', { name: req.name, cwd });
   };
 
   const onControl = (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
     let ok = true;
+    let result: Said | undefined;
     let text = '';
     try {
       const dep =
@@ -357,21 +374,21 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
                 ? msg.agent
                 : (msg.target ?? msg.agent),
             );
-      if (msg.action === 'launch') text = launch(link, msg.target ?? '{}');
-      else if (!dep) throw new Error(`сессии ${msg.target ?? msg.agent} нет у сервиса запуска`);
+      if (msg.action === 'launch') result = launch(link, msg.target ?? '{}');
+      else if (!dep) throw new CodedError('host.noSession', { name: msg.target ?? msg.agent });
       else if (msg.action === 'restart') {
         const next = withSettings({ ...dep, stopped: false });
         upsertSession(next);
         relaunchSession(next, self, log);
-        text = `${dep.name} перезапускается (тот же разговор)`;
+        result = said('host.restarting', { name: dep.name });
       } else if (msg.action === 'shutdown') {
         stopSession(dep);
         upsertSession({ ...dep, stopped: true });
-        text = `${dep.name} выключен`;
+        result = said('host.shutdown', { name: dep.name });
       } else if (msg.action === 'key') {
-        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
+        if (!msg.target || !/^p?\d$/.test(msg.target)) throw new CodedError('host.needOption', {});
         chooseOption({ kind: 'tmux', target: `=${dep.session}:` }, msg.target);
-        text = 'ответ отправлен';
+        result = said('host.keySent', {});
       } else if (msg.action === 'effort') {
         const level = effortSchema.parse(msg.target);
         const next = withSettings({ ...dep, effort: level });
@@ -380,20 +397,30 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         // Перезапуск с --effort продолжает тот же разговор и настройки не трогает.
         if (sessionAlive(dep.session)) {
           relaunchSession(next, self, log);
-          text = `эффорт ${level}: перезапускаю (тот же разговор)`;
-        } else text = `эффорт ${level} — со следующего запуска`;
+          result = said('host.effortRestart', { level });
+        } else result = said('host.effortNext', { level });
       } else if (msg.action === 'forget') {
         stopSession(dep);
         removeSession(dep.project, dep.name);
-        text = `${dep.name} убран`;
-      } else throw new Error(`сервис запуска не умеет ${msg.action}`);
+        result = said('host.forgotten', { name: dep.name });
+      } else throw new CodedError('host.unsupported', { action: msg.action });
+      text = result?.text ?? '';
       log(`${link.project}: ${msg.action} ${msg.target ?? msg.agent} (${msg.by}) — ${text}`);
     } catch (error) {
       ok = false;
       text = error instanceof Error ? error.message : String(error);
+      if (error instanceof CodedError) result = { text, coded: error.coded };
       log(`${link.project}: ${msg.action} не вышел — ${text}`);
     }
-    link.ws?.send(JSON.stringify({ t: 'control_result', reqId: msg.reqId, ok, text }));
+    link.ws?.send(
+      JSON.stringify({
+        t: 'control_result',
+        reqId: msg.reqId,
+        ok,
+        text,
+        ...(result ? { result: result.coded } : {}),
+      }),
+    );
     setTimeout(() => reportSessions(link, true), 1500).unref();
   };
 
@@ -445,10 +472,17 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         link.project = msg.project;
         link.retry = 0;
         link.welcomed = true;
+        link.language = welcomeLanguage(msg.lang);
+        rememberLanguage(link.language);
         log(`${msg.project}: на связи (${link.config})`);
         if (first) revive(link);
         reportSessions(link, true);
         reportUsage(true);
+      } else if (msg.t === 'lang') {
+        if (isLanguage(msg.lang)) {
+          link.language = msg.lang;
+          rememberLanguage(msg.lang);
+        }
       } else if (msg.t === 'control') onControl(link, msg);
       else if (msg.t === 'error') log(`${link.project ?? link.config}: ${msg.message}`);
     });

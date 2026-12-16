@@ -143,6 +143,15 @@ describe('имя агента голосом', () => {
       ),
     ).toBe('lead');
   });
+  it('по-английски: лид и отделы называются как есть', () => {
+    expect(spokenAgent('Lead, take a look at the HUD', agents, 'lead')).toBe('lead');
+    expect(spokenAgent('hey leader can you check this', agents, 'lead')).toBe('lead');
+    expect(spokenAgent('Combat, what about the balance?', agents, 'lead')).toBe('combat');
+    expect(spokenAgent('research, redo the summary', agents, 'lead')).toBe('research');
+  });
+  it('обычная английская речь — никому', () => {
+    expect(spokenAgent('so did you watch that video at all', agents, 'lead')).toBeUndefined();
+  });
   it('обычная речь — никому', () => {
     expect(spokenAgent('ну ты видел этот ролик вообще', agents, 'lead')).toBeUndefined();
     expect(spokenAgent('давай потом обсудим', agents, 'lead')).toBeUndefined();

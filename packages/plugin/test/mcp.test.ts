@@ -1,6 +1,12 @@
 import { claudeProjectDir } from 'hive-server/sessions';
 import { describe, expect, it } from 'vitest';
-import { rigSeatAgent, defaultAgentName, departmentSession, formatDelivered } from '../src/mcp';
+import {
+  rigSeatAgent,
+  defaultAgentName,
+  departmentSession,
+  formatDelivered,
+  languageHint,
+} from '../src/mcp';
 
 describe('плагин', () => {
   it('имя агента по умолчанию — харнес и папка', () => {
@@ -30,8 +36,26 @@ describe('плагин', () => {
       text: 'API отдаёт цены в центах',
       channel: 'note',
     });
-    expect(text).toContain('К сведению');
-    expect(text).toContain('НЕ задача');
+    expect(text).toContain('FYI');
+    expect(text).toContain('NOT a task');
+  });
+
+  it('язык сервера называется агенту, пока он неизвестен — молчим', () => {
+    expect(languageHint('en')).toContain('Write to people in English');
+    expect(languageHint('ru')).toContain('Write to people in Russian');
+    expect(languageHint(undefined)).toBe('');
+  });
+
+  it('служебный текст сообщения английский, русским остаётся только слово человека', () => {
+    const text = formatDelivered({
+      id: '1',
+      kind: 'human',
+      author: 'owner',
+      authorId: '1',
+      text: 'привет',
+      channel: 'chat',
+    });
+    expect(text.replace('привет', '')).not.toMatch(/[А-Яа-яЁё]/);
   });
 
   it('папка транскриптов Claude и имя сессии отдела', () => {

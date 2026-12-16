@@ -1,5 +1,5 @@
 import { PermissionFlagsBits, PermissionsBitField } from 'discord.js';
-import { BOT, EVERYONE } from './template.js';
+import { BOT, CHANNEL_KEYS, EVERYONE, type ChannelKey, type ChannelNames } from './template.js';
 import type { ChannelPlan, ExistingGuild, OverwritePlan } from './plan.js';
 
 /**
@@ -58,7 +58,7 @@ export function permissionNames(bits: bigint): string[] {
 export function permissionBits(names: string[]): bigint {
   return names.reduce((acc, name) => {
     const bit = PermissionFlagsBits[name as keyof typeof PermissionFlagsBits];
-    if (bit === undefined) throw new Error(`неизвестное право Discord: ${name}`);
+    if (bit === undefined) throw new Error(`unknown Discord permission: ${name}`);
     return acc | bit;
   }, 0n);
 }
@@ -103,6 +103,38 @@ export function toExistingGuild(guild: RawGuild): ExistingGuild {
   };
 }
 
+/** Каналы продукта, как они называются на сервере сейчас: каналы проекта и общие. */
+export interface LiveChannelNames {
+  project: Partial<ChannelNames>;
+  server: Partial<ChannelNames>;
+}
+
+/**
+ * Имена каналов продукта на сервере сейчас, если канал назван любым из известных имён (`known`:
+ * имена на всех языках). Язык сервера могли сменить, а переименование ещё не дошло (лимит
+ * Discord, перезапуск): план с этими именами обновит каналы на месте, а не заведёт дубли.
+ * Каналы проекта ищутся в его категории, общие — вне категорий.
+ */
+export function liveChannelNames(
+  guild: Pick<RawGuild, 'channels'>,
+  projectId: string,
+  known: Record<ChannelKey, readonly string[]>,
+): LiveChannelNames {
+  const category = guild.channels.find((c) => c.type === 4 && c.name === projectId);
+  const out: LiveChannelNames = { project: {}, server: {} };
+  for (const key of CHANNEL_KEYS) {
+    const shared = key === 'journal' || key === 'limits';
+    const found = guild.channels.find(
+      (c) =>
+        c.type === (key === 'voice' ? 2 : 0) &&
+        known[key].includes(c.name) &&
+        (shared ? !c.parent_id : category !== undefined && c.parent_id === category.id),
+    );
+    if (found) (shared ? out.server : out.project)[key] = found.name;
+  }
+  return out;
+}
+
 /** Overwrites плана → формат API. Неизвестная роль — ошибка: план применяется после ролей. */
 export function toApiOverwrites(
   overwrites: OverwritePlan[],
@@ -117,7 +149,7 @@ export function toApiOverwrites(
       id = guild.botUserId;
       type = 1;
     } else id = roleIds.get(overwrite.role);
-    if (id === undefined) throw new Error(`роль из плана не найдена на сервере: ${overwrite.role}`);
+    if (id === undefined) throw new Error(`plan role not found on the server: ${overwrite.role}`);
     return {
       id,
       type,

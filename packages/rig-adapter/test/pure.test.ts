@@ -49,14 +49,21 @@ describe('names', () => {
 describe('format', () => {
   it('доставка и стоп', () => {
     expect(formatDelivery('Иван', '42', 'сделай\nдело')).toBe(
-      `[из Discord от Иван, msg 42] сделай\nдело${DELIVERY_HINT}`,
+      `[from Discord, from Иван, msg 42] сделай\nдело${DELIVERY_HINT}`,
     );
-    expect(formatStop('Иван')).toBe('🛑 СТОП из Discord от Иван: прекрати текущую работу');
+    expect(formatStop('Иван')).toBe('🛑 STOP from Discord, from Иван: stop what you are doing');
+  });
+  it('язык сервера дописан в подсказку, остальное то же', () => {
+    const ru = formatDelivery('u', '1', 'x', 'ru');
+    const en = formatDelivery('u', '1', 'x', 'en');
+    expect(ru).toContain('Write to people in Russian (the server language).)');
+    expect(en).toContain('Write to people in English (the server language).)');
+    expect(en.startsWith('[from Discord, from u, msg 1] x')).toBe(true);
   });
   it('ник и текст очищаются от управляющих символов', () => {
     const out = formatDelivery('a]\x1b[b', '1', 'x\x1b[31my');
     expect(out).not.toContain('\x1b');
-    expect(out.startsWith('[из Discord от a b, msg 1] ')).toBe(true);
+    expect(out.startsWith('[from Discord, from a b, msg 1] ')).toBe(true);
   });
   it('маркер находится в отформатированном тексте', () => {
     expect(formatDelivery('u', '77', 't')).toContain(deliveryMarker('77'));
@@ -120,7 +127,7 @@ describe('parseSeats', () => {
 });
 
 describe('ReplyGate', () => {
-  const turn = { final: 'готово', interim: '', tools: 1 };
+  const turn = { final: 'готово', interim: '', tools: 1, interrupted: false };
   it('ход до нашего ввода не зеркалится', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
@@ -129,7 +136,7 @@ describe('ReplyGate', () => {
   it('ход после ввода с маркером отдаётся один раз', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
-    expect(g.feed({ inputs: ['[из Discord от u, msg 5] hi'], turns: [] }, 1000)).toBeNull();
+    expect(g.feed({ inputs: ['[from Discord, from u, msg 5] hi'], turns: [] }, 1000)).toBeNull();
     expect(g.feed({ inputs: [], turns: [turn] }, 2000)).toEqual({ replyTo: '5', turn });
     expect(g.active).toBe(false);
     expect(g.feed({ inputs: [], turns: [turn] }, 3000)).toBeNull();

@@ -1,0 +1,72 @@
+import { enPlural } from '../plural.js';
+import type { office as ru } from '../ru/office.js';
+
+export const office: typeof ru = {
+  title: (project: string) => `Office · ${project}`,
+  titlePrefix: 'Office',
+  footer: 'Updates automatically. Talk to agents in #chat.',
+  empty:
+    'No agents yet. Press **Start an agent**: it works in the project folder on your computer, and you talk to it in #chat.',
+  agoMin: (n: number) => `${n} min`,
+  agoHour: (n: number) => `${n} h`,
+  agoDay: (n: number) => `${n} d`,
+  sessions: (n: number) => enPlural(n, 'session'),
+  subagents: (n: number) => enPlural(n, 'subagent'),
+  departments: (n: number) => enPlural(n, 'department'),
+  rows: (n: number) => enPlural(n, 'row'),
+  people: (n: number) => enPlural(n, 'member'),
+  state: {
+    working: 'working',
+    idle: 'idle',
+    idleFor: (since: string) => `idle for ${since}`,
+    waiting: 'waiting for your answer — see the card in #decisions',
+    compacting: 'freeing up memory (compacting the conversation)',
+    starting: 'starting',
+    error: 'crashed',
+    errorWhy: (reason: string) => `crashed: ${reason}`,
+    offlineManaged: 'off',
+    offlineManual: 'not connected',
+  },
+  lead: ' · lead',
+  review: ' · ⏳ waiting for review',
+  background: (n: number) => ` · ⚙ background tasks: ${n}`,
+  subagentsLine: (count: string, models: string) => ` · 🤖 ${count}${models ? ` (${models})` : ''}`,
+  summary: {
+    working: (n: number) => `${n} working`,
+    waiting: (n: number) => `${n} waiting for you`,
+    error: (n: number) => `${n} crashed`,
+    idle: (n: number) => `${n} idle`,
+    offline: (n: number) => `${n} off`,
+  },
+  parallel: (total: number, sessions: string, subagents: string) =>
+    `⚡ **Running in parallel: ${total}** — ${sessions} + ${subagents}`,
+  overview: (departments: string, sessions: string, summary: string) =>
+    `-# ${departments} · ${sessions}: ${summary}`,
+  department: (name: string) => `**Department ${name}**`,
+  teamWorking: (people: string, busy: number) => `${people}, ${busy} working`,
+  more: (rows: string) => `…${rows} not shown — see “Details”`,
+  rigLine: (name: string, running: number, total: number) =>
+    `OpenRig team **${name}**: ${running > 0 ? `running (${running} of ${total})` : 'off'}`,
+  detailsTitle: (project: string) => `Office · ${project} · details`,
+  detailsEmpty: 'No agents yet.',
+  where: {
+    rigSeat: 'seat in an OpenRig team',
+    managed: 'started from Discord',
+    manual: 'started by hand in a terminal',
+  },
+  facts: {
+    owner: (name: string) => `owner ${name}`,
+    model: (model: string) => `model ${model}`,
+    effort: (level: string) => `effort ${level}`,
+    contextPct: (pct: number) => `conversation memory ${pct}% full`,
+    contextTokens: (tokens: string) => `${tokens} tokens in conversation memory`,
+    subagentsTotal: (n: number) => `${enPlural(n, 'subagent')} in total`,
+  },
+  subagentFallback: 'subagent',
+  peekPlaceholder: 'See an agent’s screen…',
+  launch: 'Start an agent',
+  rigStart: (name: string) => `Start team ${name}`,
+  goal: 'Task',
+  details: 'Details',
+  manage: 'Manage',
+};

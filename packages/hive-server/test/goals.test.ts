@@ -15,6 +15,7 @@ import {
   raiseBudget,
   type Goal,
 } from '../src/goals';
+import { messages } from '../src/i18n';
 import { WeekMeter, messageCost } from '../src/spend';
 
 /** Задача с бюджетом 30%; 1% недели стоит $2. */
@@ -64,7 +65,8 @@ describe('бюджет задачи', () => {
     observeCost(g, 'lead', 0);
     observeCost(g, 'lead', 900);
     expect(checkGoal(g)).toEqual([]);
-    expect(goalLines(g).join()).toContain('не посчитан');
+    expect(goalLines(g, messages('ru')).join()).toContain('не посчитан');
+    expect(goalLines(g, messages('en')).join()).toContain('not counted');
   });
 
   it('80% бюджета — предупреждение один раз, 100% — пауза', () => {

@@ -7,12 +7,23 @@
 import { REST, Routes } from 'discord.js';
 import {
   applyGuildPlan,
-  defaultGuildTemplate,
   ensureMentionableRole,
   expectedMatrix,
+  guildTemplate,
   planGuild,
   verifyMatrix,
 } from '../src/index';
+
+/** Имена каналов спайка (английские: так создаётся новая установка). */
+const names = {
+  work: 'chat',
+  office: 'office',
+  decisions: 'decisions',
+  docs: 'docs',
+  voice: 'voice',
+  journal: 'log',
+  limits: 'limits',
+};
 
 function arg(name: string): string | undefined {
   const index = process.argv.indexOf(name);
@@ -40,7 +51,7 @@ console.log(
   `бот ${me.username} · сервер ${guildId} · проект ${projectId}${dryRun ? ' · dry-run' : ''}`,
 );
 
-const plan = planGuild(defaultGuildTemplate, { id: projectId });
+const plan = planGuild(guildTemplate(names), { id: projectId });
 const first = await applyGuildPlan(rest, { guildId, botUserId: me.id, plan, dryRun });
 console.log(
   first.actions.length > 0 ? first.actions.map((a) => `  ${a}`).join('\n') : '  изменений нет',
@@ -66,7 +77,7 @@ console.log(
     : `идемпотентность: FAIL\n${second.actions.map((a) => `  ${a}`).join('\n')}`,
 );
 
-const results = verifyMatrix(second.guild, expectedMatrix(projectId));
+const results = verifyMatrix(second.guild, expectedMatrix(projectId, names));
 const failed = results.filter((result) => !result.ok);
 console.log(`матрица 9.1: ${results.length - failed.length}/${results.length} OK`);
 for (const item of failed) {

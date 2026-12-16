@@ -1,7 +1,7 @@
 /** Форматирование сообщений в риг и обратно в Discord. Чистые функции. */
+import { LANGUAGE_NAME_FOR_AGENTS, type Language } from 'hive-server/i18n';
 
 export const REPLY_MAX = 1800;
-export const QUEUE_NOTICE = '⏳ место занято, доставлю позже';
 
 /** Управляющие символы и скобки в нике не должны ломать префикс/терминал. */
 function cleanInline(text: string): string {
@@ -16,14 +16,29 @@ function cleanBody(text: string): string {
 }
 
 export const DELIVERY_HINT =
-  '\n(Ответ — обычным текстом: итог хода уйдёт в Discord сам, discord_post не нужен. Для действий в Discord есть инструменты dis-hive: list_threads, read_history, archive_threads, ask_user.)';
+  '\n(Answer in plain text: the result of the turn goes to Discord by itself, discord_post is not needed. For actions in Discord there are the dis-hive tools: list_threads, read_history, archive_threads, ask_user.)';
 
-export function formatDelivery(author: string, msgId: string, text: string): string {
-  return `[из Discord от ${cleanInline(author) || '?'}, msg ${cleanInline(msgId)}] ${cleanBody(text)}${DELIVERY_HINT}`;
+/** Язык сервера для агента: на нём он пишет людям (Hub сообщает его при подключении и при смене). */
+export function languageHint(language: Language | undefined): string {
+  return language
+    ? ` Write to people in ${LANGUAGE_NAME_FOR_AGENTS[language]} (the server language).`
+    : '';
+}
+
+export function formatDelivery(
+  author: string,
+  msgId: string,
+  text: string,
+  language?: Language,
+): string {
+  const hint = language
+    ? DELIVERY_HINT.replace(/\)$/, `${languageHint(language)})`)
+    : DELIVERY_HINT;
+  return `[from Discord, from ${cleanInline(author) || '?'}, msg ${cleanInline(msgId)}] ${cleanBody(text)}${hint}`;
 }
 
 export function formatStop(by: string): string {
-  return `🛑 СТОП из Discord от ${cleanInline(by) || '?'}: прекрати текущую работу`;
+  return `🛑 STOP from Discord, from ${cleanInline(by) || '?'}: stop what you are doing`;
 }
 
 /** Маркер, по которому доставку находим во входящих записях транскрипта. */

@@ -1,3 +1,6 @@
+import type { Messages } from './i18n/index.js';
+import { roundPct } from './i18n/plural.js';
+
 /**
  * Задача студии с бюджетом (супер-грант лида) и гранты отделов из него.
  *
@@ -237,79 +240,63 @@ function bar(used: number, total: number): string {
   return `${'█'.repeat(n)}${'░'.repeat(10 - n)}`;
 }
 
-const round = (n: number) => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n));
-
 /** Грант отдела словами: «~2.2% из 6.5% · ⏸ остановлен». */
-export function grantText(goal: Goal, grant: DeptGrant): string {
-  return `~${round(grantSpent(goal, grant))}% из ${grant.pct}%${grant.stopped ? ' · ⏸ грант исчерпан' : ''}${grant.requestPct ? ` · просит +${grant.requestPct}%` : ''}`;
+export function grantText(goal: Goal, grant: DeptGrant, m: Messages): string {
+  const t = m.goals;
+  return `${t.grantUsed(roundPct(grantSpent(goal, grant)), grant.pct)}${grant.stopped ? t.grantStopped : ''}${grant.requestPct ? t.grantAsks(grant.requestPct) : ''}`;
 }
 
 /**
  * Строки задачи. `board` — для доски офиса: гранты работающих отделов там стоят в строках самих
  * отделов, здесь остаются задача, бюджет и заявки.
  */
-export function goalLines(goal: Goal, board = false): string[] {
+export function goalLines(goal: Goal, m: Messages, board = false): string[] {
+  const t = m.goals;
   const spent = goalSpent(goal);
-  const head =
-    goal.status === 'paused'
-      ? '⏸ **бюджет исчерпан — агенты остановлены**'
-      : goal.status === 'done'
-        ? '✅ завершена'
-        : '';
+  const status = goal.status === 'paused' ? t.paused : goal.status === 'done' ? t.done : '';
   const lines = [
-    `🎯 **${goal.title}** · ${goal.ownerName}${head ? ` · ${head}` : ''}`,
-    `бюджет \`${bar(spent, goal.budgetPct)}\` ${round(spent)}% из ${goal.budgetPct}% недели · свободно для отделов ${round(freePct(goal))}%`,
+    t.head(goal.title, goal.ownerName, status),
+    t.budget(bar(spent, goal.budgetPct), roundPct(spent), goal.budgetPct, roundPct(freePct(goal))),
   ];
   const active = goal.grants.filter((g) => g.status === 'active');
   for (const grant of goal.grants) {
-    const size = teamOf(grant).length;
-    if (grant.status === 'pending')
-      lines.push(`· ${grant.agent} (${people(size)}): ждёт одобрения ${grant.pct}%`);
+    const people = m.office.people(teamOf(grant).length);
+    if (grant.status === 'pending') lines.push(t.pending(grant.agent, people, grant.pct));
     else if (grant.status === 'active' && !board)
-      lines.push(`· ${grant.agent} (${people(size)}): ${grantText(goal, grant)}`);
+      lines.push(t.active(grant.agent, people, grantText(goal, grant, m)));
   }
   const others = Object.keys(goal.costs)
     .filter((name) => !active.some((g) => teamOf(g).includes(name)))
     .map((name) => ({ name, used: agentSpent(goal, name) }))
     .filter((a) => a.used >= 0.1);
   if (others.length > 0)
-    lines.push(`-# без гранта: ${others.map((a) => `${a.name} ~${round(a.used)}%`).join(', ')}`);
-  if (!goal.usdPerPct)
-    lines.push('-# Расход пока не посчитан: цифры придут от сервиса запуска после работы агентов.');
+    lines.push(t.noGrant(others.map((a) => `${a.name} ~${roundPct(a.used)}%`).join(', ')));
+  if (!goal.usdPerPct) lines.push(t.notCounted);
   return lines;
 }
 
-/** Русское число: 1 сотрудник, 2 сотрудника, 5 сотрудников. */
-export function plural(n: number, one: string, few: string, many: string): string {
-  const d = n % 10;
-  const h = n % 100;
-  const word = d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
-  return `${n} ${word}`;
-}
-
-export const people = (n: number) => plural(n, 'сотрудник', 'сотрудника', 'сотрудников');
-
 /**
- * Вводная сотруднику. Начальника внутри отдела нет; чтобы равные не взялись за одно и то же,
- * либо лид сразу раздал части, либо первый по списку предлагает разбивку.
+ * Вводная сотруднику (для агента: текст английский). Начальника внутри отдела нет; чтобы равные
+ * не взялись за одно и то же, либо лид сразу раздал части, либо первый по списку предлагает разбивку.
  */
 export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle: string): string {
   const team = teamOf(grant);
-  const budget = `Грант${team.length > 1 ? ' на весь отдел' : ''}: ${grant.pct}% недельного лимита из задачи «${goalTitle}» — его считает dis-hive и сам предупредит; общий недельный процент аккаунта тут ни при чём, по нему не останавливайся.`;
-  const result = `Итоги — документом (publish_doc) со скриншотами/сравнениями, лиду — send_to_agent to="${lead}" со ссылкой; на приёмку владельцу несёт лид.`;
+  const members = (n: number) => `${n} member${n === 1 ? '' : 's'}`;
+  const budget = `Grant${team.length > 1 ? ' for the whole department' : ''}: ${grant.pct}% of the weekly limit from the task "${goalTitle}". dis-hive counts it and will warn you itself; ignore the account-wide weekly percentage, do not stop because of it.`;
+  const result = `Deliver results as a document (publish_doc) with screenshots/comparisons and send the lead the link with send_to_agent to="${lead}"; the lead takes it to the owner for review.`;
   if (team.length === 1)
-    return `(Ты отдел «${grant.agent}» под лидом ${lead}. ${budget} ${result})`;
+    return `(You are the department "${grant.agent}" under the lead ${lead}. ${budget} ${result})`;
   const index = team.indexOf(me);
   const part = grant.parts?.[index]?.trim();
   const start = part
-    ? `Ты начинаешь с этого: ${part}\nОстальные начинают со своих частей, сверять разбивку не нужно.`
+    ? `You start with this: ${part}\nThe others start with their own parts; no need to check the split.`
     : index === 0
-      ? `Начни с разбивки: сразу разошли отделу, кто какую часть и какие файлы берёт, потом берись за свою.`
-      : `Разбивку сейчас пришлёт ${team[0] ?? ''}: пока изучай задание, правки не начинай. Не согласен — предложи своё одним сообщением.`;
+      ? `Start with the split: message the department right away with who takes which part and which files, then take your own part.`
+      : `${team[0] ?? ''} will send the split shortly: study the brief meanwhile and do not start editing. If you disagree, propose your own split in one message.`;
   return [
-    `Ты ${me}, сотрудник отдела «${grant.agent}». Лид — ${lead}. В отделе ${people(team.length)}: ${team.join(', ')}. Вы равны, задание выше общее, работаете параллельно.`,
+    `You are ${me}, a member of the department "${grant.agent}". The lead is ${lead}. The department has ${members(team.length)}: ${team.join(', ')}. You are equals, the brief above is shared, and you work in parallel.`,
     start,
-    `Как работаете вместе: пиши коллегам send_to_agent (to="${grant.agent}" — сразу всем, to="имя" — одному); эта переписка идёт в тред отдела, не в общий чат. Папка у вас общая: один файл правит один человек, чужой — только договорившись. Закончил свою часть — возьми следующую или проверь работу коллеги. Общий итог собирает тот, кто закончил последним: лиду уходит одно сообщение от отдела, а не ${team.length}.`,
+    `How you work together: message colleagues with send_to_agent (to="${grant.agent}" reaches everyone, to="name" reaches one); this correspondence goes to the department thread, not the main chat. The folder is shared: one person edits a file, edit another's only after agreeing. When you finish your part, take the next one or review a colleague's work. Whoever finishes last assembles the shared result: the lead gets one message from the department, not ${team.length}.`,
     budget,
     result,
   ].join('\n');

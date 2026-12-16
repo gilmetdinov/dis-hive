@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { describeTool, parseActivity, transcriptScreen } from '../src/activity';
+import { actText, describeTool, parseActivity, transcriptScreen } from '../src/activity';
+import { messages, renderCode } from '../src/i18n';
 import { detailsText, renderOffice, shortModel, type OfficeAgent } from '../src/office';
 import { isMeeting } from '../src/routing';
 import { screenDialog, screenWaits, backgroundTasks } from '../src/terminal';
+
+const ru = messages('ru');
+const en = messages('en');
 
 const line = (o: unknown) => JSON.stringify(o);
 const assistant = (content: unknown[], stop: string | null, extra: object = {}) =>
@@ -28,7 +32,8 @@ describe('активность по транскрипту', () => {
     ]);
     expect(a).toMatchObject({
       state: 'working',
-      activity: 'правит src/app.ts',
+      activity: 'editing src/app.ts',
+      act: { code: 'act.edit', params: { file: 'src/app.ts' } },
       model: 'claude-sonnet-5-5',
     });
     expect(a.contextTokens).toBe(50_010);
@@ -71,8 +76,13 @@ describe('активность по транскрипту', () => {
   });
 
   it('описания инструментов и экран по транскрипту', () => {
-    expect(describeTool('mcp__plugin_dis-hive_dis-hive__discord_post')).toBe('пишет в Discord');
-    expect(describeTool('Bash', { description: 'Run tests' })).toBe('выполняет: Run tests');
+    const post = describeTool('mcp__plugin_dis-hive_dis-hive__discord_post');
+    expect(post).toEqual({ code: 'act.post', params: {} });
+    expect(renderCode(ru.codes, post.code, post.params)).toBe('пишет в Discord');
+    expect(actText(post)).toBe('writing to Discord');
+    const bash = describeTool('Bash', { description: 'Run tests' });
+    expect(bash).toEqual({ code: 'act.bash', params: { what: 'Run tests' } });
+    expect(renderCode(ru.codes, bash.code, bash.params)).toBe('выполняет: Run tests');
     const screen = transcriptScreen([assistant([{ type: 'text', text: 'Сделал' }], 'end_turn')]);
     expect(screen).toContain('● Сделал');
   });
@@ -106,6 +116,9 @@ describe('офис', () => {
       ],
       [{ name: 'tl', running: 0, total: 10, owner: 'owner' }],
       Date.parse('2026-12-14T12:00:00Z'),
+      [],
+      new Map(),
+      ru,
     );
     const names = [...board.description.matchAll(/\*\*([a-z-]+)\*\*/g)].map((m) => m[1]);
     expect(names.slice(0, 4)).toEqual(['lead', 'waits', 'idle-one', 'gone']);
@@ -139,6 +152,7 @@ describe('офис', () => {
       0,
       [],
       new Map([['combat', '~2% из 6%']]),
+      ru,
     ).description;
     expect(text).toContain('⚡ **Сейчас параллельно: 6** — 3 сессии + 3 субагента');
     expect(text).toContain('2 отдела · 5 сессий');
@@ -147,21 +161,23 @@ describe('офис', () => {
     );
     expect(text).toContain('> 🟢 **combat-1** · 🤖 3 субагента (sonnet ×2, haiku)');
     expect(text).toContain('⚪ **ui** · 1 сотрудник');
-    expect(detailsText(agents, 0)).toContain('> 🤖 прогон тестов — sonnet');
+    expect(detailsText(agents, 0, ru)).toContain('> 🤖 прогон тестов — sonnet');
   });
 
   it('много отделов — влезает в сообщение Discord', () => {
     const many = Array.from({ length: 60 }, (_, i) =>
       agent({ name: `team${Math.floor(i / 6)}-${i}`, dept: `team${Math.floor(i / 6)}` }),
     );
-    const { description } = renderOffice('fs', many, [], 0);
+    const { description } = renderOffice('fs', many, [], 0, [], new Map(), ru);
     expect(description.length).toBeLessThanOrEqual(4096);
     expect(description).toContain('60 сессий');
-    expect(detailsText(many, 0).length).toBeLessThanOrEqual(4096);
+    expect(detailsText(many, 0, ru).length).toBeLessThanOrEqual(4096);
   });
 
   it('пустой офис объясняет, что делать', () => {
-    expect(renderOffice('fs', [], [], 0).description).toContain('Запустить агента');
+    expect(renderOffice('fs', [], [], 0, [], new Map(), ru).description).toContain(
+      'Запустить агента',
+    );
   });
 
   it('подробнее — модель и память простыми словами', () => {
@@ -180,10 +196,42 @@ describe('офис', () => {
         }),
       ],
       0,
+      ru,
     );
     expect(text).toContain('модель opus 5.5');
     expect(text).toContain('память разговора занята на 41%');
     expect(text).toContain('запущен из Discord');
+  });
+
+  it('доска на английском: те же строки, ни одной русской буквы', () => {
+    const on = (name: string, state: 'working' | 'idle', patch: Partial<OfficeAgent> = {}) =>
+      agent({ name, dept: 'combat', status: { agent: name, state, controls: [] }, ...patch });
+    const agents = [
+      on('lead', 'working', { lead: true }),
+      on('combat-1', 'working', {
+        subagents: [{ task: 'tests', model: 'sonnet', since: 1 }],
+      }),
+      on('combat-2', 'idle'),
+      agent({ name: 'gone', online: false }),
+    ];
+    const text = renderOffice(
+      'fs',
+      agents,
+      [{ name: 'tl', running: 0, total: 3, owner: 'owner' }],
+      0,
+      [],
+      new Map([['combat', '~2% of 6%']]),
+      en,
+    );
+    expect(text.description).toContain('Running in parallel');
+    expect(text.description).toContain('Department combat');
+    expect(text.description).toContain('OpenRig team **tl**: off');
+    expect(`${text.title} ${text.description} ${detailsText(agents, 0, en)}`).not.toMatch(
+      /[А-Яа-яЁё]/,
+    );
+    expect(renderOffice('fs', [], [], 0, [], new Map(), en).description).toContain(
+      'Start an agent',
+    );
   });
 
   it('модель коротко', () => {
@@ -196,6 +244,10 @@ describe('совещание и терминал', () => {
     expect(isMeeting('Все, что по релизу?')).toBe(true);
     expect(isMeeting('совещание: статус')).toBe(true);
     expect(isMeeting('сделай всё по плану')).toBe(false);
+    expect(isMeeting('Everyone, status please')).toBe(true);
+    expect(isMeeting('all hands: release plan')).toBe(true);
+    expect(isMeeting('meeting — status')).toBe(true);
+    expect(isMeeting('allow me to continue')).toBe(false);
   });
 
   it('диалог разрешения на экране', () => {
@@ -216,7 +268,9 @@ describe('совещание и терминал', () => {
         ' enter to confirm · esc to cancel',
       ].join('\n'),
     );
-    expect(dialog?.reason).toBe('доверять ли папке проекта');
+    expect(dialog?.reason).toBe('whether to trust the project folder');
+    expect(dialog?.reasonCode).toEqual({ code: 'dialog.trust', params: {} });
+    expect(renderCode(ru.codes, 'dialog.trust', {})).toBe('доверять ли папке проекта');
     expect(dialog?.options).toEqual([
       { key: 'p0', label: 'No, exit' },
       { key: 'p1', label: 'Yes, I trust this folder' },

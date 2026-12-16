@@ -98,7 +98,7 @@ describe('вопрос диалога целиком', () => {
     expect(q).toContain('line-1-');
     expect(q).toContain('rm -rf /important');
     expect(q).toContain('Do you want to proceed?');
-    expect(q).toMatch(/пропущено \d+ симв/);
+    expect(q).toMatch(/\d+ chars skipped/);
   });
 
   it('clipMiddle: влезает — как есть; иначе метка и концы', () => {
@@ -108,7 +108,7 @@ describe('вопрос диалога целиком', () => {
     expect(clipped.length).toBeLessThanOrEqual(400);
     expect(clipped.startsWith('a')).toBe(true);
     expect(clipped.endsWith('c')).toBe(true);
-    expect(clipped).toMatch(/пропущено \d+ симв/);
+    expect(clipped).toMatch(/\d+ chars skipped/);
   });
 });
 

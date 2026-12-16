@@ -1,4 +1,6 @@
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
+import { coded, renderCode, type Coded } from './i18n/codes.js';
+import { en } from './i18n/en/index.js';
 
 /**
  * Что делает агент — по хвосту JSONL-транскрипта Claude Code. Общий код плагина (своя сессия)
@@ -10,8 +12,10 @@ export type AgentState =
 
 export interface AgentActivity {
   state: AgentState;
-  /** Человеческое описание текущего шага: «правит src/app.ts», «субагент: ревью». */
+  /** Текущий шаг английским текстом: «editing src/app.ts» — запасной вариант для старого Hub. */
   activity?: string;
+  /** Тот же шаг кодом: Hub скажет его на языке сервера. */
+  act?: Coded;
   model?: string;
   /** Токены контекста по последнему ответу модели (вход + кэш). */
   contextTokens?: number;
@@ -80,51 +84,57 @@ function file(value: unknown): string {
   return parts.slice(-2).join('/') || path;
 }
 
-/** Описание вызова инструмента по-человечески. */
-export function describeTool(name: string, input: Record<string, unknown> = {}): string {
+/** Что делает вызов инструмента: код шага с параметрами. */
+export function describeTool(name: string, input: Record<string, unknown> = {}): Coded {
   const bare = name.replace(/^mcp__[^_]+(?:_[^_]+)*__/, '');
   if (name.startsWith('mcp__dis-hive__') || name.startsWith('mcp__plugin_dis-hive')) {
-    if (bare === 'wait_for_messages' || bare === 'check_messages') return 'ждёт сообщений';
-    if (bare === 'discord_post') return 'пишет в Discord';
-    if (bare === 'ask_user') return 'задаёт вопрос';
-    if (bare === 'send_to_agent' || bare === 'send_note') return 'пишет другому агенту';
-    if (bare === 'spawn_department') return 'запускает отдел';
-    return 'работает с Discord';
+    if (bare === 'wait_for_messages' || bare === 'check_messages')
+      return coded('act.waitMessages', {});
+    if (bare === 'discord_post') return coded('act.post', {});
+    if (bare === 'ask_user') return coded('act.ask', {});
+    if (bare === 'send_to_agent' || bare === 'send_note') return coded('act.sendAgent', {});
+    if (bare === 'spawn_department') return coded('act.spawn', {});
+    return coded('act.discord', {});
   }
   switch (name) {
     case 'Read':
-      return `читает ${file(input.file_path)}`;
+      return coded('act.read', { file: file(input.file_path) });
     case 'Edit':
     case 'MultiEdit':
-      return `правит ${file(input.file_path)}`;
+      return coded('act.edit', { file: file(input.file_path) });
     case 'Write':
-      return `пишет ${file(input.file_path)}`;
+      return coded('act.write', { file: file(input.file_path) });
     case 'Bash':
-      return `выполняет: ${short(input.description ?? input.command, 80)}`;
+      return coded('act.bash', { what: short(input.description ?? input.command, 80) });
     case 'Grep':
-      return `ищет «${short(input.pattern, 40)}»`;
+      return coded('act.grep', { what: short(input.pattern, 40) });
     case 'Glob':
-      return `ищет файлы ${short(input.pattern, 40)}`;
+      return coded('act.glob', { what: short(input.pattern, 40) });
     case 'Task':
     case 'Agent':
-      return `поручил помощнику: ${short(input.description ?? input.prompt, 60)}`;
+      return coded('act.delegate', { what: short(input.description ?? input.prompt, 60) });
     case 'WebSearch':
-      return `ищет в интернете «${short(input.query, 50)}»`;
+      return coded('act.webSearch', { what: short(input.query, 50) });
     case 'WebFetch':
-      return `читает ${short(input.url, 60)}`;
+      return coded('act.webFetch', { what: short(input.url, 60) });
     case 'TodoWrite':
-      return 'обновляет план';
+      return coded('act.todo', {});
     default:
-      return name.startsWith('mcp__')
-        ? `инструмент ${name.split('__')[1] ?? ''}`
-        : `инструмент ${name}`;
+      return coded('act.tool', {
+        name: name.startsWith('mcp__') ? (name.split('__')[1] ?? '') : name,
+      });
   }
+}
+
+/** Шаг английским текстом: запасной вариант на проводе и экран транскрипта до перевода. */
+export function actText(act: Coded): string {
+  return renderCode(en.codes, act.code, act.params) ?? act.code;
 }
 
 /** Разбор хвоста транскрипта: состояние, шаг, модель, контекст, субагенты. */
 export function parseActivity(lines: string[]): AgentActivity {
   let state: AgentState = 'idle';
-  let activity: string | undefined;
+  let act: Coded | undefined;
   let model: string | undefined;
   let contextTokens: number | undefined;
   let outputTokens = 0;
@@ -164,13 +174,13 @@ export function parseActivity(lines: string[]): AgentActivity {
       const toolCall = content.some((b) => b.type === 'tool_use');
       if (toolCall) {
         state = 'working';
-        activity = lastTool ? describeTool(lastTool.name, lastTool.input) : undefined;
+        act = lastTool ? describeTool(lastTool.name, lastTool.input) : undefined;
       } else if (msg.stop_reason === 'end_turn' || msg.stop_reason === 'stop_sequence') {
         state = 'idle';
-        activity = undefined;
+        act = undefined;
       } else {
         state = 'working';
-        activity = 'думает';
+        act = coded('act.thinking', {});
       }
     } else {
       for (const block of content)
@@ -179,22 +189,22 @@ export function parseActivity(lines: string[]): AgentActivity {
       // Прервали (Esc, стоп по бюджету) — сессия стоит и ждёт, а не работает.
       if (content.some((b) => b.type === 'text' && b.text?.startsWith('[Request interrupted'))) {
         state = 'idle';
-        activity = undefined;
+        act = undefined;
         pendingAgents.clear();
         continue;
       }
       const isToolResult = content.some((b) => b.type === 'tool_result');
       state = 'working';
-      activity = isToolResult ? (activity ?? 'думает') : 'читает сообщение';
+      act = isToolResult ? (act ?? coded('act.thinking', {})) : coded('act.reading', {});
     }
   }
-  if (state === 'working' && activity === 'ждёт сообщений') {
+  if (state === 'working' && act?.code === 'act.waitMessages') {
     state = 'listening';
-    activity = undefined;
+    act = undefined;
   }
   return {
     state,
-    ...(activity ? { activity } : {}),
+    ...(act ? { activity: actText(act), act } : {}),
     ...(model ? { model } : {}),
     ...(contextTokens ? { contextTokens } : {}),
     ...(pendingAgents.size > 0 ? { subagents: pendingAgents.size } : {}),
@@ -229,7 +239,7 @@ export function transcriptScreen(lines: string[], max = 25): string {
       for (const block of blocks(content)) {
         if (block.type === 'text' && block.text) out.push(`${time} ● ${short(block.text, 200)}`);
         if (block.type === 'tool_use' && block.name)
-          out.push(`${time}   ⎿ ${describeTool(block.name, block.input ?? {})}`);
+          out.push(`${time}   ⎿ ${actText(describeTool(block.name, block.input ?? {}))}`);
       }
     }
   }

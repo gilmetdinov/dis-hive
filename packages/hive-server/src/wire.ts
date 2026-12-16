@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Language } from './i18n/index.js';
 
 /**
  * Протокол MVP «плагин ↔ Hub» (wire v1): JSON-объект на WebSocket-сообщение.
@@ -21,7 +22,7 @@ export const agentNameSchema = z
   .string()
   .min(2)
   .max(40)
-  .regex(/^[a-z0-9][a-z0-9._-]*$/, 'имя агента: строчные латинские буквы, цифры, . _ -');
+  .regex(/^[a-z0-9][a-z0-9._-]*$/, 'agent name: lowercase latin letters, digits, . _ -');
 
 export const agentDeclSchema = z.object({
   name: agentNameSchema,
@@ -62,6 +63,16 @@ export type AgentState = z.infer<typeof agentStateSchema>;
 export const controlSchema = z.enum(['peek', 'keys', 'restart']);
 export type Control = z.infer<typeof controlSchema>;
 
+/**
+ * Фраза для человека кодом: Hub собирает её на языке сервера (`i18n/codes.ts`). Старый Hub код
+ * не знает и показывает обычный текст рядом, поэтому поле всегда дополняет `text`, а не заменяет.
+ */
+export const codedSchema = z.object({
+  code: z.string().min(1).max(64),
+  params: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
+});
+export type CodedMessage = z.infer<typeof codedSchema>;
+
 export const dialogSchema = z.object({
   question: z.string().max(1500),
   options: z
@@ -79,8 +90,12 @@ export const agentStatusSchema = z.object({
   subagents: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   lastAt: z.string().max(40).optional(),
+  /** Что делает: код с параметрами; `activity` — запасной английский текст. */
+  act: codedSchema.optional(),
   /** Почему ждёт/упал — для тревоги. */
   reason: z.string().max(300).optional(),
+  /** Причина кодом (`dialog.*`, `rig.waiting`); `reason` — запасной английский текст. */
+  reasonCode: codedSchema.optional(),
   /** Вопрос в терминале (диалог Claude/Codex): текст и варианты — кнопками в «решениях». */
   dialog: dialogSchema.optional(),
   controls: z.array(controlSchema).default([]),
@@ -192,6 +207,8 @@ export const hostInfoSchema = z.object({
   harnesses: z.array(z.enum(['claude', 'codex'])).max(2),
   cwd: z.string().max(500).optional(),
   why: z.string().max(300).optional(),
+  /** То же, что `why`, кодом (`host.why*`). */
+  whyCode: codedSchema.optional(),
 });
 export type HostInfo = z.infer<typeof hostInfoSchema>;
 
@@ -214,6 +231,10 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     replyTo: z.string().optional(),
     /** Публиковать в основной канал проекта, а не в тред. */
     channel: z.enum(['work', 'decisions', 'artifacts']).optional(),
+    /** Служебная фраза кодом (адаптер рига): `text` — запасной английский вариант. */
+    notice: codedSchema.optional(),
+    /** Пометка в конце текста кодом (адаптер рига: «ход прерван»); старый Hub её не покажет. */
+    tail: codedSchema.optional(),
     files: z.array(fileSchema).max(5).optional(),
   }),
   z.object({
@@ -324,6 +345,10 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     reqId: z.string().min(1).max(64),
     ok: z.boolean(),
     text: z.string().max(6000).default(''),
+    /** Итог кодом: Hub скажет его на языке сервера; `text` — запасной английский вариант. */
+    result: codedSchema.optional(),
+    /** Пометка над текстом (над экраном агента: «экрана нет, вот шаги по журналу»). */
+    note: codedSchema.optional(),
   }),
   /** Сервис запуска: лимиты подписок владельца компьютера (Claude, Codex). */
   z.object({ t: z.literal('usage'), accounts: z.array(usageAccountSchema).max(4) }),
@@ -390,7 +415,11 @@ export type ServerMessage =
       project: string;
       user: { id: string; name: string };
       agents: string[];
+      /** Язык сервера: на нём пишем людям в Discord, в документах и голосом. */
+      lang?: Language;
     }
+  /** Язык сервера сменили. */
+  | { t: 'lang'; lang: Language }
   | { t: 'deliver'; agent: string; msg: DeliveredMessage }
   | { t: 'answer'; agent: string; askId: string; answer: string; author: string }
   | { t: 'list'; reqId: string; agents: AgentListing[] }
@@ -436,9 +465,9 @@ export function parseClientMessage(raw: string): ClientMessage | { error: string
   try {
     data = JSON.parse(raw);
   } catch {
-    return { error: 'не JSON' };
+    return { error: 'not JSON' };
   }
   const parsed = clientMessageSchema.safeParse(data);
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'неверное сообщение' };
+  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'invalid message' };
   return parsed.data;
 }
