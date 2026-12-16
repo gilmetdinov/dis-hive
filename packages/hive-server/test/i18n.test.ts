@@ -172,7 +172,22 @@ const EXCEPTIONS: Array<{ file: string; call?: string; reason: string }> = [
     reason: 'журнал сервиса запуска для разработчика (stderr), людям в Discord не показывается',
   },
   {
-    file: 'plugin/src/mcp.ts',
+    file: 'plugin/src/departments.ts',
+    call: 'log',
+    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
+  },
+  {
+    file: 'plugin/src/hub-link.ts',
+    call: 'log',
+    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
+  },
+  {
+    file: 'plugin/src/rpc.ts',
+    call: 'log',
+    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
+  },
+  {
+    file: 'plugin/src/status.ts',
     call: 'log',
     reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
   },

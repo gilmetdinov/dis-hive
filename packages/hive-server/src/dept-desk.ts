@@ -33,7 +33,7 @@ import {
   type ControlAction,
   type KeptWorktree,
 } from './wire.js';
-import type { AgentEntry, Connection, ControlResult, HostState, Project } from './hub.js';
+import type { AgentEntry, Connection, ControlResult, HostState, Project } from './hub-types.js';
 
 /**
  * Отделы в Discord: связь решений `departments.ts` с Hub — кто живой, кому сказать, кто исполнит,
