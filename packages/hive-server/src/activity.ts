@@ -36,6 +36,7 @@ interface Entry {
 }
 
 interface Block {
+  text?: string;
   type?: string;
   name?: string;
   id?: string;
@@ -176,6 +177,13 @@ export function parseActivity(lines: string[]): AgentActivity {
       for (const block of content)
         if (block.type === 'tool_result' && block.tool_use_id)
           pendingAgents.delete(block.tool_use_id);
+      // Прервали (Esc, стоп по бюджету) — сессия стоит и ждёт, а не работает.
+      if (content.some((b) => b.type === 'text' && b.text?.startsWith('[Request interrupted'))) {
+        state = 'idle';
+        activity = undefined;
+        pendingAgents.clear();
+        continue;
+      }
       const isToolResult = content.some((b) => b.type === 'tool_result');
       state = 'working';
       activity = isToolResult ? (activity ?? 'думает') : 'читает сообщение';
@@ -216,10 +224,10 @@ export function transcriptScreen(lines: string[], max = 25): string {
     if (entry.type === 'user') {
       if (typeof content === 'string') out.push(`${time} › ${short(content, 160)}`);
       else
-        for (const block of blocks(content) as Array<Block & { text?: string }>)
+        for (const block of blocks(content))
           if (block.type === 'text' && block.text) out.push(`${time} › ${short(block.text, 160)}`);
     } else if (entry.type === 'assistant') {
-      for (const block of blocks(content) as Array<Block & { text?: string }>) {
+      for (const block of blocks(content)) {
         if (block.type === 'text' && block.text) out.push(`${time} ● ${short(block.text, 200)}`);
         if (block.type === 'tool_use' && block.name)
           out.push(`${time}   ⎿ ${describeTool(block.name, block.input ?? {})}`);

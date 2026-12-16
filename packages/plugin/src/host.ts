@@ -1,9 +1,21 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { launchRequestSchema, type LaunchRequest, type ServerMessage } from 'hive-server/wire';
-import { readClaudeUsage, readCodexUsage } from 'hive-server/usage';
-import { chooseOption, cleanScreen, screenDialog } from 'hive-server/terminal';
+import {
+  effortSchema,
+  launchRequestSchema,
+  type LaunchRequest,
+  type ServerMessage,
+} from 'hive-server/wire';
+import {
+  readClaudeUsage,
+  readCodexUsage,
+  readSessionCost,
+  refreshPlanUsage,
+} from 'hive-server/usage';
+import { WeekMeter } from 'hive-server/spend';
+import { readSubagents } from 'hive-server/subagents';
+import { backgroundTasks, chooseOption, cleanScreen, screenDialog } from 'hive-server/terminal';
 import { execFileSync } from 'node:child_process';
 import {
   folderForConfig,
@@ -20,6 +32,8 @@ import {
   stopSession,
   upsertSession,
   type ManagedSession,
+  claudeProjectDir,
+  processStartedAt,
 } from 'hive-server/sessions';
 
 /**
@@ -194,24 +208,64 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         return undefined;
       }
       const dialog = screenDialog(screen);
-      return dialog ? { question: dialog.question, options: dialog.options } : undefined;
+      return {
+        background: backgroundTasks(screen),
+        ...(dialog ? { dialog: { question: dialog.question, options: dialog.options } } : {}),
+      };
     } catch {
       return undefined;
     }
   };
+
+  // Раз в 5 минут: лимиты из `/usage` (в т.ч. Fable) и курс «$ на 1% недели» для бюджета задач.
+  const meter = new WeekMeter();
+  let usdPerPct = meter.refresh()?.all;
+  let askPlan = true;
+  const refreshLimits = async () => {
+    if (askPlan) {
+      const result = await refreshPlanUsage();
+      if (result === 'paid') {
+        askPlan = false;
+        log('claude /usage ушла модели — больше не спрашиваю, лимита по Fable не будет');
+      }
+    }
+    usdPerPct = meter.refresh()?.all ?? usdPerPct;
+    reportUsage();
+  };
+  void refreshLimits();
+  setInterval(() => void refreshLimits(), 5 * 60_000);
 
   const sessionsOf = (link: ProjectLink) =>
     readRegistry()
       .filter((d) => d.project === link.project)
       .map((d) => {
         const running = sessionAlive(d.session);
-        const dialog = running ? screenOf(d) : undefined;
+        const screen = running ? screenOf(d) : undefined;
+        const dialog = screen?.dialog;
+        const started = running ? processStartedAt(d.session) : undefined;
+        const subs = d.sessionId
+          ? readSubagents(join(claudeProjectDir(d.cwd), d.sessionId), started ?? Infinity)
+          : undefined;
+        // Фоновые субагенты стоят и в счётчике фоновых задач на экране — там их не повторяем.
+        const background = Math.max(0, (screen?.background ?? 0) - (subs?.background ?? 0));
         return {
           name: d.name,
           harness: d.harness ?? 'claude',
           ...(d.model ? { model: d.model } : {}),
+          ...(d.effort ? { effort: d.effort } : {}),
+          ...(() => {
+            const cost = d.sessionId ? readSessionCost(d.sessionId) : undefined;
+            const rate = d.sessionId ? meter.sessionRate(d.sessionId) : undefined;
+            return cost !== undefined
+              ? { costUsd: cost, ...(rate ? { usdPerPct: rate } : {}) }
+              : {};
+          })(),
           role: d.role.slice(0, 24),
           running,
+          ...(d.dept ? { dept: d.dept } : {}),
+          ...(background ? { background } : {}),
+          ...(subs?.running.length ? { subagents: subs.running.slice(0, 50) } : {}),
+          ...(subs?.total ? { subagentsTotal: subs.total } : {}),
           ...(dialog ? { dialog } : {}),
         };
       });
@@ -219,10 +273,10 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const reportSessions = (link: ProjectLink, force = false) => {
     if (!link.ws || link.ws.readyState !== 1 || !link.project) return;
     const sessions = sessionsOf(link);
-    const key = JSON.stringify(sessions);
+    const key = JSON.stringify([sessions, usdPerPct]);
     if (!force && key === link.sessionsKey) return;
     link.sessionsKey = key;
-    link.ws.send(JSON.stringify({ t: 'sessions', sessions }));
+    link.ws.send(JSON.stringify({ t: 'sessions', sessions, ...(usdPerPct ? { usdPerPct } : {}) }));
   };
 
   const find = (link: ProjectLink, name: string): ManagedSession | undefined =>
@@ -251,7 +305,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       project: link.project,
       name: req.name,
       role,
+      ...(req.dept ? { dept: req.dept } : {}),
       ...(req.model ? { model: req.model } : {}),
+      ...(req.effort ? { effort: req.effort } : {}),
       harness: req.harness,
       cwd,
       env: { DISHIVE_CONFIG: link.config, DISHIVE_AGENT: req.name, DISHIVE_ROLE: role },
@@ -275,7 +331,12 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       const dep =
         msg.action === 'launch'
           ? undefined
-          : find(link, msg.action === 'key' ? msg.agent : (msg.target ?? msg.agent));
+          : find(
+              link,
+              msg.action === 'key' || msg.action === 'effort'
+                ? msg.agent
+                : (msg.target ?? msg.agent),
+            );
       if (msg.action === 'launch') text = launch(link, msg.target ?? '{}');
       else if (!dep) throw new Error(`сессии ${msg.target ?? msg.agent} нет у сервиса запуска`);
       else if (msg.action === 'restart') {
@@ -290,6 +351,16 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         if (!msg.target || !/^p?\d$/.test(msg.target)) throw new Error('нужен вариант ответа');
         chooseOption({ kind: 'tmux', target: `=${dep.session}:` }, msg.target);
         text = 'ответ отправлен';
+      } else if (msg.action === 'effort') {
+        const level = effortSchema.parse(msg.target);
+        const next = { ...dep, effort: level };
+        upsertSession(next);
+        // Не /effort в терминале: Claude сохраняет его дефолтом модели в настройках владельца.
+        // Перезапуск с --effort продолжает тот же разговор и настройки не трогает.
+        if (sessionAlive(dep.session)) {
+          relaunchSession(withSettings(next), self, log);
+          text = `эффорт ${level}: перезапускаю (тот же разговор)`;
+        } else text = `эффорт ${level} — со следующего запуска`;
       } else if (msg.action === 'forget') {
         stopSession(dep);
         removeSession(dep.project, dep.name);

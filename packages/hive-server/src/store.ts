@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { Goal } from './goals.js';
 
 /**
  * Состояние Hub MVP в одном JSON-файле: токены приглашений (только хеши) и привязки
@@ -29,6 +30,8 @@ export interface HubState {
   projects?: string[];
   /** Показывать ли лимиты подписок человека в канале «лимиты»: userId → да/нет. */
   shareUsage?: Record<string, boolean>;
+  /** Задачи студии с бюджетом и гранты отделов. */
+  goals?: Goal[];
 }
 
 export function hashToken(token: string): string {
@@ -144,6 +147,23 @@ export class Store {
     if (agent) leads[project] = agent;
     else delete leads[project];
     this.state.leads = leads;
+    this.save();
+  }
+
+  /** Незавершённые задачи (активные и остановленные по бюджету). */
+  goals(project?: string): Goal[] {
+    this.load();
+    return (this.state.goals ?? []).filter(
+      (g) => g.status !== 'done' && (!project || g.project === project),
+    );
+  }
+
+  /** Сохранить задачу целиком (новую или изменённую). Завершённые хранятся последние 20. */
+  putGoal(goal: Goal): void {
+    this.load();
+    const rest = (this.state.goals ?? []).filter((g) => g.id !== goal.id);
+    const done = rest.filter((g) => g.status === 'done').slice(-19);
+    this.state.goals = [...rest.filter((g) => g.status !== 'done'), ...done, goal];
     this.save();
   }
 

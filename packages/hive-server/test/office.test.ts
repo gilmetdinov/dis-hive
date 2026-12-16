@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { describeTool, parseActivity, transcriptScreen } from '../src/activity';
 import { alertFor, detailsText, renderOffice, shortModel, type OfficeAgent } from '../src/office';
 import { isMeeting } from '../src/routing';
-import { screenDialog, screenWaits } from '../src/terminal';
+import { screenDialog, screenWaits, backgroundTasks } from '../src/terminal';
 
 const line = (o: unknown) => JSON.stringify(o);
 const assistant = (content: unknown[], stop: string | null, extra: object = {}) =>
@@ -45,6 +45,16 @@ describe('активность по транскрипту', () => {
       ),
     ]);
     expect(listening.state).toBe('listening');
+  });
+
+  it('прерванная сессия не работает, а стоит', () => {
+    const step = assistant([{ type: 'tool_use', id: 't', name: 'Bash', input: {} }], 'tool_use');
+    const stop = line({
+      type: 'user',
+      message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] },
+    });
+    expect(parseActivity([step, stop])).toMatchObject({ state: 'idle' });
+    expect(parseActivity([step, stop]).activity).toBeUndefined();
   });
 
   it('субагенты считаются до их результата', () => {
@@ -102,8 +112,52 @@ describe('офис', () => {
     expect(board.description).toContain('ждут тебя 1');
     expect(board.description).toContain('Команда OpenRig **tl**: выключена');
     expect(board.description).toContain('**lead** · главный — правит x');
-    expect(board.description).toContain('**gone** — не подключён');
+    expect(board.description).toContain('**gone** · 1 сотрудник — не подключён');
     expect(board.description).not.toMatch(/контекст|opus|claude/);
+  });
+
+  it('отдел — группа сотрудников: сколько работают, субагенты, грант, общая параллель', () => {
+    const on = (name: string, state: 'working' | 'idle', patch: Partial<OfficeAgent> = {}) =>
+      agent({ name, dept: 'combat', status: { agent: name, state, controls: [] }, ...patch });
+    const agents = [
+      on('lead', 'working', { lead: true }),
+      on('combat-1', 'working', {
+        subagents: [
+          { task: 'прогон тестов', model: 'sonnet', since: 1 },
+          { task: 'поиск', model: 'sonnet', since: 2 },
+          { task: 'сводка', model: 'haiku', since: 3 },
+        ],
+      }),
+      on('combat-2', 'working'),
+      on('combat-3', 'idle'),
+      on('ui', 'idle', { dept: 'ui' }),
+    ];
+    const text = renderOffice(
+      'fs',
+      agents,
+      [],
+      0,
+      [],
+      new Map([['combat', '~2% из 6%']]),
+    ).description;
+    expect(text).toContain('⚡ **Сейчас параллельно: 6** — 3 сессии + 3 субагента');
+    expect(text).toContain('2 отдела · 5 сессий');
+    expect(text).toContain(
+      '**Отдел combat** · 3 сотрудника, работают 2 · 🤖 3 субагента · ~2% из 6%',
+    );
+    expect(text).toContain('> 🟢 **combat-1** · 🤖 3 субагента (sonnet ×2, haiku)');
+    expect(text).toContain('⚪ **ui** · 1 сотрудник');
+    expect(detailsText(agents, 0)).toContain('> 🤖 прогон тестов — sonnet');
+  });
+
+  it('много отделов — влезает в сообщение Discord', () => {
+    const many = Array.from({ length: 60 }, (_, i) =>
+      agent({ name: `team${Math.floor(i / 6)}-${i}`, dept: `team${Math.floor(i / 6)}` }),
+    );
+    const { description } = renderOffice('fs', many, [], 0);
+    expect(description.length).toBeLessThanOrEqual(4096);
+    expect(description).toContain('60 сессий');
+    expect(detailsText(many, 0).length).toBeLessThanOrEqual(4096);
   });
 
   it('тревоги только на переходах', () => {
@@ -194,5 +248,29 @@ describe('совещание и терминал', () => {
     expect(dialog?.options[2]?.label).toBe('No (esc)');
     expect(dialog?.question).toContain('rm -rf old-levels');
     expect(dialog?.question).toContain('Do you want to proceed?');
+  });
+});
+
+describe('фоновые задачи по экрану', () => {
+  it('считает подвал Claude и Codex, не итоги ответа', () => {
+    const claude = [
+      '✻ Crunched for 6m 12s · done 2:54 AM · 1 shell still running',
+      '────────────────────────────────────────────────────────────',
+      '❯ ',
+      '────────────────────────────────────────────────────────────',
+      '  dis-hive · сессия 59% · неделя 8%',
+      '  ⏵⏵ auto mode on · 2 shells, 1 agent · ↓ to manage',
+    ].join('\n');
+    expect(backgroundTasks(claude)).toBe(3);
+    expect(
+      backgroundTasks(
+        '────────────────────────────────────────────────────────────\n  ⏵⏵ auto mode on (shift+tab to cycle)',
+      ),
+    ).toBe(0);
+    expect(
+      backgroundTasks(
+        '────────────────────────────────────────────────────────────\n  1 background terminal running · /ps to view',
+      ),
+    ).toBe(1);
   });
 });

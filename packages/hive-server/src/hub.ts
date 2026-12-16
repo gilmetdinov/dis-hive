@@ -7,6 +7,7 @@ import {
   ChannelType,
   Client,
   EmbedBuilder,
+  LabelBuilder,
   ModalBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
@@ -36,15 +37,26 @@ import {
   LEGACY_CHANNEL_NAMES,
   applyGuildPlan,
   defaultGuildTemplate,
+  obsoleteProjectRoleSuffixes,
+  obsoleteServerRoles,
   ensureMentionableRole,
   expectedMatrix,
   planGuild,
   verifyMatrix,
 } from 'discord';
-import { route, type OnlineAgent } from './routing.js';
+import {
+  canTask,
+  route,
+  spokenAgent,
+  type OnlineAgent,
+  replyPlace,
+  type PendingAnswer,
+} from './routing.js';
 import { Store, type Invite, type MemberRole } from './store.js';
 import {
+  MAX_TEAM,
   WIRE_VERSION,
+  effortSchema,
   parseClientMessage,
   type AgentListing,
   type ClientMessage,
@@ -66,6 +78,29 @@ import {
   type OfficeRig,
 } from './office.js';
 import { isMeeting } from './routing.js';
+import {
+  approveGrant,
+  checkGoal,
+  freePct,
+  goalLines,
+  grantSpent,
+  grantText,
+  people,
+  teamBrief,
+  teamNames,
+  teamOf,
+  type DeptGrant,
+  goalSpent,
+  migrateGoal,
+  newGoal,
+  observeCost,
+  raiseBudget,
+  type Goal,
+  type GoalEvent,
+} from './goals.js';
+import { updateBoard } from './board.js';
+
+const roundPct = (n: number) => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n));
 import type {
   AgentStatus,
   ControlAction,
@@ -88,8 +123,11 @@ export interface HubOptions {
   voice?: { sttUrl: string; ttsUrl: string; silenceMs?: number };
 }
 
-type ChannelKind = 'work' | 'decisions';
-const KINDS: ChannelKind[] = ['work', 'decisions'];
+type ChannelKind = 'work' | 'decisions' | 'docs';
+const KINDS: ChannelKind[] = ['work', 'decisions', 'docs'];
+/** Сообщение агента в чат: не длиннее, не чаще (остальное — документом). */
+const CHAT_MAX = 500;
+const CHAT_RATE = { count: 4, windowMs: 10 * 60_000 };
 
 interface Project {
   id: string;
@@ -100,6 +138,8 @@ interface Project {
   officeMessage?: Message;
   officeKey?: string;
   officeTimer?: NodeJS.Timeout;
+  /** Доска обновляется прямо сейчас: второе обновление подождёт, иначе выйдет две доски. */
+  officeBusy?: boolean;
   /** Риги проекта: подключение адаптера → имя и состояние. */
   rigs?: Map<Connection, OfficeRig>;
   /** Сервисы запуска на компьютерах людей: что умеют и какие сессии держат. */
@@ -108,6 +148,8 @@ interface Project {
 
 interface HostState {
   info: HostInfo;
+  /** Сколько долларов весит 1% недельного лимита Claude владельца. */
+  usdPerPct?: number;
   sessions: ManagedSessionInfo[];
 }
 
@@ -126,13 +168,37 @@ interface AgentEntry extends OnlineAgent {
   conn?: Connection;
   /** Подключения-«руки» (attach): инструменты от имени агента без доставки. */
   hands?: Set<Connection>;
-  lastThreadId?: string;
   queue: DeliveredMessage[];
   status?: AgentStatus;
   statusAt?: number;
   /** Сообщение тревоги в decisions (ждёт/упал) — снимаем кнопки, когда прошло. */
   alert?: { id: string; at: number };
+  /** Сессию закрыли насовсем (её больше нет у сервиса запуска): отключится — убрать. */
+  retired?: boolean;
+  /** Время последних сообщений в чат (лимит частоты). */
+  posts?: number[];
+  /** Сдал работу на приёмку: ключ карточки. */
+  review?: string;
+  /** Последняя реплика человека этому агенту: сюда уходит ответ без reply_to. */
+  pending?: PendingAnswer;
+  /** Документы, опубликованные после последней сдачи (id сообщений в «документах»). */
+  docs?: string[];
 }
+
+/** Статус документа: эмодзи в заголовке и в названии треда. */
+type DocStatus = 'fresh' | 'review' | 'redo' | 'ok' | 'no' | 'old';
+const DOC_STATUS: Record<DocStatus, { icon: string; label: string }> = {
+  fresh: { icon: '📄', label: '' },
+  review: { icon: '⏳', label: 'на приёмке' },
+  redo: { icon: '🔁', label: 'на доработке' },
+  ok: { icon: '✅', label: 'принят' },
+  no: { icon: '❌', label: 'отклонён' },
+  old: { icon: '🗄', label: 'устарел — есть новая версия' },
+};
+const docHeader = (title: string, status: DocStatus): string => {
+  const { icon, label } = DOC_STATUS[status];
+  return `${icon} **${title}**${label ? ` · ${label}` : ''}`;
+};
 
 /** Ссылка на агента из Discord-объекта (сообщение вебхука, тред, вопрос). */
 interface AgentRef {
@@ -142,6 +208,35 @@ interface AgentRef {
 
 const MEETING_HINT =
   '(Это совещание: сообщение получили все агенты проекта. Ответь одной короткой репликой от лица своего отдела — что по твоей части; без повторов за другими.)';
+
+const EFFORT_HINT: Record<string, string> = {
+  low: 'Быстро и дёшево, без раздумий',
+  medium: 'Обычные задачи',
+  high: 'Думает основательно',
+  xhigh: 'Очень вдумчиво, медленнее',
+  max: 'Максимум раздумий, жжёт лимиты',
+};
+
+/** Меню эффорта: у Codex нет max. `current` — отмеченный пункт. */
+function effortMenu(
+  customId: string,
+  codex: boolean,
+  current?: string,
+  note = '',
+): StringSelectMenuBuilder {
+  const levels = Object.keys(EFFORT_HINT).filter((l) => !(codex && l === 'max'));
+  return new StringSelectMenuBuilder()
+    .setCustomId(customId)
+    .setPlaceholder(`Эффорт: ${current ?? 'по умолчанию'}${note}`)
+    .addOptions(
+      levels.map((l) => ({
+        label: l,
+        value: l,
+        description: EFFORT_HINT[l] ?? '',
+        ...(l === current ? { default: true } : {}),
+      })),
+    );
+}
 
 const OPERATOR_ROLES = (project: string) => ['hive-owner', `${project}-operator-text`];
 const MAX_MAP = 5000;
@@ -175,6 +270,18 @@ export class Hub {
   private readonly connections = new Map<WebSocket, Connection>();
   private readonly messageAgent = new BoundedMap<AgentRef>();
   private readonly threadAgent = new BoundedMap<AgentRef>();
+  /** Треды отделов, которые открываются прямо сейчас (двое пишут разом — тред один). */
+  private readonly deptThreads: Record<string, Promise<string>> = {};
+  /** Сообщение людей, доставленное агенту → тред, где на него отвечать. */
+  private readonly messageThread = new BoundedMap<string>();
+  /** Карточки приёмки: ключ → агент. */
+  private readonly reviews = new BoundedMap<AgentRef & { docs?: string[] }>();
+  /** Последняя версия документа: проект/агент/название → id сообщения (старой ставим 🗄). */
+  private readonly docVersions = new BoundedMap<string>();
+  /** Предложения супер-гранта от лида: ключ → задача на утверждение. */
+  private readonly goalProposals = new BoundedMap<
+    AgentRef & { title: string; summary: string; budgetPct: number }
+  >();
   private readonly asks = new BoundedMap<AgentRef & { options: string[]; askId: string }>();
   private readonly permissions = new BoundedMap<AgentRef & { requestId: string; tool: string }>();
   private readonly webhooks = new Map<string, Webhook>();
@@ -288,6 +395,12 @@ export class Hub {
     await this.migrateLayout().catch((error) =>
       this.log('migrate_error', { error: String(error) }),
     );
+    await this.tidyRoles(false).catch((error) => this.log('roles_error', { error: String(error) }));
+    // Роли отделов — когда агенты успели переподключиться, затем раз в час.
+    const sweep = () =>
+      void this.tidyRoles(true).catch((error) => this.log('roles_error', { error: String(error) }));
+    setTimeout(sweep, 10 * 60_000).unref();
+    setInterval(sweep, 60 * 60_000).unref();
     for (const project of [...this.projects.values()]) {
       await this.loadChannels(project);
       if (!project.channels.work) {
@@ -325,10 +438,7 @@ export class Hub {
     );
     if (limits) {
       this.limits.channel = limits as TextChannel;
-      const recent = await this.limits.channel.messages.fetch({ limit: 20 });
-      this.limits.message = [...recent.values()].find(
-        (m) => m.author.id === this.client.user?.id && m.content.startsWith('**Лимиты'),
-      );
+      this.limits.message = await this.findLimitsBoard(this.limits.channel);
       this.scheduleLimits(0);
     }
     for (const project of this.projects.values()) {
@@ -493,10 +603,51 @@ export class Hub {
         this.log('channel_removed', { name });
       }
     }
+  }
+
+  /**
+   * Уборка ролей dis-hive: роли прежних версий, роли удалённых проектов и (`depts`) роли
+   * отделов, у которых в проекте не осталось ни агента, ни сессии. Трогаем только роли без прав
+   * и не принадлежащие интеграциям — такие создаёт сам dis-hive.
+   */
+  private async tidyRoles(depts: boolean): Promise<void> {
+    if (!this.guild) return;
+    const known = new Set([...this.store.projects(), ...this.projects.keys()]);
+    const used = new Set<string>();
+    for (const project of this.projects.values()) {
+      for (const agent of project.agents.values())
+        if (agent.role) used.add(`${project.id}-dept-${agent.role}`);
+      for (const [, host] of project.hosts ?? [])
+        for (const session of host.sessions)
+          if (session.role) used.add(`${project.id}-dept-${session.role}`);
+    }
+    const suffixes = ['reader', 'operator-text', ...obsoleteProjectRoleSuffixes];
+    const own = new RegExp(`^([a-z0-9][a-z0-9-]*?)-(?:${suffixes.join('|')}|dept-[a-z0-9-]+)$`);
     const roles = await this.guild.roles.fetch();
-    for (const role of roles.values())
-      if (role.name === 'hive-control' || role.name === 'hive-usage')
-        await role.delete('dis-hive: роль больше не нужна').catch(() => undefined);
+    for (const role of roles.values()) {
+      if (role.managed || role.id === this.guild.id || role.permissions.bitfield !== 0n) continue;
+      let why: string | undefined;
+      if (obsoleteServerRoles.includes(role.name)) why = 'роль прежней версии';
+      else {
+        if (!own.test(role.name)) continue;
+        // Сначала самый длинный известный проект («demo-game», а не «demo»).
+        const project =
+          [...known]
+            .filter((p) => role.name.startsWith(`${p}-`))
+            .sort((x, y) => y.length - x.length)[0] ?? own.exec(role.name)?.[1];
+        if (!project) continue;
+        if (!known.has(project)) why = 'проекта больше нет';
+        else if (obsoleteProjectRoleSuffixes.some((x) => role.name === `${project}-${x}`))
+          why = 'роль прежней версии';
+        else if (depts && role.name.startsWith(`${project}-dept-`) && !used.has(role.name))
+          why = 'отдела больше нет';
+      }
+      if (!why) continue;
+      await role.delete(`dis-hive: ${why}`).then(
+        () => this.log('role_removed', { name: role.name, why }),
+        (error) => this.log('roles_error', { name: role.name, error: String(error) }),
+      );
+    }
   }
 
   // ── Голос ────────────────────────────────────────────────────────────────
@@ -531,6 +682,8 @@ export class Hub {
         void this.onUtterance(userId, text).catch((error) =>
           this.log('voice_route_error', { error: String(error) }),
         ),
+      // Голос по говорящему: слушаем только тех, у кого в проекте есть свои (или открытые) агенты.
+      listens: (userId) => [...project.agents.values()].some((a) => canTask(a, userId)),
     });
     this.voice = { project, room };
     try {
@@ -573,10 +726,25 @@ export class Hub {
     const { project, room, threadId } = voice;
     const member = await this.guild.members.fetch(userId).catch(() => null);
     const name = member?.displayName ?? 'кто-то';
-    const thread = threadId ? await this.client.channels.fetch(threadId).catch(() => null) : null;
-    if (thread?.isThread())
-      await thread.send({ content: `🎙 **${name}**: ${text}`, allowedMentions: { parse: [] } });
     const lead = this.store.lead(project.id);
+    // Голос — по говорящему: у кого в проекте нет своих агентов, того не слушаем (фон, гости).
+    const mine = [...project.agents.values()].filter((a) => canTask(a, userId));
+    if (mine.length === 0) {
+      this.log('voice_ignored', { project: project.id, userId, chars: text.length });
+      return;
+    }
+    // Назвал агента (кириллицей, как слышит Whisper) — ему; не назвал — своему агенту по
+    // умолчанию: лиду, если он его, иначе единственному своему агенту на связи.
+    const leadAgent = lead ? project.agents.get(lead) : undefined;
+    const spoken = spokenAgent(text, [...project.agents.keys()], lead);
+    const online = mine.filter((a) => live(a));
+    const fallback =
+      leadAgent && canTask(leadAgent, userId)
+        ? leadAgent.name
+        : online.length === 1
+          ? online[0]?.name
+          : undefined;
+    const defaultAgent = spoken ?? fallback;
     const meeting = isMeeting(text);
     const result = meeting
       ? this.meetingRoute(project, userId)
@@ -587,28 +755,45 @@ export class Hub {
             authorIsOperator: await this.isOperator(member, project.id),
             mentionedRoles: [],
             botMentioned: false,
-            ...(lead && project.agents.has(lead) ? { defaultAgent: lead } : {}),
+            ...(defaultAgent ? { defaultAgent } : {}),
           },
           [...project.agents.values()],
           project.id,
+          this.teams(project),
         );
-    this.log('voice_route', { project: project.id, targets: result.targets, chars: text.length });
+    this.log('voice_route', {
+      project: project.id,
+      targets: result.targets,
+      chars: text.length,
+      ...(result.denied.length > 0 ? { denied: result.denied.map((d) => d.agent) } : {}),
+    });
+    const thread = threadId ? await this.client.channels.fetch(threadId).catch(() => null) : null;
+    // Никому не адресовано или адресат чужой — бот молчит (люди говорят и между собой), но
+    // заметную речь не теряем: серой строкой в тред расшифровки; короткие реплики и шум — нет.
     if (result.targets.length === 0) {
-      room.say(
-        result.denied[0]
-          ? `Не могу передать: ${result.denied[0].reason}.`
-          : 'Не понял, кому передать. Назовите агента по имени или назначьте слушателя.',
-        'baya',
-      );
+      if (text.length >= 80 && thread?.isThread())
+        await thread.send({
+          content: `-# 🎙 ${name} (никому не передано — назови агента по имени): ${text}`.slice(
+            0,
+            1990,
+          ),
+          allowedMentions: { parse: [] },
+        });
       return;
     }
+    if (thread?.isThread())
+      await thread.send({ content: `🎙 **${name}**: ${text}`, allowedMentions: { parse: [] } });
     const offline: string[] = [];
     for (const target of result.targets) {
       const agent = project.agents.get(target);
       if (!agent) continue;
-      if (threadId) agent.lastThreadId = threadId;
+      const voiceId = `voice-${Date.now().toString(36)}`;
+      if (threadId) {
+        this.messageThread.set(voiceId, threadId);
+        agent.pending = { threadId, at: Date.now(), voice: true };
+      }
       const delivered = this.deliver(agent, {
-        id: `voice-${Date.now().toString(36)}`,
+        id: voiceId,
         kind: 'human',
         author: name,
         authorId: userId,
@@ -818,6 +1003,13 @@ export class Hub {
     const threadAgent = inThread
       ? this.agentOf(this.threadAgent.get(message.channel.id), project)
       : undefined;
+    const threadTeam =
+      inThread && !threadAgent
+        ? this.store
+            .goals(project.id)
+            .flatMap((g) => g.grants)
+            .find((g) => g.threadId === message.channel.id)
+        : undefined;
     const lead = this.store.lead(project.id);
     const meeting = isMeeting(message.content);
     const mentionsPeople = [...message.mentions.users.keys()].some(
@@ -840,10 +1032,12 @@ export class Hub {
               : false,
             ...(replyToAgent ? { replyToAgent } : {}),
             ...(threadAgent ? { threadAgent } : {}),
+            ...(threadTeam ? { threadTeam: teamOf(threadTeam) } : {}),
             ...(defaultAgent ? { defaultAgent } : {}),
           },
           [...project.agents.values()],
           project.id,
+          this.teams(project),
         );
 
     if (result.targets.length === 0 && result.denied.length === 0 && result.unknown.length === 0)
@@ -887,11 +1081,14 @@ export class Hub {
         author: member?.displayName ?? message.author.username,
         authorId: message.author.id,
         text: meeting ? `${message.content}\n\n${MEETING_HINT}` : message.content,
-        channel: `${project.id} · ${kind === 'work' ? CHANNEL_NAMES.work : CHANNEL_NAMES.decisions}`,
+        channel: `${project.id} · ${CHANNEL_NAMES[kind]}`,
         ...(threadId ? { threadId } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
       };
-      if (threadId) agent.lastThreadId = threadId;
+      if (threadId) {
+        this.messageThread.set(message.id, threadId);
+        agent.pending = { threadId, at: Date.now(), voice: false };
+      }
       if (!this.deliver(agent, msg)) offline.push(name);
     }
 
@@ -940,6 +1137,124 @@ export class Hub {
       }
       if (changed) this.scheduleOffice(project);
     }, 10 * 60_000).unref();
+  }
+
+  /** Агента больше нет: пропадает из офиса, списков и адресатов. */
+  private forgetAgent(project: Project, name: string, why: string): void {
+    const agent = project.agents.get(name);
+    if (!agent) return;
+    project.agents.delete(name);
+    this.log('agent_forgotten', {
+      project: project.id,
+      agent: name,
+      why,
+      ...(agent.queue.length > 0 ? { undelivered: agent.queue.length } : {}),
+    });
+    this.scheduleOffice(project, 1000);
+  }
+
+  /**
+   * Сессия пропала из списка сервиса запуска — её закрыли насовсем (лид: retire_department,
+   * человек: «Убрать из офиса»). Выключенная остаётся в списке, её не трогаем.
+   */
+  private dropRetired(project: Project, conn: Connection, before: ManagedSessionInfo[]): void {
+    const now = new Set((project.hosts?.get(conn)?.sessions ?? []).map((s) => s.name));
+    for (const name of now) {
+      const back = project.agents.get(name);
+      if (back) delete back.retired;
+    }
+    for (const { name } of before) {
+      const agent = project.agents.get(name);
+      if (now.has(name) || !agent || agent.ownerId !== conn.invite.userId) continue;
+      if (name === this.store.lead(project.id)) continue;
+      if (agent.conn) agent.retired = true;
+      else this.forgetAgent(project, name, 'закрыт');
+    }
+  }
+
+  /** Выключенные агенты человека, которых можно убрать из офиса (кроме лида и мест рига). */
+  private offlineOf(project: Project, userId: string): string[] {
+    const lead = this.store.lead(project.id);
+    const names = [...project.agents.values()]
+      .filter((a) => a.ownerId === userId && !live(a) && a.harness !== 'openrig')
+      .map((a) => a.name);
+    for (const s of this.hostFor(project, userId)?.host.sessions ?? [])
+      if (!s.running && !project.agents.has(s.name)) names.push(s.name);
+    return names.filter((name) => name !== lead).sort((a, b) => a.localeCompare(b));
+  }
+
+  /** Убрать выключенного: запись у сервиса запуска (если есть) и в офисе. */
+  private async removeAgent(
+    project: Project,
+    name: string,
+    by: string,
+  ): Promise<{ ok: boolean; text: string }> {
+    const managed = this.hostWith(project, name);
+    if (managed) {
+      const result = await this.controlConn(managed.conn, name, 'forget', by, {
+        target: name,
+        timeoutMs: 60_000,
+      });
+      if (!result.ok) return result;
+      managed.host.sessions = managed.host.sessions.filter((s) => s.name !== name);
+    }
+    const agent = project.agents.get(name);
+    if (agent?.conn) agent.retired = true;
+    else this.forgetAgent(project, name, `убрал ${by}`);
+    return { ok: true, text: `${name} убран` };
+  }
+
+  /** «Убрать выключенных»: сначала список, потом — по подтверждению. */
+  private async onPrune(
+    interaction: ButtonInteraction,
+    project: Project,
+    confirmed: boolean,
+  ): Promise<void> {
+    const names = this.offlineOf(project, interaction.user.id);
+    if (names.length === 0) {
+      await interaction.reply({
+        content: 'Выключенных агентов у тебя нет.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (!confirmed) {
+      await interaction.reply({
+        content:
+          `Убрать из офиса: **${names.join(', ')}**? Включить их кнопкой больше не получится; файлы проекта не трогаются.`.slice(
+            0,
+            1990,
+          ),
+        components: [
+          new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder()
+              .setCustomId(`office:pruneyes:${project.id}`)
+              .setLabel('Да, убрать')
+              .setStyle(ButtonStyle.Danger),
+          ),
+        ],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.deferUpdate();
+    const by = interaction.user.username;
+    const failed: string[] = [];
+    for (const name of names) {
+      const result = await this.removeAgent(project, name, by);
+      if (!result.ok) failed.push(`${name}: ${result.text}`);
+    }
+    void this.audit(`убраны выключенные (${by}): ${names.join(', ')}`);
+    await interaction.editReply({
+      content: [
+        `Убрано: ${names.length - failed.length}.`,
+        failed.length > 0 ? `Не вышло — ${failed.join('; ')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 1990),
+      components: [],
+    });
   }
 
   /** Совещание: все агенты автора в сети + открытые чужие. */
@@ -1144,6 +1459,1018 @@ export class Hub {
     ].join('\n');
   }
 
+  // ── Студия: чат, документы, приёмка, бюджет задачи и гранты отделов ─────────
+
+  /** Почему сообщение агента не пускаем в чат (длина, частота) — или ничего. */
+  private chatRefusal(agent: AgentEntry, text: string, answer = false): string | undefined {
+    if (text.length > CHAT_MAX)
+      return `Слишком длинно для чата: ${text.length} символов, можно до ${CHAT_MAX}. Полный текст, таблицы, сравнения — publish_doc (документ со скриншотами), в чат — одна-две строки по делу.`;
+    // Ответ человеку (и живой голосовой разговор) — не спам: частоту не считаем.
+    if (answer) return undefined;
+    const now = Date.now();
+    const recent = (agent.posts ?? []).filter((at) => now - at < CHAT_RATE.windowMs);
+    if (recent.length >= CHAT_RATE.count)
+      return `Слишком часто: уже ${recent.length} сообщения за 10 минут. Пиши в чат только когда взял задачу, есть результат, блокер или вопрос; промежуточное копи и отдай одним сообщением или документом.`;
+    agent.posts = [...recent, now];
+    return undefined;
+  }
+
+  private goalOf(projectId: string, ownerId: string): Goal | undefined {
+    return this.store.goals(projectId).find((g) => g.ownerId === ownerId);
+  }
+
+  /** Бюджет задачи держит агента: задача на паузе или грант отдела исчерпан. */
+  private budgetHold(project: Project, to: AgentEntry): string | undefined {
+    const goal = this.goalOf(project.id, to.ownerId);
+    if (!goal) return undefined;
+    if (goal.status === 'paused')
+      return 'бюджет задачи исчерпан — агенты стоят до решения владельца';
+    const grant = goal.grants.find((g) => g.status === 'active' && teamOf(g).includes(to.name));
+    if (grant?.stopped)
+      return `у отдела ${grant.agent} исчерпан грант ${grant.pct}% — нужна прибавка (spawn_department с тем же именем), одобряет владелец`;
+    return undefined;
+  }
+
+  /** Сообщение агенту от dis-hive (бюджет, приёмка, гранты). */
+  private notice(agent: AgentEntry | undefined, text: string, authorId: string): void {
+    if (!agent) return;
+    this.deliver(agent, {
+      id: `hive-${randomUUID()}`,
+      kind: 'human',
+      author: 'dis-hive',
+      authorId,
+      text,
+      channel: 'dis-hive',
+    });
+  }
+
+  private leadOf(project: Project, ownerId: string): AgentEntry | undefined {
+    const name = this.store.lead(project.id);
+    const lead = name ? project.agents.get(name) : undefined;
+    return lead?.ownerId === ownerId ? lead : undefined;
+  }
+
+  private async publishDoc(
+    project: Project,
+    agent: AgentEntry,
+    msg: Extract<ClientMessage, { t: 'doc' }>,
+  ): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+    const docs = project.channels.docs;
+    if (!docs)
+      return {
+        ok: false,
+        error: `нет канала «${CHANNEL_NAMES.docs}»: владелец сервера — /setup project:${project.id}`,
+      };
+    const files = [...(msg.files ?? [])];
+    if (msg.markdown.trim()) {
+      const slug =
+        msg.title
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 60) || 'doc';
+      files.unshift({
+        name: `${slug}.md`,
+        data: Buffer.from(msg.markdown, 'utf8').toString('base64'),
+      });
+    }
+    const sent = await this.postAs(
+      agent,
+      `${docHeader(msg.title, 'fresh')}\n${msg.summary}`,
+      { channel: docs },
+      files.slice(0, 10),
+    );
+    if (!sent) return { ok: false, error: 'документ не опубликовался' };
+    const thread = await docs.threads
+      .create({ name: `📄 ${msg.title}`.slice(0, 90), startMessage: sent.id })
+      .catch(() => undefined);
+    if (thread) this.threadAgent.set(thread.id, { project: project.id, agent: agent.name });
+    // Новая версия того же документа — старой ставим «устарел».
+    const versionKey = `${project.id}/${agent.name}/${msg.title.toLowerCase()}`;
+    const previous = this.docVersions.get(versionKey);
+    this.docVersions.set(versionKey, sent.id);
+    if (previous) void this.setDocStatus(project, previous, 'old');
+    agent.docs = [...(agent.docs ?? []).filter((id) => id !== previous), sent.id].slice(-10);
+    const work = project.channels.work;
+    if (work) await this.postAs(agent, `📄 ${msg.title} → ${sent.url}`, { channel: work });
+    this.log('doc', { project: project.id, agent: agent.name, files: files.length });
+    return { ok: true, text: sent.url };
+  }
+
+  /** Эмодзи статуса в заголовке документа и в названии его треда. */
+  private async setDocStatus(project: Project, id: string, status: DocStatus): Promise<void> {
+    const docs = project.channels.docs;
+    if (!docs) return;
+    try {
+      const message = await docs.messages.fetch(id);
+      const [first = '', ...rest] = message.content.split('\n');
+      const title = /\*\*(.+?)\*\*/.exec(first)?.[1];
+      if (!title) return;
+      const hook = await this.webhook(docs);
+      await hook.editMessage(id, { content: [docHeader(title, status), ...rest].join('\n') });
+      const thread = message.thread ?? (await docs.threads.fetch(id).catch(() => null));
+      if (thread) {
+        const name = `${DOC_STATUS[status].icon} ${title}`.slice(0, 90);
+        if (thread.name !== name) await thread.setName(name).catch(() => undefined);
+      }
+    } catch (error) {
+      this.log('doc_status_error', { project: project.id, id, error: String(error) });
+    }
+  }
+
+  private async requestReview(
+    project: Project,
+    agent: AgentEntry,
+    msg: Extract<ClientMessage, { t: 'review' }>,
+  ): Promise<void> {
+    const channel = project.channels.decisions ?? project.channels.work;
+    if (!channel) throw new Error('нет канала проекта');
+    const key = randomUUID().slice(0, 8);
+    // Документы этой сдачи: ссылки на «документы» в заявке + опубликованные после прошлой сдачи.
+    const docsId = project.channels.docs?.id;
+    const linked = msg.links.flatMap((link) => {
+      const m = /channels\/\d+\/(\d+)\/(\d+)/.exec(link);
+      return m && m[1] === docsId && m[2] ? [m[2]] : [];
+    });
+    const docs = [...new Set([...linked, ...(agent.docs ?? [])])].slice(0, 10);
+    delete agent.docs;
+    this.reviews.set(key, { project: project.id, agent: agent.name, docs });
+    for (const id of docs) void this.setDocStatus(project, id, 'review');
+    agent.review = key;
+    const links = msg.links.length > 0 ? `\n${msg.links.map((l) => `• ${l}`).join('\n')}` : '';
+    await channel.send({
+      content:
+        `🧾 **${agent.name}** сдаёт на приёмку (<@${agent.ownerId}>):\n${msg.summary}${links}`.slice(
+          0,
+          1990,
+        ),
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`rev:${key}:ok`)
+            .setLabel('Принять')
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`rev:${key}:redo`)
+            .setLabel('Доработать')
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`rev:${key}:no`)
+            .setLabel('Отклонить')
+            .setStyle(ButtonStyle.Danger),
+        ),
+      ],
+      files: (msg.files ?? []).map((f) => ({
+        attachment: Buffer.from(f.data, 'base64'),
+        name: f.name.replace(/[^\p{L}\p{N}._ -]/gu, '_'),
+      })),
+      allowedMentions: { users: [agent.ownerId] },
+    });
+    void this.audit(`приёмка: **${agent.name}** (${project.id}) сдаёт работу`);
+    this.scheduleOffice(project);
+  }
+
+  /** Решение по приёмке: агенту — сообщение, карточке — итог. */
+  private resolveReview(
+    key: string,
+    verdict: 'ok' | 'redo' | 'no',
+    by: { id: string; name: string },
+    comment: string,
+  ): string | undefined {
+    const ref = this.reviews.get(key);
+    const agent = this.agentFor(ref);
+    if (!ref || !agent) return undefined;
+    this.reviews.delete(key);
+    if (agent.review === key) delete agent.review;
+    const note = comment ? ` ${comment}` : '';
+    const text = {
+      ok: `✅ Приёмка: владелец принял работу.${note}`,
+      redo: `🔁 Приёмка: доработать. Замечания владельца:${note}\nИсправь, покажи результат (скриншоты/документ) и снова сдай через request_review.`,
+      no: `❌ Приёмка: владелец отклонил работу.${note}\nНе продолжай это направление без нового слова владельца.`,
+    }[verdict];
+    this.deliver(agent, {
+      id: `review-${key}`,
+      kind: 'human',
+      author: by.name,
+      authorId: by.id,
+      text,
+      channel: `${ref.project} · ${CHANNEL_NAMES.decisions}`,
+    });
+    const project = this.projects.get(ref.project);
+    if (project) {
+      this.scheduleOffice(project);
+      for (const id of ref.docs ?? []) void this.setDocStatus(project, id, verdict);
+    }
+    void this.audit(`приёмка **${agent.name}**: ${verdict} (${by.name})`);
+    return `${{ ok: '✅ принято', redo: '🔁 на доработку', no: '❌ отклонено' }[verdict]} — ${by.name}${note ? `:${note}` : ''}`;
+  }
+
+  private async requestGrant(
+    project: Project,
+    agent: AgentEntry,
+    msg: Extract<ClientMessage, { t: 'grant' }>,
+  ): Promise<string | undefined> {
+    const leadName = this.store.lead(project.id);
+    if (agent.name !== leadName)
+      return `гранты отделам запрашивает лид проекта (${leadName ?? 'не назначен'}): напиши ему, кого и зачем поднять`;
+    const goal = this.goalOf(project.id, agent.ownerId);
+    if (!goal)
+      return 'нет утверждённой задачи с бюджетом: сначала propose_goal (задача, план, бюджет из разговора с владельцем) — без неё отделы не поднимаются';
+    if (goal.status === 'paused') return 'бюджет задачи исчерпан — ждём решения владельца';
+    const free = freePct(goal);
+    if (msg.pct > free)
+      return `в бюджете задачи свободно ${roundPct(free)}%, а просишь ${msg.pct}%: попроси меньше или попроси владельца добавить бюджет`;
+    const existing = goal.grants.find(
+      (g) => g.agent === msg.name && (g.status === 'active' || g.status === 'pending'),
+    );
+    if (existing?.status === 'pending') return `заявка на ${msg.name} уже ждёт одобрения`;
+    if (existing?.requestPct) return `прибавка для ${msg.name} уже ждёт одобрения`;
+    if (msg.name === leadName) return 'лиду грант не нужен: он тратит из бюджета задачи';
+    const namesake = project.agents.get(msg.name);
+    if (namesake && namesake.ownerId !== agent.ownerId)
+      return `агент ${msg.name} — ${namesake.ownerName}, грант ему даёт его владелец: выбери другое имя`;
+    // Отдел уже есть (остался от прошлой задачи) — грант получает он же, в том же разговоре.
+    const present = this.presentIn(project, msg.name, agent.ownerId);
+    // Закрытых сотрудников не считаем (их траты в гранте остаются); сервис не на связи — верим гранту.
+    const current =
+      existing && !this.hostFor(project, agent.ownerId)
+        ? teamOf(existing)
+        : present.filter((name) => !existing || teamOf(existing).includes(name));
+    const size = msg.sessions ?? msg.parts?.length ?? current.length;
+    if (size === 0)
+      return `сколько сотрудников в отделе ${msg.name}? Повтори заявку с параметром sessions (число сессий, 1–${MAX_TEAM}), как в утверждённом плане; parts — массив строк, кто с чего начинает (необязательно). Параметры новые: если в описании spawn_department их не видишь, всё равно передай`;
+    if (size < current.length)
+      return `в отделе ${msg.name} уже ${people(current.length)}: лишних сначала закрой (retire_department с именем сотрудника)`;
+    const held = new Set([
+      ...project.agents.keys(),
+      ...[...(project.hosts?.values() ?? [])].flatMap((h) => h.sessions.map((x) => x.name)),
+      ...this.store
+        .goals(project.id)
+        .flatMap((g) =>
+          g.grants
+            .filter((x) => x.status === 'active' || x.status === 'pending')
+            .flatMap((x) => [x.agent, ...teamOf(x), ...(x.requestMembers ?? [])]),
+        ),
+    ]);
+    const team = teamNames(msg.name, size, current, (name) => held.has(name));
+    const joining = team.filter((name) => !current.includes(name));
+    // В прибавке лид описывает части только новеньких — ставим их на места новеньких.
+    const parts =
+      msg.parts && existing && msg.parts.length <= joining.length
+        ? [...teamOf(existing).map(() => ''), ...msg.parts]
+        : msg.parts;
+    const channel = project.channels.decisions ?? project.channels.work;
+    if (!channel) return 'нет канала проекта';
+    const key = randomUUID().slice(0, 8);
+    let what: string;
+    if (existing) {
+      existing.key = key;
+      existing.requestPct = msg.pct;
+      existing.reason = msg.reason;
+      if (joining.length > 0) {
+        existing.requestMembers = joining;
+        if (msg.brief) existing.brief = msg.brief;
+      }
+      if (parts) existing.parts = parts;
+      what = `прибавку **+${msg.pct}%** отделу **${msg.name}** (сейчас ${existing.pct}%, потрачено ~${roundPct(grantSpent(goal, existing))}%)${joining.length ? ` и ещё **${people(joining.length)}** (станет ${team.length})` : ''}`;
+    } else {
+      const model = msg.model ?? 'sonnet';
+      goal.grants.push({
+        key,
+        agent: msg.name,
+        members: team,
+        hired: joining,
+        pct: msg.pct,
+        model,
+        ...(msg.role ? { role: msg.role } : {}),
+        ...(msg.effort ? { effort: msg.effort } : {}),
+        ...(msg.brief ? { brief: msg.brief } : {}),
+        ...(parts ? { parts } : {}),
+        reason: msg.reason,
+        requestedBy: agent.name,
+        status: 'pending',
+      });
+      what =
+        joining.length === 0
+          ? `грант **${msg.pct}%** отделу **${msg.name}** (${people(team.length)}, уже работает, продолжит в том же разговоре)`
+          : `отдел **${msg.name}** · **${people(team.length)}** × ${model}${msg.effort ? ` · ${msg.effort}` : ''} · грант **${msg.pct}%** на всех`;
+    }
+    this.store.putGoal(goal);
+    const split = existing
+      ? ''
+      : (parts ?? []).map((part, i) => `\n· ${team[i] ?? ''}: ${part.slice(0, 120)}`).join('');
+    const brief =
+      !existing && msg.brief ? `\nЗадание: ${msg.brief.slice(0, split ? 350 : 700)}${split}` : '';
+    await channel.send({
+      content:
+        `💳 **${agent.name}** просит ${what} из задачи «${goal.title}» (<@${goal.ownerId}>)\nЗачем: ${msg.reason}${brief}\n-# В бюджете задачи свободно ${roundPct(free)}% из ${goal.budgetPct}%, потрачено ${roundPct(goalSpent(goal))}%.`.slice(
+          0,
+          1990,
+        ),
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`gr:${key}:ok`)
+            .setLabel('Одобрить')
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`gr:${key}:no`)
+            .setLabel('Отклонить')
+            .setStyle(ButtonStyle.Secondary),
+        ),
+      ],
+      allowedMentions: { users: [goal.ownerId] },
+    });
+    void this.audit(`грант: ${agent.name} просит ${what.replace(/\*/g, '')} (${project.id})`);
+    this.scheduleOffice(project);
+    return undefined;
+  }
+
+  /** Владелец ответил на заявку гранта. */
+  private async decideGrant(
+    interaction: ButtonInteraction,
+    key: string,
+    approve: boolean,
+  ): Promise<void> {
+    const goal = this.store.goals().find((g) => g.grants.some((x) => x.key === key));
+    const grant = goal?.grants.find((x) => x.key === key);
+    const project = goal ? this.projects.get(goal.project) : undefined;
+    if (!goal || !grant || !project) {
+      await interaction.reply({ content: 'Заявка уже закрыта.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.user.id !== goal.ownerId) {
+      await interaction.reply({
+        content: `Бюджетом задачи распоряжается ${goal.ownerName}.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const by = interaction.user.username;
+    const lead = this.leadOf(project, goal.ownerId);
+    const extension = grant.status === 'active';
+    if (!approve) {
+      if (extension) {
+        delete grant.requestPct;
+        delete grant.requestMembers;
+      } else grant.status = 'denied';
+      this.store.putGoal(goal);
+      this.notice(
+        lead,
+        `❌ Владелец отклонил ${extension ? `прибавку отделу ${grant.agent}` : `отдел ${grant.agent}`}. Обойдись текущим составом или предложи другой план.`,
+        goal.ownerId,
+      );
+      await interaction.update({
+        content: `${interaction.message.content}\n\n❌ отклонено — ${by}`.slice(0, 1990),
+        components: [],
+      });
+      this.scheduleOffice(project);
+      return;
+    }
+    const added = grant.requestPct ?? 0;
+    const joining = grant.requestMembers ?? [];
+    approveGrant(goal, key);
+    this.store.putGoal(goal);
+    await interaction.update({
+      content: `${interaction.message.content}\n\n✅ одобрено — ${by}`.slice(0, 1990),
+      components: [],
+    });
+    const leadName = lead?.name ?? this.store.lead(project.id) ?? 'лид';
+    if (extension) {
+      const news = joining.length
+        ? ` В отдел приходят: ${joining.join(', ')} — введите их в курс и поделите работу заново.`
+        : '';
+      for (const name of teamOf(grant))
+        if (!joining.includes(name))
+          this.notice(
+            project.agents.get(name),
+            `💳 Грант продлён: +${added}% (всего ${grant.pct}% недели). Можно продолжать.${news}`,
+            goal.ownerId,
+          );
+    }
+    // Поднять или уведомить: при прибавке — только новых сотрудников.
+    const failed: string[] = [];
+    const team = extension ? joining : teamOf(grant);
+    const started = await Promise.all(
+      team.map(async (name) => {
+        const intro = teamBrief(grant, name, leadName, goal.title);
+        const task = `${(grant.brief ?? '').slice(0, 4000)}\n\n${intro}`.trim();
+        const result = await this.startMember(project, goal, grant, name, task, by);
+        if (!result.ok) failed.push(`${name}: ${result.text}`);
+        return result.ok;
+      }),
+    );
+    const up = started.filter(Boolean).length;
+    this.notice(
+      lead,
+      [
+        extension
+          ? `✅ Отделу ${grant.agent} добавлено +${added}% (всего ${grant.pct}%).`
+          : `✅ Владелец одобрил отдел ${grant.agent}: грант ${grant.pct}%, ${people(teamOf(grant).length)} (${teamOf(grant).join(', ')}).`,
+        up > 0 ? `Через полминуты на связи: ${up} из ${team.length}.` : '',
+        team.length > 1 || extension
+          ? `Написать всему отделу — send_to_agent to="${grant.agent}".`
+          : '',
+        failed.length > 0 ? `⚠️ Не запустились — ${failed.join('; ')}` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      goal.ownerId,
+    );
+    void this.audit(
+      `грант ${grant.agent} ${grant.pct}% одобрен (${by}): сотрудников ${teamOf(grant).length}${failed.length ? `, не запустились — ${failed.join('; ')}` : ''}`,
+    );
+    this.scheduleOffice(project, 1000);
+  }
+
+  /** Сотрудник отдела: живому — задание сообщением, остальных поднимает сервис запуска. */
+  private async startMember(
+    project: Project,
+    goal: Goal,
+    grant: DeptGrant,
+    name: string,
+    task: string,
+    by: string,
+  ): Promise<{ ok: boolean; text: string }> {
+    const present = project.agents.get(name);
+    const brief = `💳 Владелец одобрил тебе грант. Задание:\n${task}`;
+    if (present && live(present)) {
+      this.notice(present, brief, goal.ownerId);
+      return { ok: true, text: 'уже на связи' };
+    }
+    const host = this.hostFor(project, goal.ownerId);
+    if (!host) return { ok: false, text: 'сервис запуска на компьютере владельца не на связи' };
+    const known = host.host.sessions.some((s) => s.name === name);
+    const request: LaunchRequest = {
+      name,
+      dept: grant.agent,
+      harness: 'claude',
+      model: grant.model ?? 'sonnet',
+      ...(grant.effort ? { effort: effortSchema.parse(grant.effort) } : {}),
+      // Роль — на весь отдел: упоминание роли в Discord доходит до всех сотрудников.
+      role: grant.role ?? grant.agent.slice(0, 24),
+      task,
+      lead: false,
+    };
+    const result = await this.controlConn(host.conn, name, 'launch', by, {
+      target: JSON.stringify(request),
+      timeoutMs: 60_000,
+    });
+    // Выключенный включается в старом разговоре — задание дойдёт сообщением.
+    if (result.ok && known) this.notice(present, brief, goal.ownerId);
+    return result;
+  }
+
+  /** Новые траты агентов владельца в проекте → сверка бюджета его задач. */
+  private async observeGoals(
+    userId: string,
+    projectId: string,
+    sessions: ManagedSessionInfo[],
+    usdPerPct?: number,
+  ): Promise<void> {
+    const goals = this.store.goals(projectId).filter((g) => g.ownerId === userId);
+    for (const goal of goals) {
+      const before = JSON.stringify(goal);
+      migrateGoal(goal);
+      if (usdPerPct) goal.usdPerPct = usdPerPct;
+      for (const s of sessions)
+        if (s.costUsd !== undefined && s.harness === 'claude')
+          observeCost(goal, s.name, s.costUsd, s.usdPerPct);
+      const events = checkGoal(goal);
+      if (JSON.stringify(goal) !== before) this.store.putGoal(goal);
+      if (events.length > 0)
+        await this.goalEvents(goal, events).catch((error) =>
+          this.log('goal_error', { error: String(error) }),
+        );
+      const project = this.projects.get(goal.project);
+      if (project) this.scheduleOffice(project);
+    }
+  }
+
+  private goalButtons(goal: Goal) {
+    return new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`goal:${goal.id}:add10`)
+        .setLabel('+10% бюджета')
+        .setStyle(ButtonStyle.Primary),
+      new ButtonBuilder()
+        .setCustomId(`goal:${goal.id}:add20`)
+        .setLabel('+20%')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`goal:${goal.id}:done`)
+        .setLabel('Завершить задачу')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+
+  private teamIn(goal: Goal, dept: string): string[] {
+    const grant = goal.grants.find((g) => g.agent === dept && g.status === 'active');
+    return grant ? teamOf(grant) : [dept];
+  }
+
+  private async goalEvents(goal: Goal, events: GoalEvent[]): Promise<void> {
+    const project = this.projects.get(goal.project);
+    if (!project) return;
+    const channel = project.channels.decisions ?? project.channels.work;
+    const lead = this.leadOf(project, goal.ownerId);
+    for (const event of events) {
+      if (event.kind === 'goal_warn') {
+        await channel?.send({
+          content: `🎯 «${goal.title}»: потрачено ${roundPct(event.spent)}% из ${goal.budgetPct}% недели (<@${goal.ownerId}>).`,
+          allowedMentions: { users: [goal.ownerId] },
+        });
+        this.notice(
+          lead,
+          `⚠️ Бюджет задачи «${goal.title}»: потрачено ${roundPct(event.spent)}% из ${goal.budgetPct}%. Доводите главное, новое не начинайте.`,
+          goal.ownerId,
+        );
+      } else if (event.kind === 'goal_over') {
+        for (const agent of project.agents.values())
+          if (agent.ownerId === goal.ownerId && live(agent))
+            this.stopAgent(agent, 'бюджет задачи', 'session');
+        await channel?.send({
+          content: `⏸ «${goal.title}»: бюджет ${goal.budgetPct}% недели израсходован (${roundPct(event.spent)}%) — твои агенты в проекте остановлены (<@${goal.ownerId}>).`,
+          components: [this.goalButtons(goal)],
+          allowedMentions: { users: [goal.ownerId] },
+        });
+        void this.audit(`бюджет «${goal.title}» исчерпан — агенты остановлены (${project.id})`);
+      } else if (event.kind === 'grant_warn') {
+        const text = `⚠️ Отдел ${event.agent}: потрачено ~${roundPct(event.spent)}% из гранта ${event.pct}%.`;
+        this.notice(lead, text, goal.ownerId);
+        for (const name of this.teamIn(goal, event.agent))
+          this.notice(
+            project.agents.get(name),
+            `${text} Заканчивай главное и отчитайся.`,
+            goal.ownerId,
+          );
+      } else {
+        for (const name of this.teamIn(goal, event.agent)) {
+          const member = project.agents.get(name);
+          if (member && live(member)) this.stopAgent(member, 'грант исчерпан', 'session');
+        }
+        this.notice(
+          lead,
+          `⏸ Отдел ${event.agent} исчерпал грант (~${roundPct(event.spent)}% из ${event.pct}%) и остановлен. Нужно больше — spawn_department с тем же именем и budget_pct как прибавку; одобряет владелец.`,
+          goal.ownerId,
+        );
+        await channel?.send({
+          content: `⏸ Отдел **${event.agent}** исчерпал грант ${event.pct}% и остановлен.`,
+          allowedMentions: { parse: [] },
+        });
+      }
+    }
+  }
+
+  /** Кнопки карточек задачи: прибавить бюджет, завершить. */
+  private async onGoalButton(interaction: ButtonInteraction, id: string, action: string) {
+    const goal = this.store.goals().find((g) => g.id === id);
+    const project = goal ? this.projects.get(goal.project) : undefined;
+    if (!goal || !project) {
+      await interaction.reply({ content: 'Задача уже закрыта.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.user.id !== goal.ownerId) {
+      await interaction.reply({
+        content: `Бюджетом задачи распоряжается ${goal.ownerName}.`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const lead = this.leadOf(project, goal.ownerId);
+    let result: string;
+    if (action === 'done') {
+      goal.status = 'done';
+      for (const grant of goal.grants)
+        if (grant.status === 'active' || grant.status === 'pending') grant.status = 'closed';
+      this.store.putGoal(goal);
+      this.notice(
+        lead,
+        `🏁 Владелец закрыл задачу «${goal.title}». Итог — одним документом. Закрой все отделы (retire_department), если ещё не закрыты: под новую задачу они поднимаются заново — сначала propose_goal, после утверждения spawn_department (имена можно те же).`,
+        goal.ownerId,
+      );
+      result = `🏁 задача закрыта — ${interaction.user.username}`;
+    } else {
+      const add = action === 'add20' ? 20 : 10;
+      const wasPaused = goal.status === 'paused';
+      raiseBudget(goal, add);
+      this.store.putGoal(goal);
+      this.notice(
+        lead,
+        `💳 Бюджет задачи «${goal.title}» увеличен до ${goal.budgetPct}% недели.${wasPaused ? ' Работа снова разрешена — продолжайте с того места, где остановились.' : ''}`,
+        goal.ownerId,
+      );
+      result = `💳 бюджет +${add}% → ${goal.budgetPct}% — ${interaction.user.username}`;
+    }
+    void this.audit(`задача «${goal.title}»: ${result}`);
+    this.scheduleOffice(project);
+    if (interaction.message.flags.has(MessageFlags.Ephemeral))
+      await interaction.update({
+        content: `${goalLines(goal).join('\n')}\n\n${result}`,
+        components: [],
+      });
+    else
+      await interaction.update({
+        content: `${interaction.message.content}\n\n${result}`.slice(0, 1990),
+        components: [],
+      });
+  }
+
+  /** Кнопка «Задача» в офисе: своя задача и бюджет; без задачи — как её открыть. */
+  private async onGoalOffice(interaction: ButtonInteraction, project: Project): Promise<void> {
+    const goal = this.goalOf(project.id, interaction.user.id);
+    if (goal) {
+      await interaction.reply({
+        content: goalLines(goal).join('\n').slice(0, 1990),
+        components: [this.goalButtons(goal)],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.reply({
+      content: [
+        'Открытой задачи у тебя нет.',
+        'Расскажи лиду, что делаем, — в чате, голосом, эскизами, в несколько сообщений. Он соберёт из этого задачу с планом и бюджетом (супер-грант) и пришлёт в «решения» на утверждение.',
+        '-# Можно открыть и вручную — кнопкой ниже.',
+      ].join('\n'),
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`office:goalnew:${project.id}`)
+            .setLabel('Открыть вручную')
+            .setStyle(ButtonStyle.Secondary),
+        ),
+      ],
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  private async onGoalManual(interaction: ButtonInteraction, project: Project): Promise<void> {
+    if (!(await this.isOperator(interaction.member as GuildMember | null, project.id))) {
+      await interaction.reply({
+        content: 'Открыть задачу могут участники проекта.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId(`goalform:${project.id}`)
+        .setTitle('Задача и бюджет')
+        .addLabelComponents(
+          new LabelBuilder()
+            .setLabel('Что делаем (коротко)')
+            .setTextInputComponent(
+              new TextInputBuilder()
+                .setCustomId('title')
+                .setStyle(TextInputStyle.Short)
+                .setMaxLength(100)
+                .setRequired(true),
+            ),
+          this.budgetLabel('30'),
+          new LabelBuilder()
+            .setLabel('ТЗ или ссылка на него (можно пусто)')
+            .setTextInputComponent(
+              new TextInputBuilder()
+                .setCustomId('brief')
+                .setStyle(TextInputStyle.Paragraph)
+                .setMaxLength(1500)
+                .setRequired(false),
+            ),
+        ),
+    );
+  }
+
+  private budgetLabel(value: string): LabelBuilder {
+    return new LabelBuilder()
+      .setLabel('Бюджет — % недельного лимита Claude')
+      .setDescription('Сколько недели можно потратить на эту задачу всем твоим агентам.')
+      .setTextInputComponent(
+        new TextInputBuilder()
+          .setCustomId('budget')
+          .setStyle(TextInputStyle.Short)
+          .setMaxLength(5)
+          .setValue(value)
+          .setRequired(true),
+      );
+  }
+
+  private static parseBudget(raw: string): number | undefined {
+    const budget = Number(raw.replace(',', '.').replace('%', '').trim());
+    return Number.isFinite(budget) && budget >= 1 && budget <= 100
+      ? Math.round(budget * 10) / 10
+      : undefined;
+  }
+
+  /** Открыть задачу: сохранить, сообщить лиду (он распоряжается бюджетом), в журнал. */
+  private createGoal(
+    project: Project,
+    owner: { id: string; name: string },
+    fields: { title: string; brief: string; budgetPct: number },
+    fromLead: boolean,
+  ): Goal {
+    const goal = newGoal({
+      id: randomUUID().slice(0, 8),
+      project: project.id,
+      ownerId: owner.id,
+      ownerName: owner.name,
+      ...fields,
+    });
+    // Точка отсчёта — траты агентов на момент открытия: прошлое в бюджет не попадает.
+    const host = this.hostFor(project, owner.id)?.host;
+    if (host?.usdPerPct) goal.usdPerPct = host.usdPerPct;
+    for (const s of host?.sessions ?? [])
+      if (s.costUsd !== undefined && s.harness === 'claude')
+        observeCost(goal, s.name, s.costUsd, s.usdPerPct);
+    this.store.putGoal(goal);
+    this.notice(
+      this.leadOf(project, goal.ownerId),
+      [
+        fromLead
+          ? `✅ Владелец утвердил супер-грант «${goal.title}»: ${goal.budgetPct}% недельного лимита Claude на всё (ты и отделы).`
+          : `🎯 Владелец открыл задачу «${goal.title}». Бюджет — ${goal.budgetPct}% недельного лимита Claude на всё (ты и отделы).`,
+        !fromLead && goal.brief ? `ТЗ: ${goal.brief}` : '',
+        'Расход считает dis-hive — по тратам твоих агентов, не по общему недельному проценту аккаунта: не сверяйся с ним и не ставь под него таймеры, о 80% и 100% придёт сообщение. Ты распоряжаешься бюджетом: отдел — только через spawn_department с budget_pct и причиной, одобряет владелец. Отделы сдают итоги тебе документами; ты проверяешь и несёшь владельцу на приёмку (request_review). Чат — коротко и редко; подробное — publish_doc со скриншотами и сравнениями.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      goal.ownerId,
+    );
+    void this.audit(
+      `задача «${goal.title}» открыта: бюджет ${goal.budgetPct}% (${goal.ownerName}, ${project.id})`,
+    );
+    this.scheduleOffice(project, 500);
+    return goal;
+  }
+
+  private async onGoalForm(interaction: ModalSubmitInteraction, projectId: string): Promise<void> {
+    const project = this.projects.get(projectId);
+    if (!project) return;
+    const budget = Hub.parseBudget(interaction.fields.getTextInputValue('budget'));
+    if (budget === undefined) {
+      await interaction.reply({
+        content: 'Бюджет — число от 1 до 100 (% недельного лимита).',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (this.goalOf(project.id, interaction.user.id)) {
+      await interaction.reply({
+        content: 'У тебя уже есть открытая задача в этом проекте — кнопка «Задача» в офисе.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const member = interaction.member as GuildMember | null;
+    const goal = this.createGoal(
+      project,
+      { id: interaction.user.id, name: member?.displayName ?? interaction.user.username },
+      {
+        title: interaction.fields.getTextInputValue('title').trim(),
+        brief: interaction.fields.getTextInputValue('brief').trim(),
+        budgetPct: budget,
+      },
+      false,
+    );
+    await interaction.reply({
+      content: `🎯 Задача **${goal.title}** открыта, бюджет ${goal.budgetPct}% недели. Отделы — только с твоего одобрения в «решениях»; кончится бюджет — твои агенты остановятся.`,
+      flags: MessageFlags.Ephemeral,
+    });
+  }
+
+  /** Лид собрал задачу из разговора с владельцем — карточка супер-гранта на утверждение. */
+  private async proposeGoal(
+    project: Project,
+    agent: AgentEntry,
+    msg: Extract<ClientMessage, { t: 'goal' }>,
+  ): Promise<string | undefined> {
+    const leadName = this.store.lead(project.id);
+    if (agent.name !== leadName)
+      return `супер-грант предлагает лид проекта (${leadName ?? 'не назначен'})`;
+    const open = this.goalOf(project.id, agent.ownerId);
+    if (open)
+      return `задача «${open.title}» уже открыта (${open.budgetPct}%): прибавку бюджета владелец даёт кнопкой «Задача» в офисе, новую задачу — после её завершения`;
+    const channel = project.channels.decisions ?? project.channels.work;
+    if (!channel) return 'нет канала проекта';
+    const key = randomUUID().slice(0, 8);
+    this.goalProposals.set(key, {
+      project: project.id,
+      agent: agent.name,
+      title: msg.title,
+      summary: msg.summary,
+      budgetPct: msg.budgetPct,
+    });
+    const plan = msg.plan ? `\n**План:** ${msg.plan}` : '';
+    const links = msg.links.length > 0 ? `\n${msg.links.map((l) => `• ${l}`).join('\n')}` : '';
+    await channel.send({
+      content:
+        `🎯 **${agent.name}** предлагает задачу «**${msg.title}**» — бюджет **${msg.budgetPct}%** недели (<@${agent.ownerId}>)\n${msg.summary}${plan}${links}`.slice(
+          0,
+          1990,
+        ),
+      components: [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(`gp:${key}:ok`)
+            .setLabel(`Утвердить ${msg.budgetPct}%`)
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId(`gp:${key}:edit`)
+            .setLabel('Другой бюджет')
+            .setStyle(ButtonStyle.Primary),
+          new ButtonBuilder()
+            .setCustomId(`gp:${key}:no`)
+            .setLabel('Не так')
+            .setStyle(ButtonStyle.Secondary),
+        ),
+      ],
+      allowedMentions: { users: [agent.ownerId] },
+    });
+    void this.audit(`${agent.name} предлагает задачу «${msg.title}» (${msg.budgetPct}%)`);
+    return undefined;
+  }
+
+  private async onGoalProposalButton(
+    interaction: ButtonInteraction,
+    key: string,
+    action: string,
+  ): Promise<void> {
+    const proposal = this.goalProposals.get(key);
+    const agent = this.agentFor(proposal);
+    const project = proposal ? this.projects.get(proposal.project) : undefined;
+    if (!proposal || !agent || !project) {
+      await interaction.reply({ content: 'Уже закрыто.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.user.id !== agent.ownerId) {
+      await interaction.reply({
+        content: `Утверждает владелец лида (${agent.ownerName}).`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (action === 'ok') {
+      await this.acceptGoalProposal(interaction, key, proposal.budgetPct, '');
+      return;
+    }
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId(`gpform:${key}:${action === 'edit' ? 'edit' : 'no'}`)
+        .setTitle(action === 'edit' ? 'Утвердить с другим бюджетом' : 'Что не так')
+        .addLabelComponents(
+          ...(action === 'edit' ? [this.budgetLabel(String(proposal.budgetPct))] : []),
+          new LabelBuilder()
+            .setLabel(action === 'edit' ? 'Комментарий лиду (можно пусто)' : 'Что поправить')
+            .setTextInputComponent(
+              new TextInputBuilder()
+                .setCustomId('comment')
+                .setStyle(TextInputStyle.Paragraph)
+                .setMaxLength(1500)
+                .setRequired(action !== 'edit'),
+            ),
+        ),
+    );
+  }
+
+  private async onGoalProposalForm(
+    interaction: ModalSubmitInteraction,
+    key: string,
+    action: string,
+  ): Promise<void> {
+    const proposal = this.goalProposals.get(key);
+    const agent = this.agentFor(proposal);
+    if (!proposal || !agent) {
+      await interaction.reply({ content: 'Уже закрыто.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    const comment = interaction.fields.getTextInputValue('comment').trim();
+    if (action === 'edit') {
+      const budget = Hub.parseBudget(interaction.fields.getTextInputValue('budget'));
+      if (budget === undefined) {
+        await interaction.reply({
+          content: 'Бюджет — число от 1 до 100 (% недельного лимита).',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await this.acceptGoalProposal(interaction, key, budget, comment);
+      return;
+    }
+    this.goalProposals.delete(key);
+    this.notice(
+      agent,
+      `↩️ Владелец не утвердил задачу «${proposal.title}»: ${comment}\nПоправь и предложи снова (propose_goal).`,
+      agent.ownerId,
+    );
+    const result = `↩️ на доработку — ${interaction.user.username}: ${comment}`;
+    if (interaction.isFromMessage())
+      await interaction.update({
+        content: `${interaction.message.content}\n\n${result}`.slice(0, 1990),
+        components: [],
+      });
+    else await interaction.reply({ content: result, flags: MessageFlags.Ephemeral });
+  }
+
+  private async acceptGoalProposal(
+    interaction: ButtonInteraction | ModalSubmitInteraction,
+    key: string,
+    budgetPct: number,
+    comment: string,
+  ): Promise<void> {
+    const proposal = this.goalProposals.get(key);
+    const agent = this.agentFor(proposal);
+    const project = proposal ? this.projects.get(proposal.project) : undefined;
+    if (!proposal || !agent || !project) return;
+    this.goalProposals.delete(key);
+    if (this.goalOf(project.id, agent.ownerId)) {
+      await interaction.reply({
+        content: 'У тебя уже есть открытая задача в этом проекте.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const goal = this.createGoal(
+      project,
+      { id: agent.ownerId, name: agent.ownerName },
+      { title: proposal.title, brief: proposal.summary, budgetPct },
+      true,
+    );
+    if (comment) this.notice(agent, `Комментарий владельца к задаче: ${comment}`, agent.ownerId);
+    const result = `✅ утверждено: ${goal.budgetPct}% недели — ${interaction.user.username}${comment ? `: ${comment}` : ''}`;
+    if (interaction.isButton() || interaction.isFromMessage())
+      await interaction.update({
+        content: `${interaction.message?.content ?? ''}\n\n${result}`.slice(0, 1990),
+        components: [],
+      });
+    else await interaction.reply({ content: result, flags: MessageFlags.Ephemeral });
+  }
+
+  private async onReviewButton(interaction: ButtonInteraction, key: string, verdict: string) {
+    const ref = this.reviews.get(key);
+    const agent = this.agentFor(ref);
+    if (!ref || !agent) {
+      await interaction.reply({ content: 'Уже закрыто.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.user.id !== agent.ownerId) {
+      await interaction.reply({
+        content: `Принимает владелец агента (${agent.ownerName}).`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (verdict === 'ok') {
+      const result = this.resolveReview(
+        key,
+        'ok',
+        { id: interaction.user.id, name: interaction.user.username },
+        '',
+      );
+      await interaction.update({
+        content: `${interaction.message.content}\n\n${result ?? ''}`.slice(0, 1990),
+        components: [],
+      });
+      return;
+    }
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId(`revform:${key}:${verdict === 'redo' ? 'redo' : 'no'}`)
+        .setTitle(verdict === 'redo' ? 'Что доработать' : 'Почему отклоняем')
+        .addLabelComponents(
+          new LabelBuilder().setLabel('Замечания агенту').setTextInputComponent(
+            new TextInputBuilder()
+              .setCustomId('comment')
+              .setStyle(TextInputStyle.Paragraph)
+              .setMaxLength(1500)
+              .setRequired(verdict === 'redo'),
+          ),
+        ),
+    );
+  }
+
+  private async onReviewForm(
+    interaction: ModalSubmitInteraction,
+    key: string,
+    verdict: 'redo' | 'no',
+  ): Promise<void> {
+    const result = this.resolveReview(
+      key,
+      verdict,
+      { id: interaction.user.id, name: interaction.user.username },
+      interaction.fields.getTextInputValue('comment').trim(),
+    );
+    if (!result) {
+      await interaction.reply({ content: 'Уже закрыто.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.isFromMessage())
+      await interaction.update({
+        content: `${interaction.message.content}\n\n${result}`.slice(0, 1990),
+        components: [],
+      });
+    else await interaction.reply({ content: result, flags: MessageFlags.Ephemeral });
+  }
+
   private agentFor(ref: AgentRef | undefined): AgentEntry | undefined {
     return ref ? this.projects.get(ref.project)?.agents.get(ref.agent) : undefined;
   }
@@ -1151,6 +2478,13 @@ export class Hub {
   private async onButton(interaction: ButtonInteraction): Promise<void> {
     if (interaction.customId.startsWith('ctl:')) return this.onAgentControl(interaction);
     if (interaction.customId.startsWith('rig:')) return this.onRigButton(interaction);
+    {
+      const [kind = '', key = '', value = ''] = interaction.customId.split(':');
+      if (kind === 'rev') return this.onReviewButton(interaction, key, value);
+      if (kind === 'gr') return this.decideGrant(interaction, key, value === 'ok');
+      if (kind === 'goal') return this.onGoalButton(interaction, key, value);
+      if (kind === 'gp') return this.onGoalProposalButton(interaction, key, value);
+    }
     if (interaction.customId === 'limits:show' || interaction.customId === 'limits:hide') {
       const show = interaction.customId === 'limits:show';
       this.store.setShareUsage(interaction.user.id, show);
@@ -1170,10 +2504,18 @@ export class Hub {
       if (!project) return;
       if (what === 'stopall') return this.stopMine(interaction, projectId);
       if (what === 'launch') return this.onLaunchButton(interaction, project);
+      if (what === 'goal') return this.onGoalOffice(interaction, project);
+      if (what === 'goalnew') return this.onGoalManual(interaction, project);
       if (what === 'manage') return this.onManage(interaction, project);
+      if (what === 'prune') return this.onPrune(interaction, project, false);
+      if (what === 'pruneyes') return this.onPrune(interaction, project, true);
       if (what === 'details') {
         await interaction.reply({
-          content: detailsText(this.officeAgents(project), Date.now()),
+          embeds: [
+            new EmbedBuilder()
+              .setTitle(`Офис · ${project.id} · подробно`)
+              .setDescription(detailsText(this.officeAgents(project), Date.now())),
+          ],
           flags: MessageFlags.Ephemeral,
           allowedMentions: { parse: [] },
         });
@@ -1282,8 +2624,9 @@ export class Hub {
     text: string,
     where: { channel: TextChannel; threadId?: string },
     files: Array<{ name: string; data: string }> = [],
-  ): Promise<void> {
+  ): Promise<Message | undefined> {
     const hook = await this.webhook(where.channel);
+    let last: Message | undefined;
     const chunks = text ? (text.match(/[\s\S]{1,1900}/g) ?? [text]) : [''];
     for (const [index, chunk] of chunks.entries()) {
       const attach =
@@ -1304,6 +2647,7 @@ export class Hub {
         ...(where.threadId ? { threadId: where.threadId } : {}),
       });
       this.messageAgent.set(sent.id, { project: agent.project, agent: agent.name });
+      last = sent;
     }
     // Ответ агента в треде голосового разговора — озвучиваем его голосом.
     const voice = this.voice;
@@ -1314,6 +2658,7 @@ export class Hub {
       voice.project.id === agent.project
     )
       if (text.trim()) voice.room.say(text, speakerFor(agent.name));
+    return last;
   }
 
   /** Канал или тред проекта по `work|decisions|artifacts`, id или ссылке Discord. */
@@ -1327,6 +2672,8 @@ export class Hub {
       decisions: 'decisions',
       [CHANNEL_NAMES.work]: 'work',
       [CHANNEL_NAMES.decisions]: 'decisions',
+      docs: 'docs',
+      [CHANNEL_NAMES.docs]: 'docs',
     };
     const kind = alias[where.replace(`${project.id}-`, '').replace(/^#/, '')];
     const named = kind ? project.channels[kind] : undefined;
@@ -1399,7 +2746,7 @@ export class Hub {
   private async ensureOffice(project: Project): Promise<void> {
     const channel = project.office;
     if (!channel) return;
-    const recent = await channel.messages.fetch({ limit: 20 });
+    const recent = await channel.messages.fetch({ limit: 100 });
     const board = [...recent.values()].find(
       (m) =>
         m.author.id === this.client.user?.id &&
@@ -1421,9 +2768,19 @@ export class Hub {
     if (project.officeTimer) return;
     project.officeTimer = setTimeout(() => {
       delete project.officeTimer;
-      void this.renderOfficeBoard(project).catch((error) =>
-        this.log('office_error', { project: project.id, error: String(error) }),
-      );
+      if (project.officeBusy) {
+        this.scheduleOffice(project);
+        return;
+      }
+      project.officeBusy = true;
+      void this.renderOfficeBoard(project)
+        .catch((error) => {
+          this.log('office_error', { project: project.id, error: String(error) });
+          this.scheduleOffice(project, 15_000);
+        })
+        .finally(() => {
+          project.officeBusy = false;
+        });
     }, delay);
   }
 
@@ -1448,10 +2805,66 @@ export class Hub {
     return undefined;
   }
 
+  /** Грант отдела, где работает агент (из открытых задач). */
+  private grantOf(
+    project: Project,
+    name: string,
+    goals = this.store.goals(project.id),
+  ): { goal: Goal; grant: DeptGrant } | undefined {
+    for (const goal of goals)
+      for (const grant of goal.grants)
+        if (grant.status === 'active' && teamOf(grant).includes(name)) return { goal, grant };
+    return undefined;
+  }
+
+  /** Отдел агента: по гранту, иначе — как записал сервис запуска. */
+  private deptOf(project: Project, name: string, goals?: Goal[]): string | undefined {
+    const granted = this.grantOf(project, name, goals)?.grant.agent;
+    if (granted) return granted;
+    for (const host of project.hosts?.values() ?? []) {
+      const session = host.sessions.find((s) => s.name === name);
+      if (session?.dept) return session.dept;
+    }
+    return undefined;
+  }
+
+  /** Отделы из нескольких сотрудников: обращение к отделу — всем сразу. */
+  private teams(project: Project): Map<string, string[]> {
+    const goals = this.store.goals(project.id);
+    const out = new Map<string, string[]>();
+    for (const agent of project.agents.values()) {
+      const dept = this.deptOf(project, agent.name, goals);
+      if (dept && dept !== agent.name) out.set(dept, [...(out.get(dept) ?? []), agent.name]);
+    }
+    // Сотрудник с именем самого отдела (отдел вырос из одной сессии) — тоже в нём.
+    for (const [dept, names] of out) if (project.agents.has(dept)) names.unshift(dept);
+    return out;
+  }
+
+  /** Кто уже работает в отделе владельца: живые агенты и сессии сервиса запуска. */
+  private presentIn(project: Project, dept: string, ownerId: string): string[] {
+    const goals = this.store.goals(project.id);
+    const names = new Set<string>();
+    for (const agent of project.agents.values())
+      if (
+        agent.ownerId === ownerId &&
+        live(agent) &&
+        (agent.name === dept || this.deptOf(project, agent.name, goals) === dept)
+      )
+        names.add(agent.name);
+    for (const s of this.hostFor(project, ownerId)?.host.sessions ?? [])
+      if (s.name === dept || s.dept === dept) names.add(s.name);
+    return [...names].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  }
+
   private officeAgents(project: Project): OfficeAgent[] {
     const lead = this.store.lead(project.id);
+    const goals = this.store.goals(project.id);
     const out: OfficeAgent[] = [...project.agents.values()].map((agent) => {
       const managed = this.hostWith(project, agent.name);
+      const session = managed?.host.sessions.find((s) => s.name === agent.name);
+      const effort = session?.effort;
+      const background = session?.running ? session.background : undefined;
       return {
         name: agent.name,
         owner: agent.ownerName,
@@ -1462,6 +2875,12 @@ export class Hub {
         ...(agent.status ? { status: agent.status } : {}),
         ...(agent.statusAt ? { statusAt: agent.statusAt } : {}),
         ...(managed ? { managed: true } : {}),
+        ...(effort ? { effort } : {}),
+        ...(background ? { background } : {}),
+        ...(session?.running && session.subagents ? { subagents: session.subagents } : {}),
+        ...(session?.subagentsTotal ? { subagentsTotal: session.subagentsTotal } : {}),
+        dept: this.deptOf(project, agent.name, goals) ?? agent.name,
+        ...(agent.review ? { review: true } : {}),
         ...(agent.harness === 'openrig' ? { rigSeat: true } : {}),
       };
     });
@@ -1475,8 +2894,10 @@ export class Hub {
             ...(session.role ? { role: session.role } : {}),
             lead: session.name === lead,
             online: false,
+            dept: this.deptOf(project, session.name, goals) ?? session.name,
             managed: true,
             ...(session.model ? { model: session.model } : {}),
+            ...(session.effort ? { effort: session.effort } : {}),
           });
     return out;
   }
@@ -1527,6 +2948,10 @@ export class Hub {
       );
     buttons.push(
       new ButtonBuilder()
+        .setCustomId(`office:goal:${project.id}`)
+        .setLabel('Задача')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
         .setCustomId(`office:details:${project.id}`)
         .setLabel('Подробнее')
         .setStyle(ButtonStyle.Secondary),
@@ -1548,25 +2973,35 @@ export class Hub {
       this.officeAgents(project),
       rig ? [rig.rig] : [],
       Date.now(),
+      this.store.goals(project.id).map((goal) => goalLines(goal, true)),
+      new Map(
+        this.store
+          .goals(project.id)
+          .flatMap((goal) =>
+            goal.grants
+              .filter((g) => g.status === 'active')
+              .map((g): [string, string] => [g.agent, grantText(goal, g)]),
+          ),
+      ),
     );
     const components = this.officeComponents(project);
     const key = JSON.stringify([board, components.map((c) => c.toJSON())]);
     if (key === project.officeKey && project.officeMessage) return;
-    project.officeKey = key;
     const embed = new EmbedBuilder()
       .setTitle(board.title)
       .setDescription(board.description)
       .setColor(board.color)
       .setFooter({ text: 'Обновляется само. Писать агентам — в «чате».' });
-    if (project.officeMessage) {
-      try {
-        await project.officeMessage.edit({ embeds: [embed], components });
-        return;
-      } catch {
-        delete project.officeMessage;
-      }
-    }
-    project.officeMessage = await office.send({ embeds: [embed], components });
+    project.officeMessage = await updateBoard<Message>({
+      current: project.officeMessage,
+      edit: (message) => message.edit({ embeds: [embed], components }),
+      find: async () => {
+        await this.ensureOffice(project);
+        return project.officeMessage;
+      },
+      send: () => office.send({ embeds: [embed], components }),
+    });
+    project.officeKey = key;
   }
 
   /** Запрос подключению (агенту, адаптеру рига, сервису запуска) и ожидание ответа. */
@@ -1689,15 +3124,29 @@ export class Hub {
           .setLabel('Выключить')
           .setStyle(ButtonStyle.Danger),
       );
-    if (mode === 'peek' && managed && !online)
+    if (mode === 'peek' && !online && (managed || (agent && agent.harness !== 'openrig')))
       buttons.push(
         new ButtonBuilder()
           .setCustomId(id('forget'))
           .setLabel('Убрать из офиса')
           .setStyle(ButtonStyle.Danger),
       );
-    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(0, 5)));
-    return rows;
+    const rowsAll: Array<
+      ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
+    > = [...rows, new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(0, 5))];
+    const session = managed?.host.sessions.find((s) => s.name === name);
+    if (mode === 'peek' && session)
+      rowsAll.push(
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          effortMenu(
+            `effort:${project.id}:${name}`,
+            session.harness === 'codex',
+            session.effort,
+            session.running ? ' · смена перезапустит агента' : '',
+          ),
+        ),
+      );
+    return rowsAll;
   }
 
   private async showPeek(
@@ -1861,7 +3310,13 @@ export class Hub {
       return;
     }
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    if (managed && ['start', 'restart', 'shutdown', 'forget'].includes(action)) {
+    if (action === 'forget') {
+      const result = await this.removeAgent(project, name, by);
+      void this.audit(`убрать **${name}** (${by}): ${result.ok ? 'ок' : result.text}`);
+      await interaction.editReply(result.ok ? `${result.text}.` : `Не вышло: ${result.text}`);
+      return;
+    }
+    if (managed && ['start', 'restart', 'shutdown'].includes(action)) {
       const result =
         action === 'start'
           ? await this.controlConn(managed.conn, name, 'launch', by, {
@@ -1929,6 +3384,11 @@ export class Hub {
     }
     const stopped = host.host.sessions.filter((s) => !s.running).slice(0, 10);
     const options = [
+      {
+        label: 'Claude Fable',
+        value: 'claude:fable',
+        description: 'Самый сильный — сложное и тонкое',
+      },
       { label: 'Claude Opus', value: 'claude:opus', description: 'Главный агент и сложные задачи' },
       {
         label: 'Claude Sonnet',
@@ -2001,41 +3461,52 @@ export class Hub {
     const modal = new ModalBuilder()
       .setCustomId(`launchform:${project.id}:${harness}:${model}`)
       .setTitle('Запуск агента')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId('name')
-            .setLabel('Имя (латиница, так его зовут в чате)')
-            .setStyle(TextInputStyle.Short)
-            .setMinLength(2)
-            .setMaxLength(40)
-            .setValue(suggestion)
-            .setRequired(true),
-        ),
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
+      .addLabelComponents(
+        new LabelBuilder()
+          .setLabel('Имя (латиница, так его зовут в чате)')
+          .setTextInputComponent(
+            new TextInputBuilder()
+              .setCustomId('name')
+              .setStyle(TextInputStyle.Short)
+              .setMinLength(2)
+              .setMaxLength(40)
+              .setValue(suggestion)
+              .setRequired(true),
+          ),
+        new LabelBuilder().setLabel('Папка проекта на твоём компьютере').setTextInputComponent(
           new TextInputBuilder()
             .setCustomId('cwd')
-            .setLabel('Папка проекта на твоём компьютере')
             .setStyle(TextInputStyle.Short)
             .setMaxLength(500)
             .setPlaceholder('/Users/me/projects/game')
             .setValue(host.host.info.cwd ?? '')
             .setRequired(!host.host.info.cwd),
         ),
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId('task')
-            .setLabel('Что сделать (можно пусто — напишешь в чате)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setMaxLength(2000)
-            .setRequired(false),
-        ),
+        new LabelBuilder()
+          .setLabel('Эффорт — сколько думать')
+          .setDescription('Пусто — как в настройках Claude. Поменять потом: экран агента в офисе.')
+          .setStringSelectMenuComponent(
+            effortMenu('effort', harness === 'codex').setRequired(false),
+          ),
+        new LabelBuilder()
+          .setLabel('Что сделать (можно пусто — напишешь в чате)')
+          .setTextInputComponent(
+            new TextInputBuilder()
+              .setCustomId('task')
+              .setStyle(TextInputStyle.Paragraph)
+              .setMaxLength(2000)
+              .setRequired(false),
+          ),
       );
     await interaction.showModal(modal);
   }
 
   private async onModal(interaction: ModalSubmitInteraction): Promise<void> {
     const [kind, projectId = '', harness = 'claude', model = ''] = interaction.customId.split(':');
+    if (kind === 'goalform') return this.onGoalForm(interaction, projectId);
+    if (kind === 'gpform') return this.onGoalProposalForm(interaction, projectId, harness);
+    if (kind === 'revform')
+      return this.onReviewForm(interaction, projectId, harness === 'redo' ? 'redo' : 'no');
     if (kind !== 'launchform') return;
     const project = this.projects.get(projectId);
     const host = project ? this.hostFor(project, interaction.user.id) : undefined;
@@ -2062,10 +3533,12 @@ export class Hub {
       return;
     }
     const isLead = !this.store.lead(project.id);
+    const effort = effortSchema.safeParse(interaction.fields.getStringSelectValues('effort')[0]);
     const request: LaunchRequest = {
       name,
       harness: harness === 'codex' ? 'codex' : 'claude',
       ...(model ? { model } : {}),
+      ...(effort.success ? { effort: effort.data } : {}),
       lead: isLead,
       ...(interaction.fields.getTextInputValue('cwd').trim()
         ? { cwd: interaction.fields.getTextInputValue('cwd').trim() }
@@ -2081,7 +3554,7 @@ export class Hub {
     });
     if (result.ok && isLead) this.store.setLead(project.id, name);
     void this.audit(
-      `запуск **${name}** (${harness}${model ? ` ${model}` : ''}, ${interaction.user.username}): ${result.ok ? 'ок' : result.text}`,
+      `запуск **${name}** (${harness}${model ? ` ${model}` : ''}${effort.success ? ` ${effort.data}` : ''}, ${interaction.user.username}): ${result.ok ? 'ок' : result.text}`,
     );
     await interaction.editReply(
       result.ok
@@ -2109,6 +3582,18 @@ export class Hub {
         .setLabel('Прервать работу моих агентов')
         .setStyle(ButtonStyle.Secondary),
     ];
+    const offline = this.offlineOf(project, interaction.user.id);
+    if (offline.length > 0) {
+      lines.push(
+        `**Убрать выключенных** — ${offline.join(', ').slice(0, 600)}: пропадут из офиса насовсем.`,
+      );
+      buttons.push(
+        new ButtonBuilder()
+          .setCustomId(`office:prune:${project.id}`)
+          .setLabel(`Убрать выключенных (${offline.length})`)
+          .setStyle(ButtonStyle.Danger),
+      );
+    }
     const rig = this.rigOf(project);
     if (rig) {
       const running = rig.rig.running > 0;
@@ -2221,10 +3706,47 @@ export class Hub {
       if (project) await this.onLaunchPick(interaction, project);
       return;
     }
+    if (kind === 'effort') {
+      await this.onEffort(interaction, action ?? '', projectId);
+      return;
+    }
     if (kind !== 'office' || action !== 'peek') return;
     const project = this.projects.get(projectId);
     if (!project) return;
     await this.showPeek(interaction, project, interaction.values[0] ?? '');
+  }
+
+  /** Выбор эффорта под экраном агента: `effort:<проект>:<агент>`. */
+  private async onEffort(
+    interaction: StringSelectMenuInteraction,
+    projectId: string,
+    name: string,
+  ): Promise<void> {
+    const project = this.projects.get(projectId);
+    const managed = project ? this.hostWith(project, name) : undefined;
+    if (!project || !managed) {
+      await interaction.reply({ content: 'Этого агента уже нет.', flags: MessageFlags.Ephemeral });
+      return;
+    }
+    if (interaction.user.id !== managed.conn.invite.userId) {
+      await interaction.reply({
+        content: `Управляет агентом его владелец (${managed.conn.ownerName}).`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const level = interaction.values[0] ?? '';
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const result = await this.controlConn(managed.conn, name, 'effort', interaction.user.username, {
+      target: level,
+    });
+    void this.audit(
+      `эффорт **${name}** → ${level} (${interaction.user.username}): ${result.ok ? 'ок' : result.text}`,
+    );
+    await interaction.editReply(
+      result.ok ? `${name}: ${result.text}.` : `Не вышло: ${result.text}`,
+    );
+    this.scheduleOffice(project, 2000);
   }
 
   private async stopMine(interaction: ButtonInteraction, projectId: string): Promise<void> {
@@ -2387,6 +3909,16 @@ export class Hub {
     return this.store.shareUsage(userId) ?? userId === this.guild?.ownerId;
   }
 
+  /** Доска лимитов в канале; лишние копии убираем. */
+  private async findLimitsBoard(channel: TextChannel): Promise<Message | undefined> {
+    const recent = await channel.messages.fetch({ limit: 100 });
+    const [board, ...extra] = [...recent.values()].filter(
+      (m) => m.author.id === this.client.user?.id && m.content.startsWith('**Лимиты'),
+    );
+    for (const message of extra) await message.delete().catch(() => undefined);
+    return board;
+  }
+
   private async renderLimitsPanel(): Promise<void> {
     const channel = this.limits.channel;
     if (!channel) return;
@@ -2410,20 +3942,14 @@ export class Hub {
       ),
     ];
     if (content === this.limits.key && this.limits.message) return;
-    this.limits.key = content;
-    if (this.limits.message) {
-      try {
-        await this.limits.message.edit({ content, components, allowedMentions: { parse: [] } });
-        return;
-      } catch {
-        delete this.limits.message;
-      }
-    }
-    this.limits.message = await channel.send({
-      content,
-      components,
-      allowedMentions: { parse: [] },
+    const body = { content, components, allowedMentions: { parse: [] } };
+    this.limits.message = await updateBoard<Message>({
+      current: this.limits.message,
+      edit: (message) => message.edit(body),
+      find: () => this.findLimitsBoard(channel),
+      send: () => channel.send(body),
     });
+    this.limits.key = content;
   }
 
   private async audit(text: string): Promise<void> {
@@ -2476,6 +4002,7 @@ export class Hub {
         if (agent && agent.conn === conn) {
           delete agent.conn;
           this.log('agent_offline', { project: conn.project.id, agent: name });
+          if (agent.retired) this.forgetAgent(conn.project, name, 'закрыт');
         }
       }
       conn.project.rigs?.delete(conn);
@@ -2543,7 +4070,11 @@ export class Hub {
         ownerName,
         conn,
         queue: existing?.queue ?? [],
-        ...(existing?.lastThreadId ? { lastThreadId: existing.lastThreadId } : {}),
+        // Переподключение — тот же агент: ответ, приёмка и лимит чата не сбрасываются.
+        ...(existing?.pending ? { pending: existing.pending } : {}),
+        ...(existing?.posts ? { posts: existing.posts } : {}),
+        ...(existing?.review ? { review: existing.review } : {}),
+        ...(existing?.docs ? { docs: existing.docs } : {}),
       };
       project.agents.set(decl.name, entry);
       conn.agents.add(decl.name);
@@ -2586,16 +4117,29 @@ export class Hub {
         return;
       case 'post': {
         const agent = this.owns(conn, msg.agent);
+        const voice = this.voice;
+        const place = msg.channel
+          ? { answer: false, consume: false }
+          : replyPlace({
+              replyTo: msg.replyTo,
+              replyThread: msg.replyTo
+                ? (this.messageThread.get(msg.replyTo) ?? this.threadOfMessage(msg.replyTo))
+                : undefined,
+              pending: agent.pending,
+              liveVoiceThread: voice?.project.id === project.id ? voice.threadId : undefined,
+              now: Date.now(),
+            });
+        const refusal = this.chatRefusal(agent, msg.text, place.answer);
+        if (refusal) {
+          this.send(conn, { t: 'ack', of: 'post', ok: false, error: refusal });
+          return;
+        }
+        if (place.consume) delete agent.pending;
         const channel =
           project.channels[msg.channel === 'decisions' ? 'decisions' : 'work'] ??
           project.channels.work;
         if (!channel) throw new Error('нет канала проекта');
-        let threadId: string | undefined;
-        if (!msg.channel) {
-          threadId = msg.replyTo
-            ? (this.threadOfMessage(msg.replyTo) ?? agent.lastThreadId)
-            : agent.lastThreadId;
-        }
+        const threadId = 'threadId' in place ? place.threadId : undefined;
         await this.postAs(
           agent,
           msg.text,
@@ -2670,31 +4214,48 @@ export class Hub {
       }
       case 'send': {
         const from = this.owns(conn, msg.agent);
-        const to = project.agents.get(msg.to);
-        if (!to) throw new Error(`агента ${msg.to} нет`);
-        if (to.ownerId !== from.ownerId && !to.open) {
+        const team = this.teams(project).get(msg.to);
+        const names = (team ?? [msg.to]).filter((name) => name !== from.name);
+        const held: string[] = [];
+        const offline: string[] = [];
+        let sent = 0;
+        for (const name of names) {
+          const to = project.agents.get(name);
+          if (!to) throw new Error(`агента ${name} нет`);
+          const refusal =
+            to.ownerId !== from.ownerId && !to.open
+              ? `${to.name} — агент ${to.ownerName}: задачи ему ставит только владелец. Поделиться информацией — send_note.`
+              : this.budgetHold(project, to);
+          if (refusal) {
+            held.push(refusal);
+            continue;
+          }
+          const delivered = this.deliver(to, {
+            id: `bus-${randomUUID()}`,
+            kind: 'agent',
+            author: from.name,
+            authorId: from.ownerId,
+            text: team ? `(всему отделу ${msg.to}) ${msg.text}` : msg.text,
+            channel: 'bus',
+          });
+          sent += 1;
+          if (!delivered) offline.push(name);
+        }
+        if (sent === 0) {
           this.send(conn, {
             t: 'ack',
             of: 'send',
             ok: false,
-            error: `${to.name} — агент ${to.ownerName}: задачи ему ставит только владелец. Поделиться информацией — send_note.`,
+            error: held[0] ?? `в отделе ${msg.to} кроме тебя никого`,
           });
           return;
         }
-        const delivered = this.deliver(to, {
-          id: `bus-${randomUUID()}`,
-          kind: 'agent',
-          author: from.name,
-          authorId: from.ownerId,
-          text: msg.text,
-          channel: 'bus',
-        });
-        await this.mirror(from, `→ **${to.name}**: ${msg.text}`);
+        await this.mirrorMail(project, from, names, msg.to, msg.text);
         this.send(conn, {
           t: 'ack',
           of: 'send',
           ok: true,
-          ...(delivered ? {} : { error: 'адресат офлайн, в очереди' }),
+          ...(offline.length > 0 ? { error: `офлайн, в очереди: ${offline.join(', ')}` } : {}),
         });
         return;
       }
@@ -2778,6 +4339,39 @@ export class Hub {
         this.owns(conn, msg.agent);
         this.send(conn, { t: 'threads', reqId: msg.reqId, threads: await this.threads(project) });
         return;
+      case 'doc': {
+        const agent = this.owns(conn, msg.agent);
+        const result = await this.publishDoc(project, agent, msg).catch((error: unknown) => ({
+          ok: false as const,
+          error: error instanceof Error ? error.message : String(error),
+        }));
+        this.send(conn, { t: 'reply', reqId: msg.reqId, ...result });
+        return;
+      }
+      case 'review': {
+        const agent = this.owns(conn, msg.agent);
+        await this.requestReview(project, agent, msg);
+        this.send(conn, { t: 'ack', of: 'review', ok: true });
+        return;
+      }
+      case 'goal': {
+        const agent = this.owns(conn, msg.agent);
+        const error = await this.proposeGoal(project, agent, msg);
+        this.send(
+          conn,
+          error ? { t: 'ack', of: 'goal', ok: false, error } : { t: 'ack', of: 'goal', ok: true },
+        );
+        return;
+      }
+      case 'grant': {
+        const agent = this.owns(conn, msg.agent);
+        const error = await this.requestGrant(project, agent, msg);
+        this.send(
+          conn,
+          error ? { t: 'ack', of: 'grant', ok: false, error } : { t: 'ack', of: 'grant', ok: true },
+        );
+        return;
+      }
       case 'status': {
         for (const status of msg.agents) {
           const agent = project.agents.get(status.agent);
@@ -2837,8 +4431,12 @@ export class Hub {
       case 'sessions': {
         const host = project.hosts?.get(conn);
         if (!host) throw new Error('sessions — только от сервиса запуска');
+        const before = host.sessions;
         host.sessions = msg.sessions;
+        this.dropRetired(project, conn, before);
+        if (msg.usdPerPct) host.usdPerPct = msg.usdPerPct;
         this.scheduleOffice(project);
+        await this.observeGoals(conn.invite.userId, project.id, msg.sessions, msg.usdPerPct);
         await this.hostDialogs(project, conn, msg.sessions).catch((error) =>
           this.log('alert_error', { error: String(error) }),
         );
@@ -2856,15 +4454,69 @@ export class Hub {
     }
   }
 
+  /**
+   * Переписка агентов видна людям: между отделами — в чате, внутри отдела — в его треде, чтобы
+   * рабочий разговор сотрудников не забивал чат.
+   */
+  private async mirrorMail(
+    project: Project,
+    from: AgentEntry,
+    names: string[],
+    to: string,
+    text: string,
+  ): Promise<void> {
+    const line = `→ **${to}**: ${text}`;
+    const own = this.grantOf(project, from.name);
+    const work = project.channels.work;
+    const team = own ? teamOf(own.grant) : [];
+    if (!own || !work || team.length < 2 || !names.every((name) => team.includes(name)))
+      return this.mirror(from, line);
+    const key = `${own.goal.id}/${own.grant.agent}`;
+    let threadId = own.grant.threadId;
+    try {
+      if (!threadId) {
+        threadId = await (this.deptThreads[key] ??= this.openDeptThread(work, own.grant).finally(
+          () => {
+            delete this.deptThreads[key];
+          },
+        ));
+        this.saveDeptThread(own.goal.id, own.grant.agent, threadId);
+      }
+      await this.postAs(from, line.slice(0, 1900), { channel: work, threadId });
+    } catch (error) {
+      this.log('dept_thread_error', { dept: own.grant.agent, error: String(error) });
+      // Тред удалили — следующий разговор откроет новый; доставку адресатам это не задевает.
+      if ([10003, 10008].includes(Number((error as { code?: unknown }).code)))
+        this.saveDeptThread(own.goal.id, own.grant.agent, undefined);
+    }
+  }
+
+  private async openDeptThread(work: TextChannel, grant: DeptGrant): Promise<string> {
+    const head = await work.send({
+      content: `👥 Отдел **${grant.agent}** (${people(teamOf(grant).length)}) — внутренняя переписка в треде. Напиши туда — увидят все сотрудники.`,
+      allowedMentions: { parse: [] },
+    });
+    const thread = await head.startThread({ name: `👥 отдел ${grant.agent}`.slice(0, 90) });
+    return thread.id;
+  }
+
+  /** Пока ждали Discord, траты в задаче могли обновиться — пишем в свежую копию. */
+  private saveDeptThread(goalId: string, dept: string, threadId: string | undefined): void {
+    const goal = this.store.goals().find((g) => g.id === goalId);
+    const grant = goal?.grants.find((g) => g.agent === dept && g.status === 'active');
+    if (!goal || !grant) return;
+    if (threadId) grant.threadId = threadId;
+    else delete grant.threadId;
+    this.store.putGoal(goal);
+  }
+
   /** Сообщение агента агенту видно людям: в последнем треде отправителя или в -work. */
   private async mirror(from: AgentEntry, text: string): Promise<void> {
     const work = this.projects.get(from.project)?.channels.work;
     if (!work) return;
-    await this.postAs(
-      from,
-      text,
-      from.lastThreadId ? { channel: work, threadId: from.lastThreadId } : { channel: work },
-    );
+    // Людям — суть, не простыня: полный текст получает адресат.
+    const short = text.length > 240 ? `${text.slice(0, 240).trimEnd()}…` : text;
+    await this.postAs(from, short, { channel: work });
   }
 
   /** Тред, начатый от сообщения, имеет тот же id, что и сообщение. */

@@ -184,3 +184,23 @@ export function screenWaits(screen: string): string | undefined {
     return 'диалог в терминале';
   return undefined;
 }
+
+/**
+ * Сколько фоновых задач у агента — по подвалу экрана (ниже последней черты):
+ * Claude — «· 2 shells, 1 agent · ↓ to manage», «3 background tasks»; Codex — «1 background terminal».
+ * Строки выше черты (итоги ответа вроде «1 shell still running») не считаем, чтобы не задвоить.
+ */
+export function backgroundTasks(screen: string): number {
+  const lines = screen.split('\n');
+  let rule = -1;
+  lines.forEach((line, i) => {
+    if (/^\s*[─━]{20,}\s*$/.test(line)) rule = i;
+  });
+  const footer = lines.slice(rule + 1).join('\n');
+  let total = 0;
+  for (const m of footer.matchAll(
+    /(\d+)\s+(?:background\s+(?:tasks?|terminals?|shells?|agents?)|shells?|bash(?:es)?|agents?|monitors?|tasks?\b)/gi,
+  ))
+    total += Number(m[1]);
+  return Math.min(total, 99);
+}

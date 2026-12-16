@@ -14,6 +14,9 @@ export const harnessSchema = z.enum(['claude', 'codex', 'openrig', 'other']);
 export type Harness = z.infer<typeof harnessSchema>;
 
 /** Имя агента: видно в Discord и используется для адресации (`@имя`, `send_to_agent`). */
+/** Больше сотрудников в одном отделе не поднимаем. */
+export const MAX_TEAM = 6;
+
 export const agentNameSchema = z
   .string()
   .min(2)
@@ -103,20 +106,30 @@ export const controlActionSchema = z.enum([
   'shutdown',
   /** Сервис запуска: убрать выключенную сессию из списка. */
   'forget',
+  /** Сервис запуска: сменить эффорт сессии (target — уровень). */
+  'effort',
   'rig_up',
   'rig_down',
   'rig_restart',
 ]);
 export type ControlAction = z.infer<typeof controlActionSchema>;
 
+/** Уровни эффорта Claude Code (`--effort`); у Codex max → xhigh. */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const effortSchema = z.enum(EFFORTS);
+export type Effort = z.infer<typeof effortSchema>;
+
 /** Что запустить: harness и модель, имя агента, папка, первая задача. */
 export const launchRequestSchema = z.object({
   name: agentNameSchema,
   harness: z.enum(['claude', 'codex']),
   model: z.string().max(40).optional(),
+  effort: effortSchema.optional(),
   role: z.string().max(24).optional(),
+  /** Отдел, в который нанимают эту сессию. */
+  dept: agentNameSchema.optional(),
   cwd: z.string().max(500).optional(),
-  task: z.string().max(2000).optional(),
+  task: z.string().max(8000).optional(),
   lead: z.boolean().default(false),
 });
 export type LaunchRequest = z.infer<typeof launchRequestSchema>;
@@ -126,7 +139,28 @@ export const managedSessionSchema = z.object({
   name: agentNameSchema,
   harness: z.string().max(20),
   model: z.string().max(40).optional(),
+  effort: z.string().max(10).optional(),
+  /** Фоновых задач у сессии (шеллы, субагенты) — число из подвала экрана. */
+  background: z.number().int().min(0).max(99).optional(),
+  /** Субагенты, которые работают прямо сейчас. */
+  subagents: z
+    .array(
+      z.object({
+        task: z.string().max(80),
+        model: z.string().max(40).optional(),
+        since: z.number().int().nonnegative(),
+      }),
+    )
+    .max(50)
+    .optional(),
+  /** Сколько субагентов сессия запустила за всё время. */
+  subagentsTotal: z.number().int().nonnegative().optional(),
   role: z.string().max(24).optional(),
+  dept: agentNameSchema.optional(),
+  /** Стоимость разговора по строке состояния Claude, USD (оценка расхода отдела). */
+  costUsd: z.number().min(0).optional(),
+  /** Сколько долларов весит 1% недели на моделях этой сессии. */
+  usdPerPct: z.number().positive().optional(),
   running: z.boolean(),
   /** Вопрос на экране сессии, пока агент ещё не подключился (доверие папке и т.п.). */
   dialog: dialogSchema.optional(),
@@ -231,6 +265,50 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     description: z.string().max(1000).default(''),
     preview: z.string().max(1500).default(''),
   }),
+  /** Документ: полный текст и вложения — в канал «документы», в чат — одна строка со ссылкой. */
+  z.object({
+    t: z.literal('doc'),
+    reqId: z.string().min(1).max(64),
+    agent: agentNameSchema,
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(400),
+    markdown: z.string().max(200_000).default(''),
+    files: z.array(fileSchema).max(5).optional(),
+  }),
+  /** Приёмка: карточка владельцу в «решения» — принять / доработать / отклонить. */
+  z.object({
+    t: z.literal('review'),
+    agent: agentNameSchema,
+    summary: z.string().min(1).max(600),
+    links: z.array(z.string().max(300)).max(5).default([]),
+    files: z.array(fileSchema).max(5).optional(),
+  }),
+  /** Лид предлагает супер-грант: задачу, собранную из разговора с владельцем, и её бюджет. */
+  z.object({
+    t: z.literal('goal'),
+    agent: agentNameSchema,
+    title: z.string().min(1).max(100),
+    summary: z.string().min(1).max(1500),
+    plan: z.string().max(1500).default(''),
+    budgetPct: z.number().min(1).max(100),
+    links: z.array(z.string().max(300)).max(5).default([]),
+  }),
+  /** Заявка лида на грант отдела из бюджета задачи (новый отдел или прибавка). */
+  z.object({
+    t: z.literal('grant'),
+    agent: agentNameSchema,
+    name: agentNameSchema,
+    pct: z.number().min(0.5).max(100),
+    reason: z.string().min(1).max(600),
+    brief: z.string().max(4000).default(''),
+    /** Сколько сотрудников (сессий) в отделе. */
+    sessions: z.number().int().min(1).max(MAX_TEAM).optional(),
+    /** Кто с чего начинает: по строке на сотрудника. */
+    parts: z.array(z.string().max(600)).max(MAX_TEAM).optional(),
+    role: z.string().max(24).optional(),
+    model: z.string().max(40).optional(),
+    effort: effortSchema.optional(),
+  }),
   /** Статус агентов подключения (шлётся при изменении и раз в ~30 с). */
   z.object({
     t: z.literal('status'),
@@ -250,7 +328,12 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Сервис запуска: лимиты подписок владельца компьютера (Claude, Codex). */
   z.object({ t: z.literal('usage'), accounts: z.array(usageAccountSchema).max(4) }),
   /** Сервис запуска: сессии, которые он держит (включённые и выключенные). */
-  z.object({ t: z.literal('sessions'), sessions: z.array(managedSessionSchema).max(50) }),
+  z.object({
+    t: z.literal('sessions'),
+    sessions: z.array(managedSessionSchema).max(50),
+    /** Сколько долларов весит 1% недельного лимита Claude владельца (для бюджета задач). */
+    usdPerPct: z.number().positive().optional(),
+  }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
 ]);
@@ -328,7 +411,14 @@ export type ServerMessage =
       failed: Array<{ id: string; error: string }>;
     }
   | { t: 'verdict'; agent: string; requestId: string; behavior: 'allow' | 'deny'; by: string }
-  | { t: 'ack'; of: 'post' | 'ask' | 'send' | 'note' | 'permission'; ok: boolean; error?: string }
+  | {
+      t: 'ack';
+      of: 'post' | 'ask' | 'send' | 'note' | 'permission' | 'review' | 'grant' | 'goal';
+      ok: boolean;
+      error?: string;
+    }
+  /** Ответ на запрос с reqId (документ): ссылка или ошибка. */
+  | { t: 'reply'; reqId: string; ok: boolean; text?: string; error?: string }
   | {
       t: 'control';
       reqId: string;

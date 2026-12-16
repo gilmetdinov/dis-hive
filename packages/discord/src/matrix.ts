@@ -27,16 +27,16 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
 
   const work = c(CHANNEL_NAMES.work);
   const decisions = c(CHANNEL_NAMES.decisions);
+  const docs = c(CHANNEL_NAMES.docs);
   const office = c(CHANNEL_NAMES.office);
   const voice = c(CHANNEL_NAMES.voice);
   const journal = CHANNEL_NAMES.journal;
-  const textChannels = [work, decisions, office];
-  const readers = [p('reader'), p('listener'), p('speaker'), p('approver')];
+  const textChannels = [work, decisions, docs, office];
+  const readers = [p('reader')];
   const everyChannel = [...textChannels, voice, journal];
 
   for (const channel of everyChannel) {
     add(channel, EVERYONE, 'ViewChannel', false);
-    add(channel, 'guest', 'ViewChannel', false);
     add(channel, BOT, 'ViewChannel', true);
   }
 
@@ -49,36 +49,30 @@ export function expectedMatrix(projectId: string): MatrixExpectation[] {
       add(channel, role, 'MentionEveryone', false);
     }
     add(channel, p('operator-text'), 'MentionEveryone', false);
-    add(channel, p('operator-voice'), 'ViewChannel', false);
     add(channel, BOT, 'SendMessages', true);
     add(channel, BOT, 'SendMessagesInThreads', true);
   }
-  for (const channel of [work, decisions]) {
+  for (const channel of [work, decisions, docs]) {
     add(channel, p('operator-text'), 'SendMessages', true);
     add(channel, p('operator-text'), 'SendMessagesInThreads', true);
   }
   add(office, p('operator-text'), 'ViewChannel', true);
   add(office, p('operator-text'), 'SendMessages', false);
 
-  add(voice, p('listener'), 'Connect', true);
-  add(voice, p('listener'), 'Speak', false);
-  add(voice, p('speaker'), 'Connect', true);
-  add(voice, p('speaker'), 'Speak', true);
-  add(voice, p('operator-voice'), 'Speak', true);
-  for (const role of [p('reader'), p('operator-text'), p('approver')]) {
-    add(voice, role, 'Connect', false);
-  }
+  add(voice, p('reader'), 'Connect', true);
+  add(voice, p('reader'), 'Speak', false);
+  add(voice, p('operator-text'), 'Connect', true);
+  add(voice, p('operator-text'), 'Speak', true);
   add(voice, BOT, 'Connect', true);
   add(voice, BOT, 'Speak', true);
 
   add(journal, 'hive-owner', 'ViewChannel', true);
   add(journal, 'hive-owner', 'SendMessages', false);
-  add(journal, p('approver'), 'ViewChannel', false);
+  add(journal, p('reader'), 'ViewChannel', false);
   add(journal, p('operator-text'), 'ViewChannel', false);
 
   const limits = CHANNEL_NAMES.limits;
   add(limits, EVERYONE, 'ViewChannel', false);
-  add(limits, 'guest', 'ViewChannel', false);
   add(limits, 'hive-owner', 'ViewChannel', true);
   add(limits, 'hive-member', 'ViewChannel', true);
   add(limits, 'hive-member', 'SendMessages', false);

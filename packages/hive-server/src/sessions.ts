@@ -17,7 +17,11 @@ export interface ManagedSession {
   project: string;
   name: string;
   role: string;
+  /** Отдел, где эта сессия — один из сотрудников; нет — сессия сама себе отдел. */
+  dept?: string;
   model: string;
+  /** Эффорт (`--effort` у Claude, model_reasoning_effort у Codex); пусто — по умолчанию. */
+  effort?: string;
   /** Имя tmux-сессии. */
   session: string;
   /** id разговора Claude (--session-id / --resume). У Codex — пусто. */
@@ -34,6 +38,30 @@ export interface ManagedSession {
   mcpConfig?: string;
   /** Доп. настройки Claude Code (JSON для --settings): строка состояния dis-hive — лимиты. */
   settings?: string;
+}
+
+/** Папка транскриптов Claude Code для рабочей папки. */
+export function claudeProjectDir(cwd: string, home = homedir()): string {
+  return join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
+}
+
+/** Когда запущен нынешний процесс сессии (мс): tmux-сессия переживает перезапуск, процесс — нет. */
+export function processStartedAt(session: string, now = Date.now()): number | undefined {
+  const pid = spawnSync('tmux', ['list-panes', '-t', `=${session}`, '-F', '#{pane_pid}'], {
+    encoding: 'utf8',
+  }).stdout?.split('\n')[0];
+  if (!pid || !/^\d+$/.test(pid)) return undefined;
+  const etime = spawnSync('ps', ['-o', 'etime=', '-p', pid], { encoding: 'utf8' }).stdout;
+  const seconds = parseEtime(etime ?? '');
+  return seconds === undefined ? undefined : now - seconds * 1000;
+}
+
+/** `[[дни-]чч:]мм:сс` из ps → секунды. */
+export function parseEtime(text: string): number | undefined {
+  const m = /^\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/.exec(text);
+  if (!m) return undefined;
+  const [days, hours, minutes, seconds] = m.slice(1).map((v) => Number(v ?? 0));
+  return (days ?? 0) * 86_400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
 }
 
 export const REGISTRY_FILE = join(homedir(), '.dis-hive', 'departments.json');
@@ -150,6 +178,8 @@ export function sessionCommand(
   if (dep.harness === 'codex') {
     const cmd = ['codex'];
     if (dep.model) cmd.push('--model', dep.model);
+    if (dep.effort)
+      cmd.push('-c', `model_reasoning_effort=${toml(dep.effort === 'max' ? 'xhigh' : dep.effort)}`);
     if (mcpServer) {
       const env = Object.entries({ ...dep.env, DISHIVE_WAKE: '1' })
         .map(([k, v]) => `${k}=${toml(v)}`)
@@ -175,6 +205,7 @@ export function sessionCommand(
     'auto',
   ];
   if (dep.model) cmd.push('--model', dep.model);
+  if (dep.effort) cmd.push('--effort', dep.effort);
   if (dep.mcpConfig) cmd.push('--mcp-config', dep.mcpConfig);
   if (dep.settings) cmd.push('--settings', dep.settings);
   if (mode.kind === 'resume') cmd.push('--resume', dep.sessionId);
@@ -277,7 +308,9 @@ export function newSession(fields: {
   project: string;
   name: string;
   role?: string;
+  dept?: string;
   model?: string;
+  effort?: string;
   harness?: SessionHarness;
   cwd: string;
   channel?: string;
@@ -289,7 +322,9 @@ export function newSession(fields: {
     project: fields.project,
     name: fields.name,
     role: fields.role ?? fields.name,
+    ...(fields.dept ? { dept: fields.dept } : {}),
     model: fields.model ?? '',
+    ...(fields.effort ? { effort: fields.effort } : {}),
     session: sessionName(fields.project, fields.name),
     sessionId: fields.harness === 'codex' ? '' : randomUUID(),
     cwd: fields.cwd,

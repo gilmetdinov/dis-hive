@@ -33,6 +33,14 @@
     "./usage": {
       "types": "./dist/usage.d.ts",
       "default": "./dist/usage.js"
+    },
+    "./subagents": {
+      "types": "./dist/subagents.d.ts",
+      "default": "./dist/subagents.js"
+    },
+    "./spend": {
+      "types": "./dist/spend.d.ts",
+      "default": "./dist/spend.js"
     }
   },
   "files": [

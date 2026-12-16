@@ -49,25 +49,21 @@ describe('planGuild (spec 8.1, 8.5)', () => {
       'чат',
       'офис',
       'решения',
+      'документы',
       'голос',
       'журнал',
       'лимиты',
     ]);
-    expect(plan.channels[4]?.type).toBe('voice');
+    expect(plan.channels[5]?.type).toBe('voice');
     expect(plan.channels[1]?.parentName).toBe('proj-x');
   });
 
-  it('создаёт роли сервера и P-reader … P-approver', () => {
+  it('создаёт только живые роли: сервер и P-reader / P-operator-text', () => {
     expect(plan.roles.map((role) => role.name)).toEqual([
-      'guest',
       'hive-owner',
       'hive-member',
       'proj-x-reader',
-      'proj-x-listener',
-      'proj-x-speaker',
       'proj-x-operator-text',
-      'proj-x-operator-voice',
-      'proj-x-approver',
     ]);
   });
 
@@ -103,23 +99,15 @@ describe('planGuild (spec 8.1, 8.5)', () => {
     expect(effective(plan, 'офис', 'proj-x-operator-text', 'SendMessages')).toBe(false);
   });
 
-  it('матрица 9.1 с учётом прав @everyone: reader не пишет, listener не говорит (ревью P1.5)', () => {
+  it('матрица с учётом прав @everyone: reader смотрит и слушает, operator пишет и говорит', () => {
     for (const name of ['чат', 'решения', 'офис']) {
-      for (const role of [
-        'proj-x-reader',
-        'proj-x-listener',
-        'proj-x-speaker',
-        'proj-x-approver',
-      ]) {
-        expect(effective(plan, name, role, 'ViewChannel')).toBe(true);
-        expect(effective(plan, name, role, 'SendMessages')).toBe(false);
-      }
+      expect(effective(plan, name, 'proj-x-reader', 'ViewChannel')).toBe(true);
+      expect(effective(plan, name, 'proj-x-reader', 'SendMessages')).toBe(false);
     }
-    expect(effective(plan, 'голос', 'proj-x-listener', 'Connect')).toBe(true);
-    expect(effective(plan, 'голос', 'proj-x-listener', 'Speak')).toBe(false);
-    expect(effective(plan, 'голос', 'proj-x-speaker', 'Speak')).toBe(true);
-    expect(effective(plan, 'голос', 'proj-x-reader', 'Connect')).toBe(false);
-    expect(effective(plan, 'голос', 'guest', 'Speak')).toBe(false);
+    expect(effective(plan, 'голос', 'proj-x-reader', 'Connect')).toBe(true);
+    expect(effective(plan, 'голос', 'proj-x-reader', 'Speak')).toBe(false);
+    expect(effective(plan, 'голос', 'proj-x-operator-text', 'Speak')).toBe(true);
+    expect(effective(plan, 'голос', 'кто-то', 'Speak')).toBe(false);
   });
 
   it('бот сохраняет доступ ко всем закрытым каналам, которые создаёт', () => {
@@ -150,12 +138,11 @@ describe('planGuild (spec 8.1, 8.5)', () => {
       '@everyone',
       'hive-owner',
     ]);
-    expect(channel(plan, 'лимиты')?.overwrites.map((item) => item.role).sort()).toEqual([
-      '@bot',
-      '@everyone',
-      'hive-member',
-      'hive-owner',
-    ]);
+    expect(
+      channel(plan, 'лимиты')
+        ?.overwrites.map((item) => item.role)
+        .sort(),
+    ).toEqual(['@bot', '@everyone', 'hive-member', 'hive-owner']);
   });
 });
 

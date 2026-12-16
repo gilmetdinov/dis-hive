@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { addressedNames, route, type IncomingContext, type OnlineAgent } from '../src/routing';
+import {
+  addressedNames,
+  route,
+  type IncomingContext,
+  type OnlineAgent,
+  spokenAgent,
+  replyPlace,
+} from '../src/routing';
 
 const agents: OnlineAgent[] = [
   {
@@ -117,5 +124,68 @@ describe('адресация (8.4, MVP)', () => {
     );
     expect(result.targets).toEqual([]);
     expect(result.denied[0]?.agent).toBe('lead');
+  });
+});
+
+describe('имя агента голосом', () => {
+  const agents = ['lead', 'combat', 'design', 'design-review', 'motion', 'research'];
+  it('кириллица и падежи', () => {
+    expect(spokenAgent('Лид, посмотри худ', agents, 'lead')).toBe('lead');
+    expect(spokenAgent('слушай лиду передай', agents, 'lead')).toBe('lead');
+    expect(spokenAgent('Комбат, что по балансу?', agents, 'lead')).toBe('combat');
+    expect(spokenAgent('дизайн, глянь эскиз', agents, 'lead')).toBe('design');
+    expect(spokenAgent('Моушен, ускорь анимацию', agents, 'lead')).toBe('motion');
+    expect(
+      spokenAgent(
+        'Нет, нет, нет, нет, нет, Лид, ты не понял. Пусть ресёрч переделает',
+        agents,
+        'lead',
+      ),
+    ).toBe('lead');
+  });
+  it('обычная речь — никому', () => {
+    expect(spokenAgent('ну ты видел этот ролик вообще', agents, 'lead')).toBeUndefined();
+    expect(spokenAgent('давай потом обсудим', agents, 'lead')).toBeUndefined();
+  });
+});
+
+describe('куда уходит сообщение агента', () => {
+  const now = 1_000_000_000;
+  const min = 60_000;
+  const chat = { threadId: 'task', at: now - min, voice: false };
+  const spoken = { threadId: 'voice-old', at: now - min, voice: true };
+  it('голосовой разговор: каждый ответ в тред голоса, и после перезахода', () => {
+    expect(replyPlace({ pending: spoken, liveVoiceThread: 'voice-new', now })).toEqual({
+      threadId: 'voice-new',
+      answer: true,
+      consume: false,
+    });
+    expect(
+      replyPlace({
+        replyTo: 'voice-x',
+        replyThread: 'voice-old',
+        liveVoiceThread: 'voice-new',
+        now,
+      }).threadId,
+    ).toBe('voice-new');
+  });
+  it('разговор затих — общее сообщение в общий чат', () => {
+    const old = { ...spoken, at: now - 11 * min };
+    expect(replyPlace({ pending: old, liveVoiceThread: 'v', now }).threadId).toBeUndefined();
+  });
+  it('чат: первое сообщение — ответ в тред, следующее — в общий чат', () => {
+    expect(replyPlace({ pending: chat, now })).toEqual({
+      threadId: 'task',
+      answer: true,
+      consume: true,
+    });
+    expect(replyPlace({ now }).threadId).toBeUndefined();
+  });
+  it('вопрос из чата во время голоса не озвучивается; reply_to точнее всего', () => {
+    expect(replyPlace({ pending: chat, liveVoiceThread: 'v', now }).threadId).toBe('task');
+    expect(
+      replyPlace({ replyTo: '1', replyThread: 'other', pending: spoken, liveVoiceThread: 'v', now })
+        .threadId,
+    ).toBe('other');
   });
 });

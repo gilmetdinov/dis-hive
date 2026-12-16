@@ -36,20 +36,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ViewChannel",
           ],
           "deny": [],
-          "role": "proj-x-approver",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-          ],
-          "deny": [],
-          "role": "proj-x-listener",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-          ],
-          "deny": [],
           "role": "proj-x-operator-text",
         },
         {
@@ -57,21 +43,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ViewChannel",
           ],
           "deny": [],
-          "role": "proj-x-operator-voice",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-          ],
-          "deny": [],
           "role": "proj-x-reader",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
         },
       ],
       "type": "category",
@@ -106,22 +78,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           "allow": [
             "ViewChannel",
             "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-approver",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-listener",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
             "SendMessages",
             "SendMessagesInThreads",
             "CreatePublicThreads",
@@ -136,14 +92,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           ],
           "deny": [],
           "role": "proj-x-reader",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
         },
       ],
       "parentName": "proj-x",
@@ -181,22 +129,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ReadMessageHistory",
           ],
           "deny": [],
-          "role": "proj-x-approver",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-listener",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
           "role": "proj-x-operator-text",
         },
         {
@@ -206,14 +138,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           ],
           "deny": [],
           "role": "proj-x-reader",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
         },
       ],
       "parentName": "proj-x",
@@ -249,9 +173,12 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           "allow": [
             "ViewChannel",
             "ReadMessageHistory",
+            "SendMessages",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
           ],
           "deny": [],
-          "role": "proj-x-approver",
+          "role": "proj-x-operator-text",
         },
         {
           "allow": [
@@ -259,7 +186,37 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
             "ReadMessageHistory",
           ],
           "deny": [],
-          "role": "proj-x-listener",
+          "role": "proj-x-reader",
+        },
+      ],
+      "parentName": "proj-x",
+      "type": "text",
+    },
+    {
+      "name": "документы",
+      "overwrites": [
+        {
+          "allow": [
+            "CreatePublicThreads",
+            "MentionEveryone",
+            "ReadMessageHistory",
+            "SendMessages",
+            "SendMessagesInThreads",
+            "ViewChannel",
+          ],
+          "deny": [],
+          "role": "@bot",
+        },
+        {
+          "allow": [],
+          "deny": [
+            "ViewChannel",
+            "SendMessages",
+            "MentionEveryone",
+            "SendMessagesInThreads",
+            "CreatePublicThreads",
+          ],
+          "role": "@everyone",
         },
         {
           "allow": [
@@ -279,14 +236,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           ],
           "deny": [],
           "role": "proj-x-reader",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "ReadMessageHistory",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
         },
       ],
       "parentName": "proj-x",
@@ -319,29 +268,20 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
           "allow": [
             "ViewChannel",
             "Connect",
+            "Speak",
+          ],
+          "deny": [],
+          "role": "proj-x-operator-text",
+        },
+        {
+          "allow": [
+            "ViewChannel",
+            "Connect",
           ],
           "deny": [
             "Speak",
           ],
-          "role": "proj-x-listener",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "Connect",
-            "Speak",
-          ],
-          "deny": [],
-          "role": "proj-x-operator-voice",
-        },
-        {
-          "allow": [
-            "ViewChannel",
-            "Connect",
-            "Speak",
-          ],
-          "deny": [],
-          "role": "proj-x-speaker",
+          "role": "proj-x-reader",
         },
       ],
       "parentName": "proj-x",
@@ -432,10 +372,6 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
   ],
   "roles": [
     {
-      "name": "guest",
-      "permissions": [],
-    },
-    {
       "name": "hive-owner",
       "permissions": [],
     },
@@ -448,23 +384,7 @@ exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 
       "permissions": [],
     },
     {
-      "name": "proj-x-listener",
-      "permissions": [],
-    },
-    {
-      "name": "proj-x-speaker",
-      "permissions": [],
-    },
-    {
       "name": "proj-x-operator-text",
-      "permissions": [],
-    },
-    {
-      "name": "proj-x-operator-voice",
-      "permissions": [],
-    },
-    {
-      "name": "proj-x-approver",
       "permissions": [],
     },
   ],

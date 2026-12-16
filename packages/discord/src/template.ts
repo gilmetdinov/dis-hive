@@ -58,6 +58,7 @@ export const CHANNEL_NAMES = {
   work: 'чат',
   office: 'офис',
   decisions: 'решения',
+  docs: 'документы',
   voice: 'голос',
   journal: 'журнал',
   limits: 'лимиты',
@@ -68,6 +69,7 @@ export const LEGACY_CHANNEL_NAMES = {
   work: '{proj}-work',
   office: '{proj}-office',
   decisions: '{proj}-decisions',
+  docs: '{proj}-docs',
   voice: '{proj}-voice',
   journal: 'audit',
   limits: 'usage',
@@ -109,13 +111,18 @@ const botVoice: ChannelAccess = { view: true, connect: true, speak: true };
  * тогда operator-text упоминает их без широкого `MentionEveryone`.
  */
 export const projectRoles: RoleTemplate[] = [
+  // Смотрит: читает каналы проекта и слушает голос, сам не пишет и не говорит.
   { name: '{proj}-reader', permissions: [] },
-  { name: '{proj}-listener', permissions: [] },
-  { name: '{proj}-speaker', permissions: [] },
+  // Участник: пишет в чат, говорит в голосе, запускает и ведёт своих агентов.
   { name: '{proj}-operator-text', permissions: [] },
-  { name: '{proj}-operator-voice', permissions: [] },
-  { name: '{proj}-approver', permissions: [] },
 ];
+
+/**
+ * Роли прежних версий: Hub удаляет их при старте (listener/speaker/approver/operator-voice
+ * никто не выдавал — их заменили reader и operator-text).
+ */
+export const obsoleteProjectRoleSuffixes = ['listener', 'speaker', 'operator-voice', 'approver'];
+export const obsoleteServerRoles = ['guest', 'hive-control', 'hive-usage'];
 
 /**
  * Роли сервера. `hive-owner` — владелец (видит `#audit`, 9.1); `hive-control` —
@@ -123,7 +130,6 @@ export const projectRoles: RoleTemplate[] = [
  * `hive-usage` — право `view_usage` (10.1). Выдаются приложением по списку прав.
  */
 export const serverRoles: RoleTemplate[] = [
-  { name: 'guest', permissions: [] },
   { name: 'hive-owner', permissions: [] },
   // Все, кого пригласили в любой проект улья: видят канал «лимиты».
   { name: 'hive-member', permissions: [] },
@@ -137,10 +143,7 @@ const projectText = (name: string, operatorText: ChannelAccess): ChannelTemplate
     [EVERYONE]: everyoneText,
     [BOT]: botText,
     '{proj}-reader': reader,
-    '{proj}-listener': reader,
-    '{proj}-speaker': reader,
     '{proj}-operator-text': operatorText,
-    '{proj}-approver': reader,
   },
 });
 
@@ -155,11 +158,7 @@ export const defaultGuildTemplate: GuildTemplate = {
         [EVERYONE]: everyoneText,
         [BOT]: { view: true },
         '{proj}-reader': { view: true },
-        '{proj}-listener': { view: true },
-        '{proj}-speaker': { view: true },
         '{proj}-operator-text': { view: true },
-        '{proj}-operator-voice': { view: true },
-        '{proj}-approver': { view: true },
       },
     },
     projectText(CHANNEL_NAMES.work, readerSend),
@@ -167,6 +166,8 @@ export const defaultGuildTemplate: GuildTemplate = {
     projectText(CHANNEL_NAMES.office, reader),
     // Решения — кнопками утверждающих (8.4); писать сюда могут только операторы.
     projectText(CHANNEL_NAMES.decisions, readerSend),
+    // Документы — отчёты, сравнения, скриншоты агентов: пост бота + тред для обсуждения.
+    projectText(CHANNEL_NAMES.docs, readerSend),
     {
       name: CHANNEL_NAMES.voice,
       type: 'voice',
@@ -174,10 +175,9 @@ export const defaultGuildTemplate: GuildTemplate = {
       access: {
         [EVERYONE]: everyoneVoice,
         [BOT]: botVoice,
-        // Listener явно без Speak: иначе он унаследует его от прав сервера.
-        '{proj}-listener': { ...silentVoice, speak: false },
-        '{proj}-speaker': speaking,
-        '{proj}-operator-voice': speaking,
+        // Reader явно без Speak: иначе он унаследует его от прав сервера.
+        '{proj}-reader': { ...silentVoice, speak: false },
+        '{proj}-operator-text': speaking,
       },
     },
   ],

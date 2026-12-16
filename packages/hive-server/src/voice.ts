@@ -35,6 +35,8 @@ export interface VoiceOptions {
   /** Словарь для Whisper: имена агентов, проект, термины — их он перестаёт коверкать. */
   vocabulary?: () => string;
   onUtterance: (userId: string, text: string) => void;
+  /** Слушать ли этого человека: нет — его речь не расшифровываем и бота он не перебивает. */
+  listens?: (userId: string) => boolean;
   log: (event: string, data?: Record<string, unknown>) => void;
 }
 
@@ -289,6 +291,7 @@ export class VoiceRoom {
     const connection = this.connection;
     if (!connection || this.listening.has(userId)) return;
     if (userId === this.channel.client.user.id) return;
+    if (this.options.listens && !this.options.listens(userId)) return;
     this.listening.add(userId);
     const stream = connection.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: this.options.silenceMs ?? 800 },

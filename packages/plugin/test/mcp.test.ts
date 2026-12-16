@@ -1,11 +1,6 @@
+import { claudeProjectDir } from 'hive-server/sessions';
 import { describe, expect, it } from 'vitest';
-import {
-  rigSeatAgent,
-  claudeProjectDir,
-  defaultAgentName,
-  departmentSession,
-  formatDelivered,
-} from '../src/mcp';
+import { rigSeatAgent, defaultAgentName, departmentSession, formatDelivered } from '../src/mcp';
 
 describe('плагин', () => {
   it('имя агента по умолчанию — харнес и папка', () => {
