@@ -36,8 +36,28 @@ export interface ManagedSession {
   stopped?: boolean;
   /** Конфиг MCP dis-hive для папок, где он не настроен (JSON для --mcp-config). */
   mcpConfig?: string;
-  /** Доп. настройки Claude Code (JSON для --settings): строка состояния dis-hive — лимиты. */
+  /** Доп. настройки Claude Code (JSON для --settings): строка состояния dis-hive и памятка после сжатия. */
   settings?: string;
+  /** Главный агент проекта (лид), а не сотрудник отдела. */
+  lead?: boolean;
+  /** Вводная при запуске (первая задача); из неё памятка после сжатия напоминает, что делать. */
+  brief?: string;
+  /** Порог автосжатия контекста Claude, токены (`--autocompact`); пусто — AUTOCOMPACT_DEFAULT. */
+  autoCompact?: number;
+}
+
+/** Порог автосжатия контекста по умолчанию, токены; Claude сам не даёт больше окна модели. */
+export const AUTOCOMPACT_DEFAULT = 400_000;
+/** Меньше Claude Code порог не принимает (`--autocompact`: не меньше 100k). */
+export const AUTOCOMPACT_MIN = 100_000;
+/** Ключ запуска плагина для хука SessionStart после сжатия: `dis-hive-mcp.mjs --recap`. */
+export const RECAP_FLAG = '--recap';
+
+/** Порог автосжатия из настроек; неподходящее значение — умолчание. */
+export function autoCompactWindow(value: unknown): number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= AUTOCOMPACT_MIN
+    ? value
+    : AUTOCOMPACT_DEFAULT;
 }
 
 /** Папка транскриптов Claude Code для рабочей папки. */
@@ -64,7 +84,9 @@ export function parseEtime(text: string): number | undefined {
   return (days ?? 0) * 86_400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
 }
 
-export const REGISTRY_FILE = join(homedir(), '.dis-hive', 'departments.json');
+/** DISHIVE_REGISTRY — для стенда проверки: отдельный реестр, не рабочий. */
+export const REGISTRY_FILE =
+  process.env['DISHIVE_REGISTRY'] ?? join(homedir(), '.dis-hive', 'departments.json');
 
 export function sessionName(project: string, name: string): string {
   return `dh-${project}-${name}`.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 60);
@@ -168,6 +190,34 @@ function toml(value: string): string {
   return JSON.stringify(value);
 }
 
+/** Окно контекста модели Codex из его кэша моделей (`~/.codex/models_cache.json`) или config.toml. */
+function codexContextWindow(model: string, home: string): number | undefined {
+  try {
+    let slug = model;
+    if (!slug) {
+      const config = readFileSync(join(home, '.codex', 'config.toml'), 'utf8');
+      slug = /^model\s*=\s*"([^"]+)"/m.exec(config)?.[1] ?? '';
+    }
+    const cache = JSON.parse(readFileSync(join(home, '.codex', 'models_cache.json'), 'utf8')) as {
+      models?: Array<{ slug?: string; context_window?: number }>;
+    };
+    return cache.models?.find((m) => m.slug === slug)?.context_window;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Порог автосжатия для Codex (`model_auto_compact_token_limit`). Окна моделей Codex меньше
+ * 400K, и порог выше окна не сработал бы до переполнения, поэтому передаём его, только когда он
+ * ниже собственного порога модели (90% окна); иначе остаётся умолчание Codex.
+ */
+export function codexCompactLimit(dep: ManagedSession, home = homedir()): number | undefined {
+  const limit = autoCompactWindow(dep.autoCompact);
+  const window = codexContextWindow(dep.model, home);
+  return window !== undefined && limit < Math.floor(window * 0.9) ? limit : undefined;
+}
+
 /** Команда запуска. `mode`: новая сессия, продолжение того же разговора или форк чужого. */
 export function sessionCommand(
   dep: ManagedSession,
@@ -180,6 +230,8 @@ export function sessionCommand(
     if (dep.model) cmd.push('--model', dep.model);
     if (dep.effort)
       cmd.push('-c', `model_reasoning_effort=${toml(dep.effort === 'max' ? 'xhigh' : dep.effort)}`);
+    const compact = codexCompactLimit(dep);
+    if (compact) cmd.push('-c', `model_auto_compact_token_limit=${compact}`);
     if (mcpServer) {
       const env = Object.entries({ ...dep.env, DISHIVE_WAKE: '1' })
         .map(([k, v]) => `${k}=${toml(v)}`)
@@ -207,6 +259,8 @@ export function sessionCommand(
   if (dep.model) cmd.push('--model', dep.model);
   if (dep.effort) cmd.push('--effort', dep.effort);
   if (dep.mcpConfig) cmd.push('--mcp-config', dep.mcpConfig);
+  // Порог автосжатия: флаг важнее настроек человека, а выше окна модели Claude Code его не поднимает.
+  cmd.push('--autocompact', String(autoCompactWindow(dep.autoCompact)));
   if (dep.settings) cmd.push('--settings', dep.settings);
   if (mode.kind === 'resume') cmd.push('--resume', dep.sessionId);
   else if (mode.kind === 'fork')
@@ -292,15 +346,32 @@ export function stopSession(dep: ManagedSession): void {
   if (sessionAlive(dep.session)) tmux(['kill-session', '-t', `=${dep.session}`]);
 }
 
-/** `--settings` с строкой состояния dis-hive: она сохраняет лимиты подписки (см. usage.ts). */
-export function statuslineSettings(self: { command: string; args: string[] }): string {
+/**
+ * `--settings` для сессий dis-hive: строка состояния (она сохраняет лимиты подписки, см. usage.ts)
+ * и хук SessionStart после сжатия контекста — он возвращает агенту роль и задачу (см. recap.ts).
+ * Настройки человека из ~/.claude/settings.json это дополняет, а не заменяет.
+ */
+export function agentSettings(self: { command: string; args: string[] }): string {
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+  const run = (flag: string) => [self.command, ...self.args, flag].map(quote).join(' ');
   return JSON.stringify({
-    statusLine: {
-      type: 'command',
-      command: [self.command, ...self.args, '--statusline'].map(quote).join(' '),
+    statusLine: { type: 'command', command: run('--statusline') },
+    hooks: {
+      SessionStart: [
+        { matcher: 'compact', hooks: [{ type: 'command', command: run(RECAP_FLAG), timeout: 10 }] },
+      ],
     },
   });
+}
+
+/** Запись реестра с актуальными настройками запуска: так старые сессии получают хук и порог при перезапуске. */
+export function refreshedSession(
+  dep: ManagedSession,
+  self: { command: string; args: string[] },
+  autoCompact?: number,
+): ManagedSession {
+  const next = { ...dep, ...(autoCompact === undefined ? {} : { autoCompact }) };
+  return dep.harness === 'codex' ? next : { ...next, settings: agentSettings(self) };
 }
 
 /** Новая запись реестра (ещё не запущенная). */
@@ -317,6 +388,9 @@ export function newSession(fields: {
   env: Record<string, string>;
   mcpConfig?: string;
   settings?: string;
+  lead?: boolean;
+  brief?: string;
+  autoCompact?: number;
 }): ManagedSession {
   return {
     project: fields.project,
@@ -334,5 +408,8 @@ export function newSession(fields: {
     harness: fields.harness ?? 'claude',
     ...(fields.mcpConfig ? { mcpConfig: fields.mcpConfig } : {}),
     ...(fields.settings ? { settings: fields.settings } : {}),
+    ...(fields.lead ? { lead: true } : {}),
+    ...(fields.brief ? { brief: fields.brief } : {}),
+    ...(fields.autoCompact === undefined ? {} : { autoCompact: fields.autoCompact }),
   };
 }

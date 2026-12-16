@@ -69,7 +69,6 @@ import { VoiceRoom, speakerFor, voiceVocabulary } from './voice.js';
 import { renderLimits, type PersonUsage } from './limits.js';
 import {
   STATE_ICON,
-  alertFor,
   detailsText,
   effectiveState,
   renderOffice,
@@ -99,6 +98,10 @@ import {
   type GoalEvent,
 } from './goals.js';
 import { updateBoard } from './board.js';
+import { CARD_GRACE_MS, cardStep, cardText, type CardWanted } from './cards.js';
+import { officeDue, sessionsUrgent, statusUrgent } from './pacing.js';
+import { dialogKey } from './terminal.js';
+import { TrafficMeter, trafficLog, type TrafficKind } from './traffic.js';
 
 const roundPct = (n: number) => (n < 10 ? Math.round(n * 10) / 10 : Math.round(n));
 import type {
@@ -138,6 +141,14 @@ interface Project {
   officeMessage?: Message;
   officeKey?: string;
   officeTimer?: NodeJS.Timeout;
+  /** Когда взведён таймер доски. */
+  officeDueAt?: number;
+  /** Когда доску в последний раз правили в Discord (темп обычных изменений). */
+  officeEditedAt?: number;
+  /** Среди запросов к взведённому таймеру были срочные. */
+  officeUrgent?: boolean;
+  /** Таймер сработал, пока доска рисовалась: повторить после неё (срочно или обычным темпом). */
+  officeAgain?: 'calm' | 'urgent';
   /** Доска обновляется прямо сейчас: второе обновление подождёт, иначе выйдет две доски. */
   officeBusy?: boolean;
   /** Риги проекта: подключение адаптера → имя и состояние. */
@@ -172,7 +183,18 @@ interface AgentEntry extends OnlineAgent {
   status?: AgentStatus;
   statusAt?: number;
   /** Сообщение тревоги в decisions (ждёт/упал) — снимаем кнопки, когда прошло. */
-  alert?: { id: string; at: number };
+  alert?: {
+    id: string;
+    kind: 'waiting' | 'error';
+    key: string;
+    goneAt?: number;
+    /** Человек ответил кнопкой: сообщение уже обновлено. */
+    done?: boolean;
+  };
+  /** Таймер закрытия карточки: вопрос пропал, ждём, не мигание ли это. */
+  alertTimer?: NodeJS.Timeout;
+  /** Тревоги агента идут по очереди: два статуса подряд не должны выпустить две карточки. */
+  alertChain?: Promise<void>;
   /** Сессию закрыли насовсем (её больше нет у сервиса запуска): отключится — убрать. */
   retired?: boolean;
   /** Время последних сообщений в чат (лимит частоты). */
@@ -301,6 +323,8 @@ export class Hub {
     byUser: Map<string, PersonUsage>;
   } = { byUser: new Map() };
   private wss?: WebSocketServer;
+  /** Сообщения бота в Discord за минуту: доска, карточки, лимиты, прочее. */
+  private readonly traffic = new TrafficMeter((channel) => this.trafficKind(channel));
   private guild?: Guild;
   private readonly log: NonNullable<HubOptions['log']>;
 
@@ -365,6 +389,14 @@ export class Hub {
           this.log('modal_error', { error: String(error) }),
         );
     });
+    // Каждое отправленное, поправленное и удалённое сообщение — в счётчик, раз в минуту в лог.
+    this.client.rest.on('response', (request, response) => {
+      if (response.status < 300) this.traffic.record(request.method, request.path);
+    });
+    setInterval(() => {
+      const traffic = this.traffic.drain();
+      if (traffic) this.log('discord_traffic', { perMinute: trafficLog(traffic) });
+    }, 60_000).unref();
     await this.client.login(this.options.token);
 
     this.wss = new WebSocketServer({
@@ -377,9 +409,20 @@ export class Hub {
     setInterval(() => this.heartbeat(), 30_000).unref();
     // Офис: «свободен N мин» стареет — перерисовка раз в минуту (без изменений не трогаем).
     setInterval(() => {
-      for (const project of this.projects.values()) this.scheduleOffice(project, 0);
+      for (const project of this.projects.values()) this.scheduleOffice(project);
     }, 60_000).unref();
     this.log('listening', { port: this.options.port });
+  }
+
+  /** К чему относится канал в счётчике сообщений (`undefined` — вебхук). */
+  private trafficKind(channel: string | undefined): TrafficKind {
+    if (!channel) return 'other';
+    if (channel === this.limits.channel?.id) return 'limits';
+    for (const project of this.projects.values()) {
+      if (channel === project.office?.id) return 'board';
+      if (channel === project.channels.decisions?.id) return 'cards';
+    }
+    return 'other';
   }
 
   async stop(): Promise<void> {
@@ -1135,7 +1178,7 @@ export class Hub {
         changed = true;
         this.log('agent_forgotten', { project: project.id, agent: name });
       }
-      if (changed) this.scheduleOffice(project);
+      if (changed) this.scheduleOffice(project, 0);
     }, 10 * 60_000).unref();
   }
 
@@ -1658,7 +1701,7 @@ export class Hub {
     });
     const project = this.projects.get(ref.project);
     if (project) {
-      this.scheduleOffice(project);
+      this.scheduleOffice(project, 0);
       for (const id of ref.docs ?? []) void this.setDocStatus(project, id, verdict);
     }
     void this.audit(`приёмка **${agent.name}**: ${verdict} (${by.name})`);
@@ -1824,7 +1867,7 @@ export class Hub {
         content: `${interaction.message.content}\n\n❌ отклонено — ${by}`.slice(0, 1990),
         components: [],
       });
-      this.scheduleOffice(project);
+      this.scheduleOffice(project, 0);
       return;
     }
     const added = grant.requestPct ?? 0;
@@ -2063,7 +2106,7 @@ export class Hub {
       result = `💳 бюджет +${add}% → ${goal.budgetPct}% — ${interaction.user.username}`;
     }
     void this.audit(`задача «${goal.title}»: ${result}`);
-    this.scheduleOffice(project);
+    this.scheduleOffice(project, 0);
     if (interaction.message.flags.has(MessageFlags.Ephemeral))
       await interaction.update({
         content: `${goalLines(goal).join('\n')}\n\n${result}`,
@@ -2764,24 +2807,51 @@ export class Hub {
         await message.delete().catch(() => undefined);
   }
 
-  private scheduleOffice(project: Project, delay = 2_000): void {
-    if (project.officeTimer) return;
-    project.officeTimer = setTimeout(() => {
-      delete project.officeTimer;
-      if (project.officeBusy) {
-        this.scheduleOffice(project);
-        return;
-      }
-      project.officeBusy = true;
-      void this.renderOfficeBoard(project)
-        .catch((error) => {
-          this.log('office_error', { project: project.id, error: String(error) });
-          this.scheduleOffice(project, 15_000);
-        })
-        .finally(() => {
-          project.officeBusy = false;
-        });
-    }, delay);
+  /**
+   * Перерисовать доску офиса. Без `delay` — обычное изменение: доску правим не чаще раза в 15 с,
+   * а в срок рисуется свежее состояние, так что последнее изменение не теряется. С `delay` (мс,
+   * 0 — сразу) — срочное: «ждёт ответа», «упал», агент появился или пропал, нажата кнопка.
+   */
+  private scheduleOffice(project: Project, delay?: number): void {
+    const now = Date.now();
+    if (delay !== undefined) project.officeUrgent = true;
+    const due = officeDue({
+      now,
+      ...(project.officeEditedAt !== undefined ? { editedAt: project.officeEditedAt } : {}),
+      ...(project.officeDueAt !== undefined ? { pending: project.officeDueAt } : {}),
+      ...(delay !== undefined ? { delay } : {}),
+    });
+    if (project.officeTimer && due >= (project.officeDueAt ?? Infinity)) return;
+    clearTimeout(project.officeTimer);
+    project.officeDueAt = due;
+    project.officeTimer = setTimeout(
+      () => {
+        delete project.officeTimer;
+        delete project.officeDueAt;
+        const urgent = project.officeUrgent === true;
+        delete project.officeUrgent;
+        if (project.officeBusy) {
+          project.officeAgain = urgent ? 'urgent' : (project.officeAgain ?? 'calm');
+          return;
+        }
+        project.officeBusy = true;
+        void this.renderOfficeBoard(project)
+          .then((edited) => {
+            if (edited) project.officeEditedAt = Date.now();
+          })
+          .catch((error) => {
+            this.log('office_error', { project: project.id, error: String(error) });
+            this.scheduleOffice(project, 15_000);
+          })
+          .finally(() => {
+            project.officeBusy = false;
+            const again = project.officeAgain;
+            delete project.officeAgain;
+            if (again) this.scheduleOffice(project, again === 'urgent' ? 0 : undefined);
+          });
+      },
+      Math.max(0, due - now),
+    );
   }
 
   /** Сервис запуска человека в проекте (на его компьютере). */
@@ -2964,9 +3034,10 @@ export class Hub {
     return rows;
   }
 
-  private async renderOfficeBoard(project: Project): Promise<void> {
+  /** Нарисовать доску; `true` — правка или новое сообщение ушли в Discord. */
+  private async renderOfficeBoard(project: Project): Promise<boolean> {
     const office = project.office;
-    if (!office) return;
+    if (!office) return false;
     const rig = this.rigOf(project);
     const board = renderOffice(
       project.id,
@@ -2986,7 +3057,7 @@ export class Hub {
     );
     const components = this.officeComponents(project);
     const key = JSON.stringify([board, components.map((c) => c.toJSON())]);
-    if (key === project.officeKey && project.officeMessage) return;
+    if (key === project.officeKey && project.officeMessage) return false;
     const embed = new EmbedBuilder()
       .setTitle(board.title)
       .setDescription(board.description)
@@ -3002,6 +3073,7 @@ export class Hub {
       send: () => office.send({ embeds: [embed], components }),
     });
     project.officeKey = key;
+    return true;
   }
 
   /** Запрос подключению (агенту, адаптеру рига, сервису запуска) и ожидание ответа. */
@@ -3257,7 +3329,7 @@ export class Hub {
     const fromAlert = !interaction.message.flags.has(MessageFlags.Ephemeral);
     const done = async (text: string) => {
       if (fromAlert && agent?.alert?.id === interaction.message.id) {
-        delete agent.alert;
+        agent.alert.done = true;
         await interaction.update({
           content: `~~${interaction.message.content.split('\n')[0]}~~\n${text}`.slice(0, 1990),
           components: [],
@@ -3286,7 +3358,8 @@ export class Hub {
         });
         return;
       }
-      this.hostAlerts.delete(`${project.id}/${name}`);
+      const asked = this.hostAlerts.get(`${project.id}/${name}`);
+      if (asked) asked.done = true;
       await interaction.update({
         content: `~~${interaction.message.content.split('\n')[0]}~~\n✅ ${label} — ${by}`.slice(
           0,
@@ -3774,99 +3847,174 @@ export class Hub {
     });
   }
 
-  /** Карточка в «решениях»: агент ждёт ответа в терминале или упал. Снимается сама. */
-  private async raiseAlert(
-    project: Project,
-    agent: AgentEntry,
-    kind: 'waiting' | 'error' | 'resolved',
-  ): Promise<void> {
-    const channel = project.channels.decisions ?? project.channels.work;
-    if (!channel) return;
-    if (kind === 'resolved') {
-      const alert = agent.alert;
-      if (!alert) return;
-      delete agent.alert;
-      const message = await channel.messages.fetch(alert.id).catch(() => null);
-      if (message)
-        await message.edit({
-          content: `~~${message.content.split('\n')[0]}~~\n✅ продолжил работу`,
-          components: [],
-          allowedMentions: { parse: [] },
-        });
+  /** Что агент сейчас просит у человека: вопрос в терминале или сбой. Нет просьбы — `undefined`. */
+  private wantedCard(agent: AgentEntry): CardWanted | undefined {
+    const status = agent.status;
+    if (status?.state === 'error') return { kind: 'error', key: 'error' };
+    if (status?.state !== 'waiting') return undefined;
+    const key = dialogKey(status.dialog ?? { question: status.reason ?? '', options: [] });
+    return { kind: 'waiting', key };
+  }
+
+  /**
+   * Карточка в «решениях»: агент ждёт ответа в терминале или упал. Один вопрос — одна карточка
+   * (сравниваем ключ вопроса, не текст: на экране тикает отсчёт), новый вопрос закрывает старую
+   * карточку и показывает новую, пропавший — закрывает карточку после паузы (мигание экрана
+   * не создаёт карточку заново). Вызовы по одному агенту идут по очереди.
+   */
+  private syncAlert(project: Project, agent: AgentEntry): Promise<void> {
+    const run = (agent.alertChain ?? Promise.resolve())
+      .then(() => this.applyAlert(project, agent))
+      .catch((error) => this.log('alert_error', { error: String(error) }));
+    agent.alertChain = run;
+    return run;
+  }
+
+  private async applyAlert(project: Project, agent: AgentEntry): Promise<void> {
+    const wanted = this.wantedCard(agent);
+    const now = Date.now();
+    const step = cardStep(agent.alert, wanted, now);
+    const card = agent.alert;
+    if (step === 'keep' && card) {
+      delete card.goneAt;
+      clearTimeout(agent.alertTimer);
+      delete agent.alertTimer;
       return;
     }
-    if (agent.alert && Date.now() - agent.alert.at < 60_000) return;
+    if (step === 'fade' && card) {
+      card.goneAt ??= now;
+      agent.alertTimer ??= setTimeout(
+        () => {
+          delete agent.alertTimer;
+          void this.syncAlert(project, agent);
+        },
+        Math.max(1_000, card.goneAt + CARD_GRACE_MS - now + 100),
+      );
+      return;
+    }
+    if (step === 'close' || step === 'replace') await this.closeAlert(project, agent);
+    if ((step === 'raise' || step === 'replace') && wanted)
+      await this.sendAlert(project, agent, wanted);
+  }
+
+  /** Снять карточку: кнопки убрать, сообщение зачеркнуть («продолжил работу»). */
+  private async closeAlert(project: Project, agent: AgentEntry): Promise<void> {
+    clearTimeout(agent.alertTimer);
+    delete agent.alertTimer;
+    const alert = agent.alert;
+    if (!alert) return;
+    delete agent.alert;
+    // Человек уже ответил кнопкой: сообщение обновлено, второй раз его не трогаем.
+    if (alert.done) return;
+    const channel = project.channels.decisions ?? project.channels.work;
+    const message = await channel?.messages.fetch(alert.id).catch(() => null);
+    if (message)
+      await message.edit({
+        content: `~~${message.content.split('\n')[0]}~~\n✅ продолжил работу`,
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+  }
+
+  private async sendAlert(project: Project, agent: AgentEntry, wanted: CardWanted): Promise<void> {
+    const channel = project.channels.decisions ?? project.channels.work;
+    if (!channel) return;
     const dialog = agent.status?.dialog;
-    const quote = dialog?.question
-      ? `\n${dialog.question
-          .split('\n')
-          .map((l) => `> ${l}`)
-          .join('\n')}`
-      : agent.status?.reason
-        ? `\n> ${agent.status.reason}`
-        : '';
+    const body = dialog?.question || agent.status?.reason || '';
     const head =
-      kind === 'waiting'
+      wanted.kind === 'waiting'
         ? `🟡 **${agent.name}** ждёт твоего ответа в терминале (<@${agent.ownerId}>)`
         : `🔴 **${agent.name}** упал (<@${agent.ownerId}>)`;
     const sent = await channel.send({
-      content: `${head}${quote}`.slice(0, 1900),
+      content: cardText(head, body),
       components: this.agentButtons(project, agent.name, 'alert'),
       allowedMentions: { users: [agent.ownerId] },
     });
-    agent.alert = { id: sent.id, at: Date.now() };
+    agent.alert = { id: sent.id, kind: wanted.kind, key: wanted.key };
     void this.audit(
-      `${kind === 'waiting' ? 'ждёт ответа' : 'упал'}: **${agent.name}** (${project.id})`,
+      `${wanted.kind === 'waiting' ? 'ждёт ответа' : 'упал'}: **${agent.name}** (${project.id})`,
     );
   }
 
   /** Карточки вопросов сессий, которые ещё не подключились (доверие папке и т.п.). */
-  private readonly hostAlerts = new Map<string, { id: string; question: string }>();
+  private readonly hostAlerts = new Map<
+    string,
+    { id: string; key: string; goneAt?: number; done?: boolean; timer?: NodeJS.Timeout }
+  >();
 
-  private async hostDialogs(
-    project: Project,
-    conn: Connection,
-    sessions: ManagedSessionInfo[],
-  ): Promise<void> {
+  /**
+   * Вопросы сессий сервиса запуска, пока агент не подключился: те же правила, что у карточек
+   * агентов. Сессию читаем из состояния проекта в момент вызова — так же срабатывает и таймер.
+   */
+  private async hostDialogs(project: Project, conn: Connection): Promise<void> {
     const channel = project.channels.decisions ?? project.channels.work;
     if (!channel) return;
-    for (const session of sessions) {
-      const key = `${project.id}/${session.name}`;
-      const alert = this.hostAlerts.get(key);
-      const dialog = project.agents.get(session.name)?.conn ? undefined : session.dialog;
-      if (alert && (!dialog || dialog.question !== alert.question)) {
-        this.hostAlerts.delete(key);
-        const message = await channel.messages.fetch(alert.id).catch(() => null);
-        if (message?.components.length)
-          await message.edit({
-            content: `~~${message.content.split('\n')[0]}~~\n✅ ответ дан`,
-            components: [],
-            allowedMentions: { parse: [] },
-          });
+    const sessions = project.hosts?.get(conn)?.sessions ?? [];
+    const prefix = `${project.id}/`;
+    const names = new Set([
+      ...sessions.map((s) => s.name),
+      ...[...this.hostAlerts.keys()]
+        .filter((k) => k.startsWith(prefix))
+        .map((k) => k.slice(prefix.length)),
+    ]);
+    for (const name of names) {
+      const key = `${prefix}${name}`;
+      const session = sessions.find((s) => s.name === name);
+      const dialog = project.agents.get(name)?.conn ? undefined : session?.dialog;
+      const shown = this.hostAlerts.get(key);
+      const wanted: CardWanted | undefined = dialog
+        ? { kind: 'waiting', key: dialogKey(dialog) }
+        : undefined;
+      const step = cardStep(shown && { kind: 'waiting', ...shown }, wanted, Date.now());
+      if (step === 'keep' && shown) {
+        delete shown.goneAt;
+        clearTimeout(shown.timer);
+        delete shown.timer;
+      } else if (step === 'fade' && shown) {
+        shown.goneAt ??= Date.now();
+        shown.timer ??= setTimeout(
+          () => {
+            delete this.hostAlerts.get(key)?.timer;
+            void this.hostDialogs(project, conn).catch((error) =>
+              this.log('alert_error', { error: String(error) }),
+            );
+          },
+          Math.max(1_000, shown.goneAt + CARD_GRACE_MS - Date.now() + 100),
+        );
+      } else if (step === 'close' || step === 'replace') {
+        if (shown) {
+          clearTimeout(shown.timer);
+          this.hostAlerts.delete(key);
+          const message = shown.done
+            ? null
+            : await channel.messages.fetch(shown.id).catch(() => null);
+          if (message?.components.length)
+            await message.edit({
+              content: `~~${message.content.split('\n')[0]}~~\n✅ ответ дан`,
+              components: [],
+              allowedMentions: { parse: [] },
+            });
+        }
       }
-      if (!dialog || this.hostAlerts.has(key)) continue;
-      const quote = dialog.question
-        .split('\n')
-        .map((l) => `> ${l}`)
-        .join('\n');
-      const buttons = dialog.options.slice(0, 5).map((o, i) =>
-        new ButtonBuilder()
-          .setCustomId(`ctl:${project.id}:${session.name}:key:${o.key}`)
-          .setLabel(o.label.slice(0, 80))
-          .setStyle(i === 0 ? ButtonStyle.Secondary : ButtonStyle.Primary),
-      );
-      const sent = await channel.send({
-        content:
-          `🟡 **${session.name}** запускается и спрашивает (<@${conn.invite.userId}>)\n${quote}`.slice(
-            0,
-            1900,
+      if ((step === 'raise' || step === 'replace') && dialog && wanted) {
+        const buttons = dialog.options.slice(0, 5).map((o, i) =>
+          new ButtonBuilder()
+            .setCustomId(`ctl:${project.id}:${name}:key:${o.key}`)
+            .setLabel(o.label.slice(0, 80))
+            .setStyle(i === 0 ? ButtonStyle.Secondary : ButtonStyle.Primary),
+        );
+        const sent = await channel.send({
+          content: cardText(
+            `🟡 **${name}** запускается и спрашивает (<@${conn.invite.userId}>)`,
+            dialog.question,
           ),
-        components: buttons.length
-          ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)]
-          : [],
-        allowedMentions: { users: [conn.invite.userId] },
-      });
-      this.hostAlerts.set(key, { id: sent.id, question: dialog.question });
+          components: buttons.length
+            ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)]
+            : [],
+          allowedMentions: { users: [conn.invite.userId] },
+        });
+        this.hostAlerts.set(key, { id: sent.id, key: wanted.key });
+      }
     }
   }
 
@@ -4008,7 +4156,7 @@ export class Hub {
       conn.project.rigs?.delete(conn);
       conn.project.hosts?.delete(conn);
       this.forgetLater(conn.project, [...conn.agents]);
-      this.scheduleOffice(conn.project);
+      this.scheduleOffice(conn.project, 0);
     });
     this.log('connect', { from: req.headers['cf-connecting-ip'] ?? req.socket.remoteAddress });
   }
@@ -4096,7 +4244,7 @@ export class Hub {
       agents: [...conn.agents],
     });
     this.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
-    this.scheduleOffice(project);
+    this.scheduleOffice(project, 0);
   }
 
   private owns(conn: Connection, agent: string): AgentEntry {
@@ -4373,11 +4521,11 @@ export class Hub {
         return;
       }
       case 'status': {
+        let urgent = false;
         for (const status of msg.agents) {
           const agent = project.agents.get(status.agent);
           if (!agent || agent.conn !== conn) continue;
           const before = agent.status?.state;
-          const beforeQuestion = agent.status?.dialog?.question;
           const wasLive = live(agent);
           agent.status = status;
           agent.statusAt = Date.now();
@@ -4385,21 +4533,8 @@ export class Hub {
           if (!wasLive && live(agent))
             for (const queued of agent.queue.splice(0))
               this.send(conn, { t: 'deliver', agent: agent.name, msg: queued });
-          let alert = alertFor(before, status.state);
-          // Ответил на один вопрос — следом другой: старую карточку закрыть, новую показать.
-          if (
-            !alert &&
-            status.state === 'waiting' &&
-            status.dialog?.question &&
-            status.dialog.question !== beforeQuestion
-          ) {
-            await this.raiseAlert(project, agent, 'resolved').catch(() => undefined);
-            alert = 'waiting';
-          }
-          if (alert)
-            void this.raiseAlert(project, agent, alert).catch((error) =>
-              this.log('alert_error', { error: String(error) }),
-            );
+          urgent ||= statusUrgent(before, status.state, wasLive, live(agent));
+          void this.syncAlert(project, agent);
         }
         if (msg.rig)
           (project.rigs ??= new Map()).set(conn, {
@@ -4408,7 +4543,7 @@ export class Hub {
               [...conn.agents].map((n) => project.agents.get(n)?.ownerName).find(Boolean) ??
               conn.invite.userName,
           });
-        this.scheduleOffice(project);
+        this.scheduleOffice(project, urgent ? 0 : undefined);
         return;
       }
       case 'usage': {
@@ -4435,9 +4570,9 @@ export class Hub {
         host.sessions = msg.sessions;
         this.dropRetired(project, conn, before);
         if (msg.usdPerPct) host.usdPerPct = msg.usdPerPct;
-        this.scheduleOffice(project);
+        this.scheduleOffice(project, sessionsUrgent(before, msg.sessions) ? 0 : undefined);
         await this.observeGoals(conn.invite.userId, project.id, msg.sessions, msg.usdPerPct);
-        await this.hostDialogs(project, conn, msg.sessions).catch((error) =>
+        await this.hostDialogs(project, conn).catch((error) =>
           this.log('alert_error', { error: String(error) }),
         );
         return;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { describeTool, parseActivity, transcriptScreen } from '../src/activity';
-import { alertFor, detailsText, renderOffice, shortModel, type OfficeAgent } from '../src/office';
+import { detailsText, renderOffice, shortModel, type OfficeAgent } from '../src/office';
 import { isMeeting } from '../src/routing';
 import { screenDialog, screenWaits, backgroundTasks } from '../src/terminal';
 
@@ -158,13 +158,6 @@ describe('офис', () => {
     expect(description.length).toBeLessThanOrEqual(4096);
     expect(description).toContain('60 сессий');
     expect(detailsText(many, 0).length).toBeLessThanOrEqual(4096);
-  });
-
-  it('тревоги только на переходах', () => {
-    expect(alertFor('working', 'waiting')).toBe('waiting');
-    expect(alertFor('waiting', 'waiting')).toBeUndefined();
-    expect(alertFor('waiting', 'working')).toBe('resolved');
-    expect(alertFor(undefined, 'error')).toBe('error');
   });
 
   it('пустой офис объясняет, что делать', () => {

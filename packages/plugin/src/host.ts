@@ -23,12 +23,13 @@ import {
   hasTmux,
   newSession,
   readRegistry,
+  refreshedSession,
   relaunchSession,
   removeSession,
   sessionAlive,
   sessionCommand,
   startSession,
-  statuslineSettings,
+  autoCompactWindow,
   stopSession,
   upsertSession,
   type ManagedSession,
@@ -54,6 +55,8 @@ interface HostFile {
   folders?: Record<string, string>;
   /** Явный список файлов настроек; иначе — все ~/.dis-hive/*.json с hubUrl и token. */
   configs?: string[];
+  /** Порог автосжатия контекста Claude, токены (не меньше 100000); по умолчанию 400000. */
+  autoCompact?: number;
 }
 
 interface ProjectLink {
@@ -171,10 +174,13 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       },
     });
 
-  const settings = statuslineSettings(self);
-  /** Старые записи реестра — без строки состояния: добавляем при перезапуске. */
+  const autoCompact = () => autoCompactWindow(readHostFile().autoCompact);
+  const configured = readHostFile().autoCompact;
+  if (configured !== undefined && autoCompact() !== configured)
+    log(`host.json: autoCompact ${String(configured)} не подходит (целое от 100000), беру 400000`);
+  /** Настройки запуска (строка состояния, хук после сжатия, порог) — свежие и у старых записей реестра. */
   const withSettings = (dep: ManagedSession): ManagedSession =>
-    dep.harness === 'codex' || dep.settings ? dep : { ...dep, settings };
+    refreshedSession(dep, self, autoCompact());
 
   let usageKey = '';
   const reportUsage = (force = false) => {
@@ -196,7 +202,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const screenOf = (dep: ManagedSession) => {
     try {
       const screen = cleanScreen(
-        execFileSync('tmux', ['capture-pane', '-p', '-t', `=${dep.session}:`], {
+        // История выше экрана: длинная команда в диалоге не должна упираться в верх окна.
+        execFileSync('tmux', ['capture-pane', '-p', '-J', '-S', '-100', '-t', `=${dep.session}:`], {
           encoding: 'utf8',
           timeout: 5000,
           stdio: ['ignore', 'pipe', 'ignore'],
@@ -289,8 +296,14 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     const existing = find(link, req.name);
     if (existing) {
       if (sessionAlive(existing.session)) throw new Error(`${req.name} уже запущен`);
-      upsertSession({ ...existing, stopped: false });
-      relaunchSession(withSettings(existing), self, log);
+      // Новая вводная (отдел взяли на следующую задачу) заменяет прежнюю в памятке после сжатия.
+      const next = withSettings({
+        ...existing,
+        stopped: false,
+        ...(req.task ? { brief: req.task } : {}),
+      });
+      upsertSession(next);
+      relaunchSession(next, self, log);
       return `${req.name} снова запущен (тот же разговор)`;
     }
     const cwd = req.cwd ? resolve(req.cwd.replace(/^~(?=\/|$)/, homedir())) : folderOf(link);
@@ -314,10 +327,17 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       ...(req.harness === 'claude' && !folderHasDisHive(cwd)
         ? { mcpConfig: mcpConfigFor(link.config) }
         : {}),
-      ...(req.harness === 'claude' ? { settings } : {}),
+      ...(req.lead ? { lead: true } : {}),
+      ...(req.task ? { brief: req.task } : {}),
+      autoCompact: autoCompact(),
     });
-    upsertSession(dep);
-    startSession(dep, sessionCommand(dep, { kind: 'new' }, prompt(req, link.project), self), log);
+    const fresh = withSettings(dep);
+    upsertSession(fresh);
+    startSession(
+      fresh,
+      sessionCommand(fresh, { kind: 'new' }, prompt(req, link.project), self),
+      log,
+    );
     log(
       `${link.project}/${req.name}: запущен (${req.harness}${req.model ? ` ${req.model}` : ''}) в ${cwd}`,
     );
@@ -340,8 +360,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       if (msg.action === 'launch') text = launch(link, msg.target ?? '{}');
       else if (!dep) throw new Error(`сессии ${msg.target ?? msg.agent} нет у сервиса запуска`);
       else if (msg.action === 'restart') {
-        upsertSession({ ...dep, stopped: false });
-        relaunchSession(withSettings(dep), self, log);
+        const next = withSettings({ ...dep, stopped: false });
+        upsertSession(next);
+        relaunchSession(next, self, log);
         text = `${dep.name} перезапускается (тот же разговор)`;
       } else if (msg.action === 'shutdown') {
         stopSession(dep);
@@ -353,12 +374,12 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         text = 'ответ отправлен';
       } else if (msg.action === 'effort') {
         const level = effortSchema.parse(msg.target);
-        const next = { ...dep, effort: level };
+        const next = withSettings({ ...dep, effort: level });
         upsertSession(next);
         // Не /effort в терминале: Claude сохраняет его дефолтом модели в настройках владельца.
         // Перезапуск с --effort продолжает тот же разговор и настройки не трогает.
         if (sessionAlive(dep.session)) {
-          relaunchSession(withSettings(next), self, log);
+          relaunchSession(next, self, log);
           text = `эффорт ${level}: перезапускаю (тот же разговор)`;
         } else text = `эффорт ${level} — со следующего запуска`;
       } else if (msg.action === 'forget') {
@@ -381,7 +402,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     for (const dep of readRegistry()) {
       if (dep.project !== link.project || dep.stopped || sessionAlive(dep.session)) continue;
       try {
-        relaunchSession(withSettings(dep), self, log);
+        const next = withSettings(dep);
+        upsertSession(next);
+        relaunchSession(next, self, log);
         log(`${dep.project}/${dep.name}: поднят после перезапуска`);
       } catch (error) {
         log(`${dep.project}/${dep.name}: не поднялся — ${String(error)}`);

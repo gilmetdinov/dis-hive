@@ -30,6 +30,10 @@
       "types": "./dist/sessions.d.ts",
       "default": "./dist/sessions.js"
     },
+    "./recap": {
+      "types": "./dist/recap.d.ts",
+      "default": "./dist/recap.js"
+    },
     "./usage": {
       "types": "./dist/usage.d.ts",
       "default": "./dist/usage.js"

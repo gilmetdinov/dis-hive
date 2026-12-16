@@ -27,19 +27,23 @@ import {
   ownTerminal,
   pressKey,
   readScreen,
+  screenCompacting,
   screenDialog,
   typeLine,
 } from 'hive-server/terminal';
+import { clearTask, recapHook, trackTask } from 'hive-server/recap';
 import { runHost } from './host.js';
 import { readCodexUsage, recordClaudeStatusline, statuslineText } from 'hive-server/usage';
 import {
   hasTmux,
   readRegistry,
+  refreshedSession,
   relaunchSession,
   removeSession,
   sessionAlive,
   sessionName,
   upsertSession,
+  RECAP_FLAG,
   type ManagedSession,
   claudeProjectDir,
 } from 'hive-server/sessions';
@@ -186,6 +190,36 @@ function replyHint(): string {
 
 export const departmentSession = sessionName;
 
+/** Ключ памятки после сжатия: id разговора Claude, который задал сервис запуска. */
+const RECAP_KEY = process.env['DISHIVE_SESSION_ID'];
+
+/** Поручение запоминаем на диск: после сжатия контекста хук напомнит о нём агенту. */
+function rememberTask(msg: DeliveredMessage): void {
+  if (!RECAP_KEY || msg.kind === 'note') return;
+  try {
+    trackTask(RECAP_KEY, {
+      id: msg.id,
+      from: msg.author,
+      kind: msg.kind,
+      channel: msg.channel,
+      text: msg.text.slice(0, 800),
+      at: Date.now(),
+    });
+  } catch (error) {
+    log(`поручение не записано: ${String(error)}`);
+  }
+}
+
+/** Агент ответил на поручение (reply_to) или написал его автору — оно больше не висит. */
+function settleTask(match: { id?: string; from?: string }): void {
+  if (!RECAP_KEY) return;
+  try {
+    clearTask(RECAP_KEY, match);
+  } catch (error) {
+    log(`поручение не снято: ${String(error)}`);
+  }
+}
+
 function pushInbox(text: string, meta: Record<string, string>): void {
   inbox.push(text);
   if (inbox.length > 200) inbox.shift();
@@ -297,6 +331,7 @@ function onServer(msg: ServerMessage): void {
       return;
     case 'deliver': {
       const delivered = msg.msg;
+      if (delivered.kind !== 'note') rememberTask(delivered);
       const meta = { from: delivered.author, msg_id: delivered.id, kind: delivered.kind };
       if (!delivered.attachments?.length) {
         pushInbox(formatDelivered(delivered), meta);
@@ -463,8 +498,10 @@ function restartDepartment(name: string): string {
 }
 
 function relaunch(dep: ManagedSession): void {
-  if (dep.stopped) upsertSession({ ...dep, stopped: false });
-  relaunchSession(dep, selfServer(), log);
+  // Настройки запуска (хук после сжатия, порог) обновляем у старых записей реестра.
+  const next = refreshedSession({ ...dep, stopped: false }, selfServer());
+  upsertSession(next);
+  relaunchSession(next, selfServer(), log);
   log(`отдел ${dep.name} перезапущен (${dep.session})`);
 }
 
@@ -570,11 +607,14 @@ function computeStatus(): Json {
   }
   if (term) {
     try {
-      const dialog = screenDialog(readScreen(term, 30));
+      const screen = readScreen(term, 120);
+      const dialog = screenDialog(screen);
       if (dialog) {
         status['state'] = 'waiting';
         status['reason'] = dialog.reason.slice(0, 300);
         status['dialog'] = { question: dialog.question, options: dialog.options };
+      } else if (screenCompacting(screen)) {
+        status['state'] = 'compacting';
       }
     } catch {
       // экран не прочитался — статус по транскрипту
@@ -977,6 +1017,7 @@ async function callTool(name: string, args: Json): Promise<Json> {
         if (files.length > 0) payload['files'] = files;
         if (!payload['text'] && files.length === 0) return text('пустое сообщение', true);
         const ack = await sendHub(payload);
+        if (ack.ok && args['reply_to']) settleTask({ id: String(args['reply_to']) });
         return ack.ok ? text('опубликовано') : text(ack.error ?? 'ошибка', true);
       }
       case 'ask_user': {
@@ -1000,6 +1041,7 @@ async function callTool(name: string, args: Json): Promise<Json> {
           to: String(args['to'] ?? ''),
           text: String(args['text'] ?? ''),
         });
+        if (ack.ok) settleTask({ from: String(args['to'] ?? '') });
         return ack.ok
           ? text(ack.error ? `отправлено (${ack.error})` : 'доставлено')
           : text(ack.error ?? 'ошибка', true);
@@ -1367,6 +1409,25 @@ function statusline(): void {
   });
 }
 
+/**
+ * `--recap`: хук SessionStart после сжатия контекста (подключён через `--settings`, см. recap.ts).
+ * Печатает агенту памятку; при любой ошибке молча выходит с кодом 0, чтобы не сломать сессию.
+ */
+function recap(): void {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (chunk: string) => (raw += chunk));
+  setTimeout(() => process.exit(0), 8_000).unref();
+  process.stdin.on('end', () => {
+    try {
+      process.stdout.write(recapHook(raw, process.env));
+    } catch {
+      // памятка не обязательна
+    }
+    process.exit(0);
+  });
+}
+
 function setup(argv: string[]): void {
   const [url, token] = argv;
   const flag = (name: string) => {
@@ -1443,6 +1504,7 @@ if (!process.env['VITEST']) {
     // Подождать стартовые экраны dev-канала (их подтверждает confirmDevChannel), потом выйти.
     setTimeout(() => process.exit(0), 45_000);
   } else if (process.argv[2] === '--statusline') statusline();
+  else if (process.argv[2] === RECAP_FLAG) recap();
   else if (process.argv[2] === '--host')
     runHost(selfServer(), (text) => console.log(`${new Date().toISOString()} ${text}`));
   else main();

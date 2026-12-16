@@ -139,10 +139,9 @@ export function parseActivity(lines: string[]): AgentActivity {
     } catch {
       continue;
     }
-    if (entry.type !== 'assistant' && entry.type !== 'user') {
-      if (entry.type === 'system' && /compact/i.test(line)) state = 'compacting';
-      continue;
-    }
+    // Сжатие по журналу не определить: `compact_boundary` пишется ПОСЛЕ него. Идущее сжатие —
+    // по экрану терминала (`screenCompacting`).
+    if (entry.type !== 'assistant' && entry.type !== 'user') continue;
     if (entry.timestamp) lastAt = entry.timestamp;
     if (entry.isSidechain) continue;
     const content = blocks(entry.message?.content);

@@ -1,0 +1,225 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { clearTask, readPending, recapHook, recapText, redact, trackTask } from '../src/recap';
+import {
+  AUTOCOMPACT_DEFAULT,
+  agentSettings,
+  autoCompactWindow,
+  codexCompactLimit,
+  newSession,
+  refreshedSession,
+  sessionCommand,
+  writeRegistry,
+  type ManagedSession,
+} from '../src/sessions';
+
+const self = { command: '/usr/bin/node', args: ["/opt/it's/dis-hive-mcp.mjs"] };
+
+const dep = (patch: Partial<ManagedSession> = {}): ManagedSession => ({
+  ...newSession({
+    project: 'demo',
+    name: 'combat-1',
+    role: 'combat',
+    dept: 'combat',
+    model: 'sonnet',
+    cwd: '/tmp/x',
+    env: { DISHIVE_AGENT: 'combat-1', DISHIVE_TOKEN: 'super-secret-token-value' },
+    brief: 'Сделай боёвку: удар, блок, перекат.',
+  }),
+  ...patch,
+});
+
+describe('порог автосжатия', () => {
+  it('по умолчанию 400000, свой — только целый от 100000', () => {
+    expect(autoCompactWindow(undefined)).toBe(AUTOCOMPACT_DEFAULT);
+    expect(autoCompactWindow(250_000)).toBe(250_000);
+    expect(autoCompactWindow(99_999)).toBe(AUTOCOMPACT_DEFAULT);
+    expect(autoCompactWindow('300000')).toBe(AUTOCOMPACT_DEFAULT);
+    expect(autoCompactWindow(1.5e5 + 0.5)).toBe(AUTOCOMPACT_DEFAULT);
+  });
+
+  it('команда Claude несёт --autocompact для нового запуска и для resume', () => {
+    for (const mode of [{ kind: 'new' }, { kind: 'resume' }] as const) {
+      const cmd = sessionCommand(dep(), mode, 'привет');
+      expect(cmd[cmd.indexOf('--autocompact') + 1]).toBe('400000');
+    }
+    const own = sessionCommand(dep({ autoCompact: 250_000 }), { kind: 'resume' }, 'привет');
+    expect(own[own.indexOf('--autocompact') + 1]).toBe('250000');
+    expect(own.at(-1)).toBe('привет');
+  });
+
+  it('Codex: порог передаём, только если он ниже порога модели', () => {
+    const home = mkdtempSync(join(tmpdir(), 'dh-codex-'));
+    mkdirSync(join(home, '.codex'));
+    writeFileSync(
+      join(home, '.codex', 'models_cache.json'),
+      JSON.stringify({ models: [{ slug: 'gpt-x', context_window: 272_000 }] }),
+    );
+    writeFileSync(join(home, '.codex', 'config.toml'), 'model = "gpt-x"\n');
+    const codex = (patch: Partial<ManagedSession>) =>
+      dep({ harness: 'codex', model: 'gpt-x', ...patch });
+    expect(codexCompactLimit(codex({}), home)).toBeUndefined();
+    expect(codexCompactLimit(codex({ autoCompact: 200_000 }), home)).toBe(200_000);
+    expect(codexCompactLimit(codex({ model: '', autoCompact: 150_000 }), home)).toBe(150_000);
+    expect(codexCompactLimit(codex({ model: 'unknown', autoCompact: 150_000 }), home)).toBe(
+      undefined,
+    );
+  });
+});
+
+describe('--settings сессии', () => {
+  it('строка состояния и хук SessionStart с matcher compact', () => {
+    const settings = JSON.parse(agentSettings(self)) as {
+      statusLine: { command: string };
+      hooks: {
+        SessionStart: Array<{ matcher: string; hooks: Array<{ type: string; command: string }> }>;
+      };
+    };
+    expect(settings.statusLine.command).toContain('--statusline');
+    const [group] = settings.hooks.SessionStart;
+    expect(group?.matcher).toBe('compact');
+    expect(group?.hooks[0]?.type).toBe('command');
+    expect(group?.hooks[0]?.command).toBe(
+      `'/usr/bin/node' '/opt/it'\\''s/dis-hive-mcp.mjs' '--recap'`,
+    );
+  });
+
+  it('старой записи при перезапуске возвращаются настройки и порог; Codex без них', () => {
+    const old = dep({ settings: '{"statusLine":{}}' });
+    const next = refreshedSession(old, self, 300_000);
+    expect(next.settings).toBe(agentSettings(self));
+    expect(next.autoCompact).toBe(300_000);
+    expect(refreshedSession(dep({ harness: 'codex' }), self).settings).toBeUndefined();
+  });
+});
+
+describe('памятка после сжатия', () => {
+  it('сотрудник отдела: имя, проект, роль, вводная, куда отвечать', () => {
+    const text = recapText(dep(), []);
+    expect(text).toContain('«combat-1» проекта demo');
+    expect(text).toContain('сотрудник отдела «combat»');
+    expect(text).toContain('Сделай боёвку: удар, блок, перекат.');
+    expect(text).toContain('mcp__dis-hive__discord_post');
+    expect(text).toContain('Неотвеченных поручений плагин не помнит.');
+  });
+
+  it('лид и канал плагина', () => {
+    const lead = dep({ name: 'lead', role: 'lead', dept: undefined, lead: true, brief: undefined });
+    delete (lead as { dept?: string }).dept;
+    const text = recapText({ ...lead, channel: 'plugin:dis-hive@dis-hive' }, []);
+    expect(text).toContain('главный агент (лид)');
+    expect(text).toContain('mcp__plugin_dis-hive_dis-hive__discord_post');
+    expect(text).toContain('Исходной задачи при запуске не было');
+  });
+
+  it('запись старого формата без lead: роль lead без отдела — лид', () => {
+    const old = dep({ role: 'lead' });
+    delete (old as { dept?: string }).dept;
+    expect(recapText(old, [])).toContain('главный агент (лид)');
+  });
+
+  it('токены и секреты не попадают в памятку', () => {
+    const text = recapText(
+      dep({
+        brief:
+          'Ключ ghp_abcdefghijklmnopqrstuvwxyz0123 и DISHIVE_TOKEN=abc123secret, Bearer abcdefghijklmnop12345',
+      }),
+      [
+        {
+          id: '1',
+          from: 'owner',
+          kind: 'human',
+          channel: 'dev',
+          text: 'password: hunter2hunter2',
+          at: 1,
+        },
+      ],
+    );
+    expect(text).not.toContain('ghp_abc');
+    expect(text).not.toContain('abc123secret');
+    expect(text).not.toContain('hunter2');
+    expect(text).not.toContain('super-secret-token-value');
+    expect(redact('обычный текст про token budget')).toBe('обычный текст про token budget');
+  });
+
+  it('поручения: ведутся, снимаются ответом и сообщением автору', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dh-pending-'));
+    const task = (id: string, from: string) => ({
+      id,
+      from,
+      kind: 'human' as const,
+      channel: 'dev',
+      text: `задача ${id}`,
+      at: 1,
+    });
+    trackTask('s1', task('a', 'owner'), dir);
+    trackTask('s1', task('b', 'lead'), dir);
+    trackTask('s2', task('c', 'owner'), dir);
+    expect(readPending('s1', dir).map((t) => t.id)).toEqual(['a', 'b']);
+    clearTask('s1', { id: 'a' }, dir);
+    expect(readPending('s1', dir).map((t) => t.id)).toEqual(['b']);
+    clearTask('s1', { from: 'lead' }, dir);
+    expect(readPending('s1', dir)).toEqual([]);
+    expect(readPending('s2', dir)).toHaveLength(1);
+    for (let n = 0; n < 8; n += 1) trackTask('s3', task(`t${n}`, 'owner'), dir);
+    expect(readPending('s3', dir)).toHaveLength(5);
+    expect(recapText(dep(), readPending('s2', dir))).toContain('id c, #dev: задача c');
+  });
+});
+
+describe('хук --recap', () => {
+  const setup = () => {
+    const root = mkdtempSync(join(tmpdir(), 'dh-recap-'));
+    const registry = join(root, 'departments.json');
+    const mine = dep({ sessionId: 'sid-1' });
+    writeRegistry([mine, dep({ name: 'other', sessionId: 'sid-2', brief: 'чужое' })], registry);
+    return { root, registry };
+  };
+  const context = (out: string) =>
+    (
+      JSON.parse(out) as {
+        hookSpecificOutput: { hookEventName: string; additionalContext: string };
+      }
+    ).hookSpecificOutput;
+
+  it('находит свою сессию по DISHIVE_SESSION_ID и отдаёт additionalContext', () => {
+    const { root, registry } = setup();
+    trackTask(
+      'sid-1',
+      { id: '77', from: 'owner', kind: 'human', channel: 'dev', text: 'почини перекат', at: 1 },
+      join(root, 'pending'),
+    );
+    const out = context(
+      recapHook(
+        '{"source":"compact"}',
+        { DISHIVE_SESSION_ID: 'sid-1' },
+        registry,
+        join(root, 'pending'),
+      ),
+    );
+    expect(out.hookEventName).toBe('SessionStart');
+    expect(out.additionalContext).toContain('Сделай боёвку');
+    expect(out.additionalContext).not.toContain('чужое');
+    expect(out.additionalContext).toContain('почини перекат');
+  });
+
+  it('без DISHIVE_SESSION_ID — по session_id события, затем по имени агента', () => {
+    const { root, registry } = setup();
+    const pending = join(root, 'pending');
+    expect(
+      context(recapHook('{"session_id":"sid-2"}', {}, registry, pending)).additionalContext,
+    ).toContain('чужое');
+    expect(
+      context(recapHook('не json', { DISHIVE_AGENT: 'other' }, registry, pending))
+        .additionalContext,
+    ).toContain('чужое');
+  });
+
+  it('неизвестная сессия и пустой реестр — пустой вывод, без ошибок', () => {
+    const { root, registry } = setup();
+    expect(recapHook('{}', { DISHIVE_SESSION_ID: 'нет' }, registry, root)).toBe('');
+    expect(recapHook('', {}, join(root, 'нет.json'), root)).toBe('');
+  });
+});

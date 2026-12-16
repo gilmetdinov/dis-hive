@@ -347,14 +347,3 @@ export function detailsText(agents: OfficeAgent[], now: number): string {
   }
   return out.join('\n');
 }
-
-/** Тревога при смене состояния: ждёт ввода, упал. `undefined` — не тревожим. */
-export function alertFor(
-  before: AgentState | undefined,
-  after: AgentState,
-): 'waiting' | 'error' | 'resolved' | undefined {
-  if (after === 'waiting' && before !== 'waiting') return 'waiting';
-  if (after === 'error' && before !== 'error') return 'error';
-  if ((before === 'waiting' || before === 'error') && after !== before) return 'resolved';
-  return undefined;
-}

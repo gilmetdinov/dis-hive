@@ -130,40 +130,159 @@ function cursorMenu(
   return options.length >= 2 ? { first, options } : undefined;
 }
 
+/** Вопрос в карточке Discord: не длиннее предела обмена (`dialogSchema`). */
+export const DIALOG_QUESTION_MAX = 1500;
+
 /**
- * Диалог внизу экрана: строки вариантов и несколько строк вопроса над ними.
- * Без нумерованных вариантов — только причина (Enter/Esc).
+ * Сократить текст до `max` знаков, оставив начало и конец: в хвосте обычно конец команды и сам
+ * вопрос. Обрезка помечена («пропущено N симв.»), режем по границам строк, где это недалеко.
+ */
+export function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const reserve = `\n… пропущено ${text.length} симв. …\n`.length;
+  const room = Math.max(0, max - reserve);
+  const headLen = Math.floor(room * 0.4);
+  const tailLen = room - headLen;
+  let head = text.slice(0, headLen);
+  let tail = tailLen > 0 ? text.slice(text.length - tailLen) : '';
+  const cut = head.lastIndexOf('\n');
+  if (cut > headLen / 2) head = head.slice(0, cut);
+  const nl = tail.indexOf('\n');
+  if (nl >= 0 && nl < tailLen / 2) tail = tail.slice(nl + 1);
+  return `${head}\n… пропущено ${text.length - head.length - tail.length} симв. …\n${tail}`;
+}
+
+/** Верх диалога: угол рамки или сплошная линия на всю ширину (пунктир ╌ — внутри диалога). */
+const DIALOG_TOP = /^\s*[╭┌]|^\s*[─━]{10,}\s*$/;
+/** Строка только из рамок и линий. */
+const RULE_ONLY = /^[\s─━╌┄┈═╭╮╰╯│┃├┤┌┐└┘]+$/;
+/** Тикающее предупреждение Claude Code: «…will automatically block this request in 1:25…». */
+const BLOCK_NOTICE = /will automatically (?:block|deny|reject|cancel)\b/i;
+/** Codex без рамки начинает диалог вопросом «Would you like to run the following command?». */
+const CODEX_ASK = /^\s*Would you like to .*\bfollowing\b/i;
+/** Диалог без рамки и без вопроса-начала: сколько непустых строк над вариантами берём. */
+const NO_FRAME_LINES = 14;
+
+/** Строки диалога от его начала до первого варианта: без рамок, линий и тикающего отсчёта. */
+function dialogQuestion(raw: string[], first: number): string {
+  let from = -1;
+  for (let i = first - 1; i >= 0; i -= 1)
+    if (DIALOG_TOP.test(raw[i] ?? '')) {
+      from = i + 1;
+      break;
+    }
+  if (from < 0)
+    for (let i = first - 1; i >= 0; i -= 1)
+      if (CODEX_ASK.test(raw[i] ?? '')) {
+        from = i;
+        break;
+      }
+  if (from < 0) {
+    from = first;
+    for (let seen = 0; from > 0 && seen < NO_FRAME_LINES; from -= 1)
+      if ((raw[from - 1] ?? '').trim() !== '') seen += 1;
+  }
+  const lines: string[] = [];
+  for (const line of raw.slice(from, first)) {
+    const text = /^\s*[│┃]/.test(line)
+      ? line.replace(/^\s*[│┃] ?/, '').replace(/\s*[│┃]\s*$/, '')
+      : line;
+    if (BLOCK_NOTICE.test(text) || (text.trim() !== '' && RULE_ONLY.test(text))) continue;
+    if (text.trim() === '' && (lines.length === 0 || lines[lines.length - 1] === '')) continue;
+    lines.push(text.trimEnd());
+  }
+  while (lines[lines.length - 1] === '') lines.pop();
+  const indent = Math.min(
+    ...lines.filter((l) => l !== '').map((l) => /^ */.exec(l)?.[0].length ?? 0),
+  );
+  const cut = Number.isFinite(indent) ? indent : 0;
+  return clipMiddle(lines.map((l) => l.slice(cut)).join('\n'), DIALOG_QUESTION_MAX);
+}
+
+/**
+ * Диалог внизу экрана: строки вариантов и весь вопрос над ними — от верха диалога (рамка или
+ * линия), а не последние строки. Без нумерованных вариантов — только причина (Enter/Esc).
  */
 export function screenDialog(screen: string): ScreenDialog | undefined {
   const reason = screenWaits(screen);
   if (!reason) return undefined;
-  const lines = screen
-    .split('\n')
-    .slice(-24)
-    .map((line) => line.replace(BOX, ''));
+  const raw = screen.split('\n');
+  const base = Math.max(0, raw.length - 24);
+  const lines = raw.slice(base).map((line) => line.replace(BOX, ''));
   const options: ScreenDialog['options'] = [];
   let first = -1;
   lines.forEach((line, i) => {
     const m = OPTION.exec(line);
-    if (!m?.[1] || !m[2] || options.some((o) => o.key === m[1])) return;
+    if (!m?.[1] || !m[2]) return;
+    // «1.» в тексте команды выше не в счёт: варианты — последний ряд, начатый с единицы.
+    if (m[1] === '1' && options.length > 0) {
+      options.length = 0;
+      first = -1;
+    }
+    if (options.some((o) => o.key === m[1])) return;
     if (first < 0) first = i;
     options.push({ key: m[1], label: m[2].trim() });
   });
   if (options.length === 0) {
-    const menu = cursorMenu(screen.split('\n').slice(-24));
-    if (menu) {
-      const question = lines
-        .slice(0, menu.first)
-        .filter((l) => l.trim() !== '')
-        .slice(-6)
-        .join('\n')
-        .slice(-1500);
-      return { reason, question, options: menu.options };
-    }
+    const menu = cursorMenu(raw.slice(base));
+    if (menu)
+      return { reason, question: dialogQuestion(raw, base + menu.first), options: menu.options };
   }
-  const above = (first >= 0 ? lines.slice(0, first) : lines).filter((l) => l.trim() !== '');
-  const question = above.slice(-6).join('\n').slice(-1500);
-  return { reason, question, options: options.slice(0, 6) };
+  return {
+    reason,
+    question: dialogQuestion(raw, first >= 0 ? base + first : raw.length),
+    options: options.slice(0, 6),
+  };
+}
+
+const TIMER =
+  '(?:\\d{1,2}:\\d{2}(?::\\d{2})?|\\d+\\s*h(?:\\s*\\d+\\s*m)?(?:\\s*\\d+\\s*s)?|\\d+\\s*m(?:in)?(?:\\s*\\d+\\s*s)?|\\d+\\s*s(?:ec)?)';
+const TIMER_AFTER_WORD = new RegExp(
+  `\\b(in|for|after|within|remaining|left|elapsed|since)\\s+${TIMER}(?![\\p{L}\\p{N}:])`,
+  'giu',
+);
+const TIMER_BEFORE_WORD = new RegExp(`${TIMER}\\s+(?:left|remaining|elapsed|ago)\\b`, 'giu');
+const SPINNER = /^\s*[✻✽✶✳✢✦◐◓◑◒⠀-⣿]+\s*/u;
+
+/**
+ * Вопрос без того, что тикает: отсчёт («in 1:25», «in 12s», «1m 5s left»), скобки после «…» у
+ * спиннера и значок спиннера. Остальные цифры остаются: `kill 1234` и `kill 5678` — разные
+ * вопросы.
+ */
+function stableQuestion(question: string): string {
+  return question
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(SPINNER, '')
+        .replace(/(…|\.\.\.)\s*\([^)\n]*\)/g, '$1')
+        .replace(TIMER_AFTER_WORD, '$1 ⏱')
+        .replace(TIMER_BEFORE_WORD, '⏱')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    )
+    .filter((line) => line !== '')
+    .join('\n');
+}
+
+/**
+ * Ключ вопроса: один и тот же вопрос с теми же вариантами — один ключ, что бы ни тикало на
+ * экране. По нему решаем, нужна ли новая карточка.
+ */
+export function dialogKey(dialog: Pick<ScreenDialog, 'question' | 'options'>): string {
+  const options = dialog.options.map((o) => `${o.key}:${o.label}`).join('|');
+  return `${stableQuestion(dialog.question)}\n--\n${options}`;
+}
+
+/** Идёт сжатие разговора: строка «Compacting conversation…» в нижних строках экрана. */
+export function screenCompacting(screen: string): boolean {
+  const tail = screen
+    .split('\n')
+    .filter((line) => line.trim().length > 0)
+    .slice(-8);
+  return tail.some((line) =>
+    /^\s*[^\p{L}\p{N}\s]{1,2}\s+compacting|compacting conversation/iu.test(line),
+  );
 }
 
 /**
