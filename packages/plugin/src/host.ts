@@ -16,6 +16,7 @@ import { cleanInbox } from 'hive-server/attachments';
 import { hubUrlProblem } from 'hive-server/hub-url';
 import { EXIT_CONFIG, describeError, installProcessGuards } from 'hive-server/process-guard';
 import { closeDepartment } from './closing.js';
+import { installClaudeSkills, installCodexSkills } from './skills.js';
 import {
   readClaudeUsage,
   readCodexUsage,
@@ -229,9 +230,27 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const configured = readHostFile().autoCompact;
   if (configured !== undefined && autoCompact() !== configured)
     log(`host.json: autoCompact ${String(configured)} не подходит (целое от 100000), беру 400000`);
-  /** Настройки запуска (строка состояния, хук после сжатия, порог) — свежие и у старых записей реестра. */
-  const withSettings = (dep: ManagedSession): ManagedSession =>
-    refreshedSession(dep, self, autoCompact());
+  /** Скиллы dis-hive для сессий Claude: плагин только со скиллами, обновляется при каждом старте. */
+  let skillsDir: string | undefined;
+  try {
+    skillsDir = installClaudeSkills(join(DIR, 'agent-skills'));
+    if (!skillsDir) log('скиллы dis-hive не найдены рядом с сервером: сессии запустятся без них');
+  } catch (error) {
+    log(`скиллы dis-hive не установлены: ${JSON.stringify(describeError(error))}`);
+  }
+  /** Codex берёт скиллы из папки пользователя: обновить её перед запуском сессии Codex. */
+  const codexSkills = () => {
+    try {
+      if (!installCodexSkills()) log('скиллы dis-hive не найдены рядом с сервером: Codex без них');
+    } catch (error) {
+      log(`скиллы dis-hive для Codex не установлены: ${JSON.stringify(describeError(error))}`);
+    }
+  };
+  /** Настройки запуска (строка состояния, хук после сжатия, порог, скиллы) — свежие и у старых записей реестра. */
+  const withSettings = (dep: ManagedSession): ManagedSession => {
+    if (dep.harness === 'codex') codexSkills();
+    return refreshedSession(dep, self, autoCompact(), skillsDir);
+  };
 
   let usageKey = '';
   const reportUsage = (force = false) => {

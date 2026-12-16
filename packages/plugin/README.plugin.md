@@ -93,11 +93,15 @@ Without this flag the plugin works too, but like in Codex — through `wait_for_
 | `discord_post`                         | answer in Discord (into the task thread by default); `files` attaches files |
 | `ask_user`                             | question to the agent's owner with buttons in the decisions channel         |
 | `send_to_agent`                        | message to another agent of the project (visible in Discord)                |
-| `list_agents`                          | who is connected                                                            |
+| `list_agents`                          | who is in the project: department or lead, online, what each is doing now   |
 | `wait_for_messages` / `check_messages` | take the inbox (Codex, Claude without a channel)                            |
 | `send_note`                            | an FYI to another person's agent (information, not a task)                  |
 | `read_history` / `list_threads`        | what other agents did: channel and thread history                           |
 | `dis_hive_status`                      | connection state and the server language                                    |
+
+The plugin also carries the `dishive-department` skill (`skills/`): how departments take work,
+report, hand over a branch and finish. Sessions started from Discord get it automatically (Claude
+through `--plugin-dir`, Codex from `~/.agents/skills`).
 
 Pictures and files posted in Discord are downloaded by the plugin into `%USERPROFILE%\.dis-hive\inbox\`
 and the agent gets the paths — it opens them itself.

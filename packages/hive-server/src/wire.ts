@@ -331,6 +331,14 @@ export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
 
 // ── плагин → Hub ─────────────────────────────────────────────────────────────
 
+/**
+ * Id запроса, на который Hub отвечает `ack`: Hub возвращает его в `ack.id` (и в `error.ackId`).
+ * Hub обрабатывает запросы параллельно, и квитанции приходят не по порядку: без id клиент
+ * сопоставлял их очередью и при параллельных вызовах отдавал инструменту чужой ответ.
+ * Старый клиент id не шлёт — ему квитанции по-прежнему без id, по порядку.
+ */
+const ackIdSchema = z.string().min(1).max(64).optional();
+
 export const clientMessageSchema = z.discriminatedUnion('t', [
   z.object({
     t: z.literal('hello'),
@@ -344,6 +352,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   }),
   z.object({
     t: z.literal('post'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     text: z.string().max(8000),
     /** Discord message id, на который отвечаем (иначе — в последний тред агента). */
@@ -358,6 +367,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   }),
   z.object({
     t: z.literal('ask'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     askId: z.string().min(1).max(64),
     question: z.string().min(1).max(1500),
@@ -365,6 +375,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   }),
   z.object({
     t: z.literal('send'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     to: agentNameSchema,
     text: z.string().min(1).max(8000),
@@ -372,6 +383,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Пометка «к сведению» агенту любого владельца: информация, не задача. */
   z.object({
     t: z.literal('note'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     to: agentNameSchema,
     text: z.string().min(1).max(8000),
@@ -399,6 +411,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Запрос разрешения из сессии (канал Claude): карточка ✅/🛑 владельцу в decisions. */
   z.object({
     t: z.literal('permission'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     requestId: z.string().min(1).max(64),
     tool: z.string().min(1).max(100),
@@ -418,6 +431,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Приёмка: карточка владельцу в «решения» — принять / доработать / отклонить. */
   z.object({
     t: z.literal('review'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     summary: z.string().min(1).max(600),
     links: z.array(z.string().max(300)).max(5).default([]),
@@ -426,6 +440,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Лид предлагает супер-грант: задачу, собранную из разговора с владельцем, и её бюджет. */
   z.object({
     t: z.literal('goal'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     title: z.string().min(1).max(100),
     summary: z.string().min(1).max(1500),
@@ -436,6 +451,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
   /** Заявка лида на грант отдела из бюджета задачи (новый отдел или прибавка). */
   z.object({
     t: z.literal('grant'),
+    ackId: ackIdSchema,
     agent: agentNameSchema,
     name: agentNameSchema,
     pct: z.number().min(0.5).max(100),
@@ -511,6 +527,8 @@ export interface DeliveredMessage {
   /** Отображаемое имя автора: ник Discord или имя агента. */
   author: string;
   authorId: string;
+  /** Письмо агента: кто он в проекте — `lead` или его отдел (для шапки письма). */
+  authorRole?: string;
   text: string;
   channel: string;
   threadId?: string;
@@ -524,6 +542,14 @@ export interface AgentListing {
   harness: Harness;
   role?: string;
   online: boolean;
+  /** Отдел агента (по гранту или по записи сервиса запуска). */
+  dept?: string;
+  /** Лид проекта. */
+  lead?: boolean;
+  /** Состояние по последнему статусу: working, idle, listening, waiting… */
+  state?: AgentState;
+  /** Что делает сейчас (по последнему статусу). */
+  activity?: string;
 }
 
 export interface HistoryMessage {
@@ -593,6 +619,8 @@ export type ServerMessage =
       of: 'post' | 'ask' | 'send' | 'note' | 'permission' | 'review' | 'grant' | 'goal';
       ok: boolean;
       error?: string;
+      /** `ackId` запроса; нет — запрос пришёл без него (старый клиент). */
+      id?: string;
     }
   /** Ответ на запрос с reqId (документ): ссылка или ошибка. */
   | { t: 'reply'; reqId: string; ok: boolean; text?: string; error?: string }
@@ -606,9 +634,23 @@ export type ServerMessage =
       target?: string;
     }
   | { t: 'pong' }
-  | { t: 'error'; message: string; fatal?: boolean };
+  /** Сбой запроса: `ackId`/`reqId` — какого именно (клиент сразу отдаёт ошибку этому вызову). */
+  | { t: 'error'; message: string; fatal?: boolean; ackId?: string; reqId?: string };
 
-export function parseClientMessage(raw: string): ClientMessage | { error: string } {
+/** Чей это запрос: `ackId` или `reqId` из сообщения клиента (даже не прошедшего проверку). */
+export function correlation(data: unknown): { ackId?: string; reqId?: string } {
+  if (typeof data !== 'object' || data === null) return {};
+  const out: { ackId?: string; reqId?: string } = {};
+  for (const key of ['ackId', 'reqId'] as const) {
+    const value = (data as Record<string, unknown>)[key];
+    if (typeof value === 'string' && value.length > 0 && value.length <= 64) out[key] = value;
+  }
+  return out;
+}
+
+export function parseClientMessage(
+  raw: string,
+): ClientMessage | { error: string; ackId?: string; reqId?: string } {
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -616,6 +658,13 @@ export function parseClientMessage(raw: string): ClientMessage | { error: string
     return { error: 'not JSON' };
   }
   const parsed = clientMessageSchema.safeParse(data);
-  if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? 'invalid message' };
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue?.path.join('.');
+    return {
+      error: `invalid message${field ? ` (${field})` : ''}: ${issue?.message ?? 'unknown shape'}`,
+      ...correlation(data),
+    };
+  }
   return parsed.data;
 }

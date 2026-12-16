@@ -18,7 +18,7 @@ import {
 } from 'discord.js';
 import type { ClientMessage } from './wire.js';
 import { checkRef, owns } from './roster.js';
-import { dispatch, send } from './delivery.js';
+import { ack, dispatch, send } from './delivery.js';
 import { audit } from './discord-io.js';
 import { cardBody, closeForGone, explainClosed, markCard } from './card-closing.js';
 import {
@@ -86,7 +86,7 @@ export async function onAsk(
     rememberClosed(ctx, oldKey, { why: 'superseded', agent: agent.name, link: sent.url });
     void markCard(ctx, ref, ctx.t.restore.askedAgainLine(sent.url));
   }
-  send(conn, { t: 'ack', of: 'ask', ok: true });
+  ack(conn, msg, { of: 'ask', ok: true });
 }
 
 export async function onPermission(
@@ -100,14 +100,14 @@ export async function onPermission(
     ref.project === project.id && ref.agent === agent.name && ref.owner === agent.ownerId;
   // Плагин после переподключения заново прислал неотвеченный запрос: карточка уже есть.
   if (openPermissions(ctx).some(([, ref]) => mine(ref) && ref.requestId === msg.requestId)) {
-    send(conn, { t: 'ack', of: 'permission', ok: true });
+    ack(conn, msg, { of: 'permission', ok: true });
     return;
   }
   // Человек уже решил, пока агент был не на связи: вердикт ждёт в ящике — отдать его ещё раз.
   const decided = agent.outbox.find((m) => m.t === 'verdict' && m.requestId === msg.requestId);
   if (decided) {
     send(conn, decided.msg);
-    send(conn, { t: 'ack', of: 'permission', ok: true });
+    ack(conn, msg, { of: 'permission', ok: true });
     return;
   }
   const channel = project.channels.decisions ?? project.channels.work;
@@ -154,7 +154,7 @@ export async function onPermission(
     rememberClosed(ctx, oldKey, { why: 'superseded', agent: agent.name, link: sent.url });
     void markCard(ctx, ref, ctx.t.restore.askedAgainLine(sent.url));
   }
-  send(conn, { t: 'ack', of: 'permission', ok: true });
+  ack(conn, msg, { of: 'permission', ok: true });
 }
 
 /** Отвечает только владелец агента: чужой сессией (и её подпиской) распоряжается он сам. */

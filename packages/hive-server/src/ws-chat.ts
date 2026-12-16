@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { renderCode } from './i18n/index.js';
 import { replyPlace } from './routing.js';
 import type { ClientMessage } from './wire.js';
-import { budgetHold, owns, teams } from './roster.js';
+import { budgetHold, owns, roleOf, teams } from './roster.js';
 import { agentChanged, messageThreadOf } from './volatile.js';
 import { history, mirror, mirrorMail, postAs, threadOfMessage, threads } from './discord-io.js';
 import { voiceThreadOf } from './voice-session.js';
-import { deliver, send } from './delivery.js';
+import { ack, deliver, send } from './delivery.js';
 import { locate } from './access.js';
 import { publishDoc, requestReview } from './docs-review.js';
 import { proposeGoal } from './goals-ui.js';
@@ -55,7 +55,7 @@ export async function onPost(
   const text = tail ? `${said}\n${tail}`.trim() : said;
   const refusal = chatRefusal(agent, text, place.answer);
   if (refusal) {
-    send(conn, { t: 'ack', of: 'post', ok: false, error: refusal });
+    ack(conn, msg, { of: 'post', ok: false, error: refusal });
     return;
   }
   if (place.consume) {
@@ -67,7 +67,7 @@ export async function onPost(
   if (!channel) throw new Error(ctx.t.common.noProjectChannel);
   const threadId = 'threadId' in place ? place.threadId : undefined;
   await postAs(ctx, agent, text, threadId ? { channel, threadId } : { channel }, msg.files);
-  send(conn, { t: 'ack', of: 'post', ok: true });
+  ack(conn, msg, { of: 'post', ok: true });
 }
 
 export async function onSend(
@@ -79,12 +79,18 @@ export async function onSend(
   const from = owns(conn, msg.agent);
   const team = teams(ctx, project).get(msg.to);
   const names = (team ?? [msg.to]).filter((name) => name !== from.name);
+  const missing = names.filter((name) => !project.agents.has(name));
+  if (missing.length > 0) {
+    ack(conn, msg, { of: 'send', ok: false, error: noAgent(missing.join(', ')) });
+    return;
+  }
+  const authorRole = roleOf(ctx, project, from.name);
   const held: string[] = [];
   const offline: string[] = [];
   let sent = 0;
   for (const name of names) {
     const to = project.agents.get(name);
-    if (!to) throw new Error(`there is no agent ${name}`);
+    if (!to) continue;
     const refusal =
       to.ownerId !== from.ownerId && !to.open
         ? `${to.name} is an agent of ${to.ownerName}: only its owner gives it tasks. To share information, use send_note.`
@@ -98,6 +104,7 @@ export async function onSend(
       kind: 'agent',
       author: from.name,
       authorId: from.ownerId,
+      ...(authorRole ? { authorRole } : {}),
       text: team ? `(to the whole department ${msg.to}) ${msg.text}` : msg.text,
       channel: 'bus',
     });
@@ -105,21 +112,23 @@ export async function onSend(
     if (!delivered) offline.push(name);
   }
   if (sent === 0) {
-    send(conn, {
-      t: 'ack',
+    ack(conn, msg, {
       of: 'send',
       ok: false,
       error: held[0] ?? `there is nobody in department ${msg.to} except you`,
     });
     return;
   }
-  await mirrorMail(ctx, project, from, names, msg.to, msg.text);
-  send(conn, {
-    t: 'ack',
+  // Письмо уже у адресатов: квитанция сразу. Копия в Discord может ждать его лимитов
+  // десятки секунд — отправитель не должен считать письмо потерянным и слать его снова.
+  ack(conn, msg, {
     of: 'send',
     ok: true,
     ...(offline.length > 0 ? { error: `offline, queued: ${offline.join(', ')}` } : {}),
   });
+  void mirrorMail(ctx, project, from, names, msg.to, msg.text).catch((error: unknown) =>
+    ctx.log('mirror_error', { agent: from.name, error: String(error) }),
+  );
 }
 
 export async function onNote(
@@ -130,7 +139,10 @@ export async function onNote(
   const project = conn.project;
   const from = owns(conn, msg.agent);
   const to = project.agents.get(msg.to);
-  if (!to) throw new Error(`there is no agent ${msg.to}`);
+  if (!to) {
+    ack(conn, msg, { of: 'note', ok: false, error: noAgent(msg.to) });
+    return;
+  }
   const delivered = deliver(to, {
     id: `note-${randomUUID()}`,
     kind: 'note',
@@ -139,13 +151,19 @@ export async function onNote(
     text: msg.text,
     channel: 'note',
   });
-  await mirror(ctx, from, ctx.t.docs.mirrorNote(to.name, msg.text));
-  send(conn, {
-    t: 'ack',
+  ack(conn, msg, {
     of: 'note',
     ok: true,
     ...(delivered ? {} : { error: 'the addressee is offline, queued' }),
   });
+  await mirror(ctx, from, ctx.t.docs.mirrorNote(to.name, msg.text)).catch((error: unknown) =>
+    ctx.log('mirror_error', { agent: from.name, error: String(error) }),
+  );
+}
+
+/** Нет такого агента: что делать дальше — в самом тексте. */
+function noAgent(name: string): string {
+  return `there is no agent ${name}: call list_agents for the exact names (a department name reaches all its members)`;
 }
 
 export async function onHistory(
@@ -238,7 +256,7 @@ export async function onReview(
   const project = conn.project;
   const agent = owns(conn, msg.agent);
   await requestReview(ctx, project, agent, msg);
-  send(conn, { t: 'ack', of: 'review', ok: true });
+  ack(conn, msg, { of: 'review', ok: true });
 }
 
 export async function onGoal(
@@ -249,10 +267,7 @@ export async function onGoal(
   const project = conn.project;
   const agent = owns(conn, msg.agent);
   const error = await proposeGoal(ctx, project, agent, msg);
-  send(
-    conn,
-    error ? { t: 'ack', of: 'goal', ok: false, error } : { t: 'ack', of: 'goal', ok: true },
-  );
+  ack(conn, msg, error ? { of: 'goal', ok: false, error } : { of: 'goal', ok: true });
 }
 
 export async function onGrant(
@@ -263,10 +278,7 @@ export async function onGrant(
   const project = conn.project;
   const agent = owns(conn, msg.agent);
   const error = await requestGrant(ctx, project, agent, msg);
-  send(
-    conn,
-    error ? { t: 'ack', of: 'grant', ok: false, error } : { t: 'ack', of: 'grant', ok: true },
-  );
+  ack(conn, msg, error ? { of: 'grant', ok: false, error } : { of: 'grant', ok: true });
 }
 
 /** Сообщение агента в чат: не длиннее, не чаще (остальное — документом). */

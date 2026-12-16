@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import * as zlib from 'node:zlib';
+import { REGISTRY_FILE } from './sessions.js';
 import type { UsageAccount } from './wire.js';
 
 /**
@@ -12,7 +13,8 @@ import type { UsageAccount } from './wire.js';
  * - Codex пишет `rate_limits` в журнал сессии (`~/.codex/sessions/…`, события token_count).
  */
 
-export const USAGE_DIR = join(homedir(), '.dis-hive', 'usage');
+/** Рядом с реестром сессий: у стенда проверки (DISHIVE_REGISTRY) — свой каталог, рабочий не трогается. */
+export const USAGE_DIR = join(dirname(REGISTRY_FILE), 'usage');
 
 type Window = UsageAccount['windows'][number];
 

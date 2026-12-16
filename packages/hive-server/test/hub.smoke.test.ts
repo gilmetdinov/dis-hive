@@ -157,8 +157,10 @@ describe('сообщения людей и агентов', () => {
     expect(await helper.takeType('deliver')).toMatchObject({
       msg: { kind: 'agent', author: 'lead', text: 'возьми задачу', channel: 'bus' },
     });
-    // Переписка видна людям в чате.
-    expect(h.channels.work.sent.some((m) => m.content.includes('→ **helper**'))).toBe(true);
+    // Переписка видна людям в чате (копия уходит после квитанции).
+    await waitFor(() =>
+      expect(h.channels.work.sent.some((m) => m.content.includes('→ **helper**'))).toBe(true),
+    );
 
     lead.send({ t: 'note', agent: 'lead', to: 'helper', text: 'к сведению' });
     expect(await lead.takeType('ack', (m) => m.of === 'note')).toMatchObject({ ok: true });
@@ -192,6 +194,61 @@ describe('сообщения людей и агентов', () => {
     lead.send({ t: 'threads', reqId: 'r4', agent: 'lead' });
     const threads = await lead.takeType('threads');
     expect((threads.threads as unknown[]).length).toBe(1);
+  });
+});
+
+describe('переписка агентов: квитанции и список', () => {
+  it('квитанция несёт id запроса, сбой запроса приходит ошибкой с этим id', async () => {
+    h = await startHarness();
+    const lead = await agent('lead');
+    const helper = await agent('helper');
+    lead.send({ t: 'send', ackId: 'a1', agent: 'lead', to: 'helper', text: 'раз' });
+    lead.send({ t: 'send', ackId: 'a2', agent: 'lead', to: 'nobody', text: 'два' });
+    const missing = await lead.takeType('ack', (m) => m.id === 'a2');
+    expect(missing).toMatchObject({ ok: false });
+    expect(String(missing.error)).toContain('list_agents');
+    expect(await lead.takeType('ack', (m) => m.id === 'a1')).toMatchObject({ ok: true });
+    expect(await helper.takeType('deliver')).toMatchObject({
+      msg: { author: 'lead', text: 'раз' },
+    });
+    // Запрос от чужого имени: Hub отвечает ошибкой с id сразу, клиент не ждёт таймаута.
+    lead.send({ t: 'post', ackId: 'a3', agent: 'helper', text: 'x' });
+    const foreign = await lead.takeType('error', (m) => m.ackId === 'a3');
+    expect(String(foreign.message)).toContain('not declared');
+    // Битое сообщение — тоже с id.
+    lead.send({ t: 'send', ackId: 'a4', agent: 'lead', to: 'helper' });
+    const broken = await lead.takeType('error', (m) => m.ackId === 'a4');
+    expect(String(broken.message)).toContain('text');
+    // Старый клиент без ackId: квитанция без id, как раньше.
+    lead.send({ t: 'send', agent: 'lead', to: 'helper', text: 'три' });
+    const old = await lead.takeType('ack', (m) => m.of === 'send');
+    expect(old).toEqual({ t: 'ack', of: 'send', ok: true });
+  });
+
+  it('письмо говорит, кто автор; список — отдел, лид и кто чем занят', async () => {
+    h = await startHarness();
+    h.store.setLead(PROJECT, 'lead');
+    const lead = await agent('lead');
+    const dev = await agent('dev');
+    lead.send({ t: 'send', ackId: 'b1', agent: 'lead', to: 'dev', text: 'задача' });
+    expect(await dev.takeType('deliver')).toMatchObject({
+      msg: { kind: 'agent', author: 'lead', authorRole: 'lead' },
+    });
+    dev.send({
+      t: 'status',
+      agents: [{ agent: 'dev', state: 'working', activity: 'editing hud.ts', controls: [] }],
+    });
+    let agents: Array<Record<string, unknown>> = [];
+    await waitFor(async () => {
+      lead.send({ t: 'list', reqId: `r${Date.now()}` });
+      agents = (await lead.takeType('list')).agents as Array<Record<string, unknown>>;
+      expect(agents.find((a) => a.name === 'dev')).toMatchObject({
+        online: true,
+        state: 'working',
+        activity: 'editing hud.ts',
+      });
+    });
+    expect(agents.find((a) => a.name === 'lead')).toMatchObject({ lead: true });
   });
 });
 

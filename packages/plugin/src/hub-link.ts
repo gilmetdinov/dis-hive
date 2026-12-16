@@ -24,9 +24,19 @@ export function formatDelivered(msg: DeliveredMessage): string {
   if (msg.kind === 'note') {
     return `[dis-hive] 📝 FYI from agent ${msg.author}, id ${msg.id} — this is information, NOT a task: take it into account in your work, but act on it only if your owner says so.\n${msg.text}`;
   }
-  const who =
-    msg.kind === 'agent' ? `agent ${msg.author}` : `${msg.author} (Discord #${msg.channel})`;
-  return `[dis-hive] Message from ${who}, id ${msg.id}:\n${msg.text}${replyHint()}`;
+  if (msg.kind === 'agent') {
+    const role =
+      msg.authorRole === 'lead'
+        ? ' (the lead)'
+        : msg.authorRole
+          ? ` (department ${msg.authorRole})`
+          : '';
+    return `[dis-hive] Mail from agent ${msg.author}${role}, id ${msg.id}:\n${msg.text}\n${agentReplyHint(msg.author)}`;
+  }
+  // Сообщения самого dis-hive (бюджет, гранты, приёмка): отвечать на них в Discord не нужно.
+  if (msg.channel === 'dis-hive')
+    return `[dis-hive] Notice from dis-hive, id ${msg.id}:\n${msg.text}`;
+  return `[dis-hive] Message from ${msg.author} (Discord #${msg.channel}), id ${msg.id}:\n${msg.text}${replyHint(msg.id)}`;
 }
 
 /**
@@ -46,12 +56,21 @@ export function languageHint(language: Language | undefined): string {
     : '';
 }
 
-function replyHint(): string {
+/** Как загрузить отложенный инструмент (только Claude). */
+function deferredHint(tool: string): string {
+  return state.harness === 'claude'
+    ? ` If it is deferred, first call ToolSearch with the query "select:${toolName(tool)}".`
+    : '';
+}
+
+function replyHint(id: string): string {
   const language = languageHint(state.serverLanguage);
-  if (state.harness !== 'claude')
-    return `\n(Reply in Discord with the discord_post tool.${language})`;
-  const post = toolName('discord_post');
-  return `\n(Reply in Discord with the tool ${post}. If it is deferred, first call ToolSearch with the query "select:${post}".${language})`;
+  return `\n(Reply in Discord with discord_post reply_to="${id}".${deferredHint('discord_post')}${language})`;
+}
+
+/** Письмо агента: отвечают ему же письмом, а не в Discord. */
+function agentReplyHint(author: string): string {
+  return `(Reply with send_to_agent to="${author}", not in Discord.${deferredHint('send_to_agent')})`;
 }
 
 /** Поручение запоминаем на диск: после сжатия контекста хук напомнит о нём агенту. */
@@ -81,8 +100,16 @@ export function settleTask(match: { id?: string; from?: string }): void {
   }
 }
 
+/**
+ * Канал точно показывает письма в сессии: её запустил dis-hive с флагом канала. В ручной сессии
+ * Claude без флага уведомления канала молча пропадают — там входящие остаются единственным путём.
+ */
+export function liveChannel(): boolean {
+  return state.channelCapable && Boolean(process.env['DISHIVE_MANAGED']);
+}
+
 function pushInbox(text: string, meta: Record<string, string>): void {
-  state.inbox.push(text);
+  state.inbox.push({ text, live: liveChannel() });
   if (state.inbox.length > 200) state.inbox.shift();
   if (state.channelCapable) {
     notify('notifications/claude/channel', {
@@ -194,6 +221,7 @@ function failPending(socket: WebSocket): void {
   if (state.ws !== socket) return;
   const error = new Error('connection to Hub lost');
   for (const waiter of state.pendingAcks.splice(0)) waiter.reject(error);
+  for (const pending of state.pendingReqs.values()) pending.reject(error);
   state.pendingReqs.clear();
 }
 
@@ -288,7 +316,7 @@ function onServer(msg: ServerMessage): void {
     case 'threads':
     case 'archived':
     case 'reply':
-      state.pendingReqs.get(msg.reqId)?.(msg);
+      state.pendingReqs.get(msg.reqId)?.resolve(msg);
       state.pendingReqs.delete(msg.reqId);
       return;
     case 'lang':
@@ -311,11 +339,21 @@ function onServer(msg: ServerMessage): void {
         });
       return;
     case 'ack':
-      state.pendingAcks.shift()?.resolve(msg);
+      takeAckWaiter(msg.id)?.resolve(msg);
       return;
     case 'error':
-      state.lastError = msg.message;
       log(`Hub: ${msg.message}`);
+      // Ошибка конкретного запроса — сразу тому вызову, а не таймаутом через 15 с.
+      if (msg.ackId) {
+        takeAckWaiter(msg.ackId)?.reject(new Error(msg.message));
+        return;
+      }
+      if (msg.reqId) {
+        state.pendingReqs.get(msg.reqId)?.reject(new Error(msg.message));
+        state.pendingReqs.delete(msg.reqId);
+        return;
+      }
+      state.lastError = msg.message;
       return;
     case 'pong':
       return;
@@ -339,16 +377,38 @@ function reportCodexUsage(force = false): void {
 
 setInterval(() => reportCodexUsage(), 60_000).unref();
 
+/** Квитанция с id — тому, кто спрашивал; без id (старый Hub) — первому в очереди. */
+function takeAckWaiter(id: string | undefined): (typeof state.pendingAcks)[number] | undefined {
+  const index = id ? state.pendingAcks.findIndex((w) => w.id === id) : 0;
+  return index >= 0 ? state.pendingAcks.splice(index, 1)[0] : undefined;
+}
+
+/** Сколько ждать квитанцию: Hub отвечает после публикации в Discord, а тот под нагрузкой медлит. */
+const ACK_TIMEOUT_MS = 45_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** Таймаут — не отказ: запрос мог дойти. Агенту — что делать, чтобы не задвоить. */
+function notConfirmed(seconds: number): Error {
+  return new Error(
+    `Hub has not confirmed this within ${seconds} s (Discord is probably slow). It may still go through: do not repeat it right away — check with read_history first, or wait for a reply.`,
+  );
+}
+
 export function sendHub(
   payload: Record<string, unknown>,
 ): Promise<Extract<ServerMessage, { t: 'ack' }>> {
   if (!state.ws || !state.connected)
     return Promise.reject(
-      new Error(`no connection to Hub${state.lastError ? `: ${state.lastError}` : ''}`),
+      new Error(
+        `no connection to Hub${state.lastError ? `: ${state.lastError}` : ''}. Nothing was sent; try again in a minute (dis_hive_status shows the connection).`,
+      ),
     );
   const socket = state.ws;
+  state.ackSeq += 1;
+  const id = `a${state.ackSeq.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   return new Promise((resolve, reject) => {
     const waiter = {
+      id,
       resolve: (ack: Extract<ServerMessage, { t: 'ack' }>) => {
         clearTimeout(timer);
         resolve(ack);
@@ -358,29 +418,39 @@ export function sendHub(
         reject(error);
       },
     };
-    // Не дождались — убрать себя из очереди, иначе следующая квитанция уйдёт не тому запросу.
     const timer = setTimeout(() => {
       const index = state.pendingAcks.indexOf(waiter);
       if (index >= 0) state.pendingAcks.splice(index, 1);
-      reject(new Error('Hub did not answer within 15 s'));
-    }, 15_000);
+      reject(notConfirmed(ACK_TIMEOUT_MS / 1000));
+    }, ACK_TIMEOUT_MS);
     state.pendingAcks.push(waiter);
-    socket.send(JSON.stringify(payload));
+    socket.send(JSON.stringify({ ...payload, ackId: id }));
   });
 }
 
 export function requestHub(payload: Record<string, unknown>): Promise<ServerMessage> {
-  if (!state.ws || !state.connected) return Promise.reject(new Error('no connection to Hub'));
+  if (!state.ws || !state.connected)
+    return Promise.reject(
+      new Error(
+        'no connection to Hub. Try again in a minute (dis_hive_status shows the connection).',
+      ),
+    );
   const socket = state.ws;
   const reqId = `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       state.pendingReqs.delete(reqId);
-      reject(new Error('Hub did not answer within 20 s'));
-    }, 20_000);
-    state.pendingReqs.set(reqId, (msg) => {
-      clearTimeout(timer);
-      resolve(msg);
+      reject(notConfirmed(REQUEST_TIMEOUT_MS / 1000));
+    }, REQUEST_TIMEOUT_MS);
+    state.pendingReqs.set(reqId, {
+      resolve: (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      },
+      reject: (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
     });
     socket.send(JSON.stringify({ ...payload, reqId }));
   });

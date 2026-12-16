@@ -38,6 +38,8 @@ export interface ManagedSession {
   mcpConfig?: string;
   /** Доп. настройки Claude Code (JSON для --settings): строка состояния dis-hive и памятка после сжатия. */
   settings?: string;
+  /** Плагин со скиллами dis-hive для Claude (`--plugin-dir`): как работать в отделе. */
+  pluginDir?: string;
   /** Главный агент проекта (лид), а не сотрудник отдела. */
   lead?: boolean;
   /** Вводная при запуске (первая задача); из неё памятка после сжатия напоминает, что делать. */
@@ -88,6 +90,9 @@ export function parseEtime(text: string): number | undefined {
   const [days, hours, minutes, seconds] = m.slice(1).map((v) => Number(v ?? 0));
   return (days ?? 0) * 86_400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
 }
+
+/** Скилл «как работать в отделе DisHive» (ставится с плагином; вводная отдела на него ссылается). */
+export const DEPARTMENT_SKILL = 'dishive-department';
 
 /** DISHIVE_REGISTRY — для стенда проверки: отдельный реестр, не рабочий. */
 export const REGISTRY_FILE =
@@ -185,6 +190,8 @@ function envArgs(dep: ManagedSession): string[] {
     DISHIVE_SESSION_ID: dep.sessionId,
     DISHIVE_MANAGED: '1',
   };
+  // Стенд проверки: сессии пишут памятки и лимиты в его каталог, а не в рабочий ~/.dis-hive.
+  if (process.env['DISHIVE_REGISTRY']) all['DISHIVE_REGISTRY'] = process.env['DISHIVE_REGISTRY'];
   if (dep.harness === 'codex') all['DISHIVE_WAKE'] = '1';
   for (const [key, value] of Object.entries(all)) if (value) out.push('-e', `${key}=${value}`);
   return out;
@@ -267,6 +274,7 @@ export function sessionCommand(
   // Порог автосжатия: флаг важнее настроек человека, а выше окна модели Claude Code его не поднимает.
   cmd.push('--autocompact', String(autoCompactWindow(dep.autoCompact)));
   if (dep.settings) cmd.push('--settings', dep.settings);
+  if (dep.pluginDir) cmd.push('--plugin-dir', dep.pluginDir);
   if (mode.kind === 'resume') cmd.push('--resume', dep.sessionId);
   else if (mode.kind === 'fork')
     cmd.push('--resume', mode.from, '--fork-session', '--session-id', dep.sessionId);
@@ -374,9 +382,12 @@ export function refreshedSession(
   dep: ManagedSession,
   self: { command: string; args: string[] },
   autoCompact?: number,
+  pluginDir?: string,
 ): ManagedSession {
   const next = { ...dep, ...(autoCompact === undefined ? {} : { autoCompact }) };
-  return dep.harness === 'codex' ? next : { ...next, settings: agentSettings(self) };
+  return dep.harness === 'codex'
+    ? next
+    : { ...next, settings: agentSettings(self), ...(pluginDir ? { pluginDir } : {}) };
 }
 
 /** Новая запись реестра (ещё не запущенная). */

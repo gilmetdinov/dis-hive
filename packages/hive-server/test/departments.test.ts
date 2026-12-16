@@ -501,5 +501,6 @@ describe('тексты для агентов', () => {
     expect(text).toContain('.claude/worktrees/art-2');
     expect(text).toContain('report_worktree');
     expect(text).toContain('tell the lead your branch');
+    expect(text).toContain('dishive-department');
   });
 });

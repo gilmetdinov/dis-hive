@@ -1,5 +1,6 @@
 import type { Messages } from './i18n/index.js';
 import { roundPct } from './i18n/plural.js';
+import { DEPARTMENT_SKILL } from './sessions.js';
 
 /**
  * Задача студии с бюджетом (супер-грант лида) и гранты отделов из него.
@@ -280,17 +281,19 @@ export function goalLines(goal: Goal, m: Messages, board = false): string[] {
 }
 
 /**
- * Вводная сотруднику (для агента: текст английский). Начальника внутри отдела нет; чтобы равные
- * не взялись за одно и то же, либо лид сразу раздал части, либо первый по списку предлагает разбивку.
+ * Вводная сотруднику (для агента: текст английский): кто он, с кем, с чего начинает, бюджет и
+ * ветка. Как принимать работу, докладывать, сдавать ветку и заканчивать — в скилле
+ * `DEPARTMENT_SKILL` (ставится с плагином), здесь не повторяется. Начальника внутри отдела нет;
+ * чтобы равные не взялись за одно и то же, либо лид сразу раздал части, либо первый предлагает разбивку.
  */
 export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle: string): string {
   const team = teamOf(grant);
   const members = (n: number) => `${n} member${n === 1 ? '' : 's'}`;
   const budget = `Grant${team.length > 1 ? ' for the whole department' : ''}: ${grant.pct}% of the weekly limit from the task "${goalTitle}". dis-hive counts it and will warn you itself; ignore the account-wide weekly percentage, do not stop because of it.`;
-  const result = `Deliver results as a document (publish_doc) with screenshots/comparisons and send the lead the link with send_to_agent to="${lead}"; the lead takes it to the owner for review.`;
   const git = gitBrief(grant.agent, me);
+  const how = `How to take the job, report to ${lead}, hand over the branch and finish: follow the ${DEPARTMENT_SKILL} skill.`;
   if (team.length === 1)
-    return `(You are the department "${grant.agent}" under the lead ${lead}. ${budget} ${result} ${git})`;
+    return `(You are the department "${grant.agent}" under the lead ${lead}. ${budget} ${git} ${how})`;
   const index = team.indexOf(me);
   const part = grant.parts?.[index]?.trim();
   const start = part
@@ -301,18 +304,18 @@ export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle:
   return [
     `You are ${me}, a member of the department "${grant.agent}". The lead is ${lead}. The department has ${members(team.length)}: ${team.join(', ')}. You are equals, the brief above is shared, and you work in parallel.`,
     start,
-    `How you work together: message colleagues with send_to_agent (to="${grant.agent}" reaches everyone, to="name" reaches one); this correspondence goes to the department thread, not the main chat. The folder is shared: one person edits a file, edit another's only after agreeing. When you finish your part, take the next one or review a colleague's work. Whoever finishes last assembles the shared result: the lead gets one message from the department, not ${team.length}.`,
+    `Colleagues: send_to_agent to="${grant.agent}" reaches everyone, to="name" one member. Whoever finishes last sends the lead one combined report, not ${team.length}.`,
     budget,
-    result,
     git,
+    how,
   ].join('\n');
 }
 
 /**
- * Как отдел обходится с git: отдел временный, после закрытия от него остаётся только то, что
- * закоммичено; свои worktree он кладёт в предсказуемое место, чтобы dis-hive мог за ним прибрать.
+ * Ветка и место для worktree сотрудника: предсказуемые, чтобы dis-hive мог за отделом прибрать.
+ * Почему так и когда что делать — в скилле отдела.
  */
 export function gitBrief(dept: string, me: string): string {
   const branch = `${dept}/${me}`;
-  return `The department is temporary: dis-hive closes it when the task ends or the grant runs out, and only committed work survives. Commit your work to your own branch (e.g. ${branch}) as you go. If you need a separate git worktree, create it in a predictable place: git worktree add .claude/worktrees/${me} -b ${branch} (or EnterWorktree), then call report_worktree with its path. Before handing in, tell the lead your branch name. When dis-hive says the department is closing, commit and report right away.`;
+  return `Your branch: ${branch} (commit as you go: only committed work survives when the department closes). If you need a separate git worktree: git worktree add .claude/worktrees/${me} -b ${branch}, then report_worktree with its path. Before handing in, tell the lead your branch and last commit.`;
 }

@@ -17,14 +17,25 @@ export const state = {
   /** Язык сервера: Hub сообщает его при подключении и при смене; на нём агент пишет людям. */
   serverLanguage: undefined as Language | undefined,
   backoff: 1000,
-  inbox: [] as string[],
+  /** Входящие; `live` — уже показано в сессии каналом (в check/wait — одной строкой, без текста). */
+  inbox: [] as Array<{ text: string; live: boolean }>,
   waiters: [] as Array<() => void>,
   /** Ответы Hub на запросы с reqId: list, history, threads. */
-  pendingReqs: new Map<string, (msg: ServerMessage) => void>(),
+  pendingReqs: new Map<
+    string,
+    { resolve: (msg: ServerMessage) => void; reject: (error: Error) => void }
+  >(),
+  /**
+   * Ждут квитанции Hub. Hub с поддержкой `ackId` отвечает с id — квитанцию получает тот, кто
+   * спрашивал; старый Hub отвечает без id — тогда по порядку очереди.
+   */
   pendingAcks: [] as Array<{
+    id: string;
     resolve: (ack: Extract<ServerMessage, { t: 'ack' }>) => void;
     reject: (error: Error) => void;
   }>,
+  /** Счётчик для `ackId`. */
+  ackSeq: 0,
   /** Метка этого процесса: по ней Hub узнаёт, что вопрос задавала именно эта сессия. */
   session: randomUUID(),
   /** Hub подтверждает квитанции (объявил в `welcome`): шлём `got` на письма, ответы и вердикты. */

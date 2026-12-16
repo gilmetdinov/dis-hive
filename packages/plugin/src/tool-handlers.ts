@@ -1,15 +1,45 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, resolve } from 'node:path';
-import { MAX_TEAM } from 'hive-server/wire';
+import { MAX_TEAM, type AgentListing } from 'hive-server/wire';
 import { LANGUAGE_NAME_FOR_AGENTS } from 'hive-server/i18n';
 import { readRegistry, REGISTRY_FILE } from 'hive-server/sessions';
 import { addReported, canonical, listWorktrees } from 'hive-server/worktrees';
 import { state } from './state.js';
 import { HUB_URL, type Json, VERSION } from './config.js';
-import { requestHub, sendHub, settleTask } from './hub-link.js';
+import { liveChannel, requestHub, sendHub, settleTask } from './hub-link.js';
 import { departments } from './departments.js';
 import { reportStatus } from './status.js';
+
+/** Список агентов строками: кто, где, чем занят — и как писать. */
+export function agentLines(agents: AgentListing[]): string {
+  if (agents.length === 0) return 'no agents in the project';
+  const lines = agents.map((a) => {
+    const where = a.lead ? 'lead' : a.dept ? `department ${a.dept}` : (a.role ?? 'no department');
+    const now = a.online
+      ? `${a.state ?? 'online'}${a.activity ? `: ${a.activity}` : ''}`
+      : 'offline';
+    return `${a.name}${a.name === state.agentName ? ' (you)' : ''} · ${where} · ${now} · ${a.harness} · owner ${a.owner}`;
+  });
+  return `${lines.join('\n')}\n\nWrite with send_to_agent to="<name>" (a department name reaches all its members); offline agents get mail when they are back. Agents of other owners: send_note.`;
+}
+
+/**
+ * Забрать входящие. Уже показанное каналом — одной строкой шапки: текст есть в разговоре выше,
+ * второй раз он только раздувает контекст.
+ */
+function takeInbox(): string {
+  return state.inbox
+    .splice(0)
+    .map((m) => (m.live ? `(already shown above) ${m.text.split('\n')[0] ?? ''}` : m.text))
+    .join('\n\n');
+}
+
+function noMessages(what: string): string {
+  return liveChannel()
+    ? `${what}. In this session messages arrive by themselves as <channel source="dis-hive"> events: you do not need to poll.`
+    : what;
+}
 
 export function text(content: string, isError = false): Json {
   return { content: [{ type: 'text', text: content }], ...(isError ? { isError: true } : {}) };
@@ -124,7 +154,8 @@ export async function callTool(name: string, args: Json): Promise<Json> {
       }
       case 'list_agents': {
         const reply = await requestHub({ t: 'list' });
-        return text(JSON.stringify(reply.t === 'list' ? reply.agents : reply, null, 2));
+        if (reply.t !== 'list') return text('unexpected reply from Hub', true);
+        return text(agentLines(reply.agents));
       }
       case 'send_note': {
         const ack = await sendHub({
@@ -270,7 +301,7 @@ export async function callTool(name: string, args: Json): Promise<Json> {
         );
       }
       case 'check_messages':
-        return text(state.inbox.length ? state.inbox.splice(0).join('\n\n') : 'no new messages');
+        return text(state.inbox.length ? takeInbox() : noMessages('no new messages'));
       case 'wait_for_messages': {
         const timeout = Math.min(Number(args['timeout_sec'] ?? 50) || 50, 1800) * 1000;
         if (state.inbox.length === 0) {
@@ -287,9 +318,7 @@ export async function callTool(name: string, args: Json): Promise<Json> {
         state.listeningSince = 0;
         state.lastToolAt = Date.now();
         return text(
-          state.inbox.length
-            ? state.inbox.splice(0).join('\n\n')
-            : 'no messages arrived while waiting',
+          state.inbox.length ? takeInbox() : noMessages('no messages arrived while waiting'),
         );
       }
       case 'dis_hive_status':

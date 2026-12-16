@@ -132,3 +132,14 @@ export function listing(project: Project): AgentListing[] {
 export function send(conn: Connection | undefined, msg: ServerMessage): void {
   if (conn && conn.ws.readyState === 1) conn.ws.send(JSON.stringify(msg));
 }
+
+type Ack = Extract<ServerMessage, { t: 'ack' }>;
+
+/** Квитанция на запрос: с его `ackId`, чтобы клиент отдал её тому вызову, который спрашивал. */
+export function ack(
+  conn: Connection | undefined,
+  request: { ackId?: string | undefined },
+  body: Omit<Ack, 't' | 'id'>,
+): void {
+  send(conn, { t: 'ack', ...body, ...(request.ackId ? { id: request.ackId } : {}) });
+}

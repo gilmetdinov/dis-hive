@@ -10,6 +10,8 @@ import {
   live,
 } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
+import type { AgentListing } from './wire.js';
+import { listing } from './delivery.js';
 
 /**
  * Имя агента по ссылке из Discord (reply на его сообщение, его тред). Имя теперь у агента другого
@@ -180,3 +182,33 @@ export function owns(conn: Connection, agent: string): AgentEntry {
 /** Агентам — по-английски: пишут они людям на языке сервера, он сообщается отдельно. */
 export const MEETING_HINT =
   '(This is a meeting: every agent of the project received this message. Answer with one short reply on behalf of your department — what is on your side; do not repeat what others say.)';
+
+/** Лид проекта: назначен в Hub или запущен сервисом запуска как лид. */
+export function isLead(ctx: HubCtx, project: Project, name: string): boolean {
+  if (ctx.store.lead(project.id) === name) return true;
+  for (const host of project.hosts?.values() ?? [])
+    if (host.sessions.some((s) => s.name === name && s.lead)) return true;
+  return false;
+}
+
+/** Кто агент в проекте для шапки письма: `lead` или его отдел. */
+export function roleOf(ctx: HubCtx, project: Project, name: string): string | undefined {
+  return isLead(ctx, project, name) ? 'lead' : deptOf(ctx, project, name);
+}
+
+/** Список для агентов (`list_agents`): кто в каком отделе, кто лид, кто чем занят сейчас. */
+export function agentDirectory(ctx: HubCtx, project: Project): AgentListing[] {
+  const goals = ctx.store.goals(project.id);
+  return listing(project).map((entry) => {
+    const agent = project.agents.get(entry.name);
+    const dept = deptOf(ctx, project, entry.name, goals);
+    const status = entry.online ? agent?.status : undefined;
+    return {
+      ...entry,
+      ...(dept ? { dept } : {}),
+      ...(isLead(ctx, project, entry.name) ? { lead: true } : {}),
+      ...(status ? { state: status.state } : {}),
+      ...(status?.activity ? { activity: status.activity } : {}),
+    };
+  });
+}

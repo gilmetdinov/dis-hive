@@ -55,6 +55,13 @@ class Hub {
   readonly server: FakeServer;
   /** Что Hub объявляет в `welcome` (`receipts` — квитанции о доставке). */
   features?: string[];
+  /** Новый Hub: квитанция несёт `ackId` запроса. */
+  ackIds = false;
+  /** Запросы этих типов Hub придерживает (Discord медлит): ответ — через `release`. */
+  readonly hold = new Set<string>();
+  private held: Json[] = [];
+  /** Запрос этого типа падает на Hub: ответ — `error` с его `ackId`. */
+  failing?: { t: string; message: string };
   constructor() {
     this.server = new wsModule.WebSocketServer({ port: 0, host: '127.0.0.1' });
     this.server.on('connection', (socket) => {
@@ -97,7 +104,15 @@ class Hub {
       case 'note':
       case 'review':
       case 'goal':
-        this.reply({ t: 'ack', of: msg['t'], ok: true });
+        if (this.failing?.t === msg['t']) {
+          this.reply({ t: 'error', message: this.failing.message, ackId: msg['ackId'] });
+          return;
+        }
+        if (this.hold.has(String(msg['t']))) {
+          this.held.push(msg);
+          return;
+        }
+        this.reply(this.ack(msg, { ok: true }));
         return;
       case 'list':
         this.reply({
@@ -125,6 +140,13 @@ class Hub {
         return;
       default:
     }
+  }
+  private ack(msg: Json, result: Json): Json {
+    return { t: 'ack', of: msg['t'], ...result, ...(this.ackIds ? { id: msg['ackId'] } : {}) };
+  }
+  /** Ответить на придержанные запросы (с этим результатом). */
+  release(result: Json): void {
+    for (const msg of this.held.splice(0)) this.reply(this.ack(msg, result));
   }
   /** Оборвать соединение с плагином (Hub перезапускается). */
   drop(): void {
@@ -290,12 +312,9 @@ describe('MCP-плагин', () => {
       text: 'published',
       isError: false,
     });
-    expect(hub.received).toContainEqual({
-      t: 'post',
-      agent: 'smoke-agent',
-      text: 'готово',
-      replyTo: '42',
-    });
+    expect(hub.received).toContainEqual(
+      expect.objectContaining({ t: 'post', agent: 'smoke-agent', text: 'готово', replyTo: '42' }),
+    );
     expect((await mcp.tool('discord_post', { text: '' })).isError).toBe(true);
 
     const ask = await mcp.tool('ask_user', { question: 'Какой?', options: ['а', 'б'] });
@@ -362,6 +381,70 @@ describe('MCP-плагин', () => {
     expect((await mcp.tool('check_messages')).text).toBe('no new messages');
     const waited = await mcp.tool('wait_for_messages', { timeout_sec: 1 });
     expect(waited.text).toBe('no messages arrived while waiting');
+  });
+
+  it('параллельные вызовы получают свои квитанции (по ackId), сбой запроса — сразу этому вызову', async () => {
+    const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
+    hub.ackIds = true;
+    hub.hold.add('post');
+    await mcp.init();
+    await vi.waitFor(async () =>
+      expect(JSON.parse((await mcp.tool('dis_hive_status')).text)).toMatchObject({
+        connected: true,
+      }),
+    );
+    // discord_post ждёт Discord, а письмо агенту подтверждено сразу: каждому — свой ответ.
+    const post = mcp.tool('discord_post', { text: 'итог' });
+    await vi.waitFor(() => expect(hub.received.some((m) => m['t'] === 'post')).toBe(true));
+    expect((await mcp.tool('send_to_agent', { to: 'helper', text: 'эй' })).text).toBe('delivered');
+    hub.release({ ok: false, error: 'Too often' });
+    expect(await post).toEqual({ text: 'Too often', isError: true });
+    const ids = hub.received.filter((m) => m['ackId']).map((m) => m['ackId']);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    hub.failing = { t: 'note', message: 'there is no agent ghost: call list_agents' };
+    const started = Date.now();
+    expect(await mcp.tool('send_note', { to: 'ghost', text: 'fyi' })).toEqual({
+      text: 'there is no agent ghost: call list_agents',
+      isError: true,
+    });
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it('письмо агента: шапка с ролью и как ответить; в сессии с каналом входящие не повторяются', async () => {
+    const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent', DISHIVE_MANAGED: '1' });
+    await mcp.init();
+    await vi.waitFor(async () =>
+      expect(JSON.parse((await mcp.tool('dis_hive_status')).text)).toMatchObject({
+        connected: true,
+      }),
+    );
+    hub.push({
+      t: 'deliver',
+      agent: 'smoke-agent',
+      msg: {
+        id: 'bus-1',
+        kind: 'agent',
+        author: 'lead',
+        authorId: 'u1',
+        authorRole: 'lead',
+        text: 'сделай hello.txt',
+        channel: 'bus',
+      },
+    });
+    await vi.waitFor(() =>
+      expect(mcp.out.filter((m) => m['method'] === 'notifications/claude/channel')).toHaveLength(1),
+    );
+    const shown = (
+      mcp.out.find((m) => m['method'] === 'notifications/claude/channel')!['params'] as Json
+    )['content'] as string;
+    expect(shown).toContain('Mail from agent lead (the lead), id bus-1');
+    expect(shown).toContain('Reply with send_to_agent to="lead"');
+    expect(shown).not.toContain('discord_post');
+    const again = (await mcp.tool('check_messages')).text;
+    expect(again).toContain('(already shown above)');
+    expect(again).not.toContain('сделай hello.txt');
+    expect((await mcp.tool('check_messages')).text).toContain('you do not need to poll');
   });
 
   it('квитанции: письмо подтверждается, повтор после обрыва агенту не показывается', async () => {

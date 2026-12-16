@@ -2,7 +2,13 @@
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { ensureMentionableRole } from 'discord';
-import { FEATURE_RECEIPTS, WIRE_VERSION, parseClientMessage, type ClientMessage } from './wire.js';
+import {
+  FEATURE_RECEIPTS,
+  WIRE_VERSION,
+  correlation,
+  parseClientMessage,
+  type ClientMessage,
+} from './wire.js';
 import {
   RateLimiter,
   clientAddress,
@@ -13,7 +19,8 @@ import {
   type ConnectionGate,
   type WsLimits,
 } from './ws-limits.js';
-import { flushOutbox, listing, send } from './delivery.js';
+import { flushOutbox, send } from './delivery.js';
+import { agentDirectory } from './roster.js';
 import { enterAgent, onGot } from './agent-entry.js';
 import { onAsk, onPermission } from './questions.js';
 import { forgetAgent, forgetLater, onControlResult } from './agent-control.js';
@@ -145,7 +152,8 @@ export function onConnection(
       const parsed = parseClientMessage(data.toString());
       const conn = ctx.connections.get(ws);
       if ('error' in parsed) {
-        sendError(ws, parsed.error);
+        if (ws.readyState === 1)
+          ws.send(JSON.stringify({ t: 'error', message: parsed.error, ...correlation(parsed) }));
         return;
       }
       if (!conn) {
@@ -155,7 +163,8 @@ export function onConnection(
       void onClient(ctx, conn, parsed).catch((error) => {
         ctx.log('client_error', { error: String(error) });
         try {
-          send(conn, { t: 'error', message: String(error) });
+          const message = error instanceof Error ? error.message : String(error);
+          send(conn, { t: 'error', message, ...correlation(parsed) });
         } catch (sendFailure) {
           ctx.log('client_error', { error: String(sendFailure) });
         }
@@ -316,7 +325,7 @@ async function onClient(ctx: HubCtx, conn: Connection, msg: ClientMessage): Prom
       send(conn, { t: 'pong' });
       return;
     case 'list':
-      send(conn, { t: 'list', reqId: msg.reqId, agents: listing(project) });
+      send(conn, { t: 'list', reqId: msg.reqId, agents: agentDirectory(ctx, project) });
       return;
     case 'post':
       return onPost(ctx, conn, msg);
