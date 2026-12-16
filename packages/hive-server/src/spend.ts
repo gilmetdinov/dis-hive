@@ -4,6 +4,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -21,6 +22,9 @@ import { USAGE_DIR, readSessionCost, type ScopedShare } from './usage.js';
  * У Fable свой потолок внутри недели, и доллар на нём съедает недели больше, чем доллар на
  * Opus/Sonnet: если Claude отдал долю Fable (plan.json), курс считаем отдельно для неё и для
  * остальных, а курс сессии — по её смеси моделей.
+ * Журналы сессий с диска пропадают (чистка, удалённый worktree), поэтому посчитанное за неделю
+ * хранится в week.json: пропажа журнала или перезапуск не должны уменьшать сумму — иначе курс
+ * падает, траты агентов растут на пустом месте и задача ложно встаёт на паузу.
  * Расход с других устройств и из claude.ai в журналах не виден: он делает курс чуть ниже, а
  * траты агентов — чуть выше настоящих.
  */
@@ -77,12 +81,21 @@ export interface Rates {
   scoped?: { model: string; rate: number; rest: number };
 }
 
+/** Расход одной сессии за неделю, $ по моделям; пустое имя — модель неизвестна. */
+interface SessionWeek {
+  models: Record<string, number>;
+  /** Начата до этой недели: полная стоимость от Claude — не про неделю. */
+  early?: boolean;
+}
+
 interface Split {
   /** Сколько из `usd` — на модели со своим потолком. */
   scoped: number;
   usd: number;
 }
 
+const sum = (models: Record<string, number>) =>
+  Object.values(models).reduce((total, usd) => total + usd, 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export class WeekMeter {
@@ -95,6 +108,7 @@ export class WeekMeter {
   /** Сессии, начатые до этой недели: их полная стоимость — не про неделю. */
   private readonly early = new Set<string>();
   private rates: Rates | undefined;
+  private sessions = new Map<string, SessionWeek>();
 
   constructor(
     private readonly root = join(
@@ -124,6 +138,7 @@ export class WeekMeter {
     if (!week || week.resetsAt <= nowS) return undefined;
     const since = week.resetsAt - WEEK_S;
     this.scan(since);
+    this.sessions = this.collect(since, week.resetsAt);
     if (week.pct < 1 || (week.pct < MIN_PCT && this.saved())) return undefined;
     const share = this.scopedShare(since);
     const total = { usd: 0, scoped: 0 };
@@ -143,15 +158,7 @@ export class WeekMeter {
       const before = this.saved();
       if (before?.scoped) rates.scoped = before.scoped;
     }
-    try {
-      writeFileSync(
-        join(this.usageDir, 'rate.json'),
-        `${JSON.stringify({ at: new Date().toISOString(), ...rates })}\n`,
-        { mode: 0o600 },
-      );
-    } catch {
-      // курс не сохранился — посчитаем заново
-    }
+    this.save('rate.json', { at: new Date().toISOString(), ...rates });
     return rates;
   }
 
@@ -208,22 +215,83 @@ export class WeekMeter {
       }
   }
 
-  /** Расход недели по сессиям, $. */
-  private split(model: string | undefined): Map<string, Split> {
-    const out = new Map<string, Split>();
+  /** Расход недели по сессиям: журналы, сохранённое раньше и стоимость сессий без журнала. */
+  private collect(sinceS: number, resetsAt: number): Map<string, SessionWeek> {
+    const out = new Map<string, SessionWeek>();
     for (const m of this.messages.values()) {
-      const s = out.get(m.session) ?? { usd: 0, scoped: 0 };
-      s.usd += m.usd;
-      if (model && m.model.includes(model)) s.scoped += m.usd;
+      const s = out.get(m.session) ?? { models: {} };
+      s.models[m.model] = (s.models[m.model] ?? 0) + m.usd;
+      if (this.early.has(m.session)) s.early = true;
       out.set(m.session, s);
+    }
+    for (const [session, before] of this.savedWeek(resetsAt)) {
+      const now = out.get(session);
+      if (!now || sum(before.models) > sum(now.models)) out.set(session, before);
+      else if (before.early) now.early = true;
     }
     for (const [session, s] of out) {
       // Claude знает стоимость своей сессии точнее журнала (служебные запросы туда не пишутся).
-      const own = this.early.has(session) ? undefined : readSessionCost(session, this.usageDir);
-      if (own && s.usd > 0 && own > s.usd) {
-        s.scoped *= own / s.usd;
-        s.usd = own;
-      }
+      const own = s.early ? undefined : readSessionCost(session, this.usageDir);
+      const usd = sum(s.models);
+      if (own && usd > 0 && own > usd)
+        for (const model of Object.keys(s.models))
+          s.models[model] = ((s.models[model] ?? 0) * own) / usd;
+    }
+    // Журнал пропал раньше, чем мы его прочли: известна только стоимость, без модели.
+    for (const session of this.pricedSince(sinceS)) {
+      const own = readSessionCost(session, this.usageDir);
+      if (own && !out.has(session) && !this.early.has(session))
+        out.set(session, { models: { '': own } });
+    }
+    this.save('week.json', { resetsAt, sessions: Object.fromEntries(out) });
+    return out;
+  }
+
+  /** Сохранённый расход этой же недели. */
+  private savedWeek(resetsAt: number): Array<[string, SessionWeek]> {
+    try {
+      const data = JSON.parse(readFileSync(join(this.usageDir, 'week.json'), 'utf8')) as {
+        resetsAt?: number;
+        sessions?: Record<string, SessionWeek>;
+      };
+      // Время сброса Claude отдаёт с дрожанием в секунды.
+      if (Math.abs((data.resetsAt ?? 0) - resetsAt) > 3600) return [];
+      return Object.entries(data.sessions ?? {});
+    } catch {
+      return [];
+    }
+  }
+
+  /** Сессии, чья стоимость обновлялась на этой неделе. */
+  private pricedSince(sinceS: number): string[] {
+    const dir = join(this.usageDir, 'sessions');
+    try {
+      return readdirSync(dir)
+        .filter((f) => f.endsWith('.json') && statSync(join(dir, f)).mtimeMs / 1000 >= sinceS)
+        .map((f) => f.slice(0, -'.json'.length));
+    } catch {
+      return [];
+    }
+  }
+
+  private save(name: string, data: unknown): void {
+    const file = join(this.usageDir, name);
+    try {
+      writeFileSync(`${file}.tmp`, `${JSON.stringify(data)}\n`, { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
+    } catch {
+      // не сохранилось — посчитаем заново
+    }
+  }
+
+  /** Расход недели по сессиям, $: всего и на модели со своим потолком. */
+  private split(model: string | undefined): Map<string, Split> {
+    const out = new Map<string, Split>();
+    for (const [session, { models }] of this.sessions) {
+      const scoped = Object.entries(models)
+        .filter(([name]) => model && name.includes(model))
+        .reduce((total, [, usd]) => total + usd, 0);
+      out.set(session, { usd: sum(models), scoped });
     }
     return out;
   }

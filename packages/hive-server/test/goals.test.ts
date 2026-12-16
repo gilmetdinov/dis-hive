@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -204,6 +204,53 @@ describe('курс: $ на 1% недели', () => {
     observeCost(g, 'lead', 0, 6);
     observeCost(g, 'lead', 60, 6);
     expect(agentSpent(g, 'lead')).toBe(10);
+  });
+
+  it('журнал пропал, сервис перезапустился — курс не падает', () => {
+    const root = mkdtempSync(join(tmpdir(), 'spend-'));
+    const usage = mkdtempSync(join(tmpdir(), 'usage-'));
+    const now = Math.floor(Date.now() / 1000);
+    mkdirSync(join(root, 'p'), { recursive: true });
+    mkdirSync(join(usage, 'sessions'), { recursive: true });
+    const journal = (session: string, usd: number, at = now) =>
+      writeFileSync(
+        join(root, 'p', `${session}.jsonl`),
+        `${JSON.stringify({
+          type: 'assistant',
+          timestamp: new Date(at * 1000).toISOString(),
+          requestId: session,
+          message: {
+            id: session,
+            model: 'claude-opus-5-5',
+            usage: { output_tokens: (usd / 20) * 1e6 },
+          },
+        })}\n`,
+      );
+    const limits = (resetsAt: number) =>
+      writeFileSync(
+        join(usage, 'claude.json'),
+        JSON.stringify({
+          rate_limits: { seven_day: { used_percentage: 10, resets_at: resetsAt } },
+        }),
+      );
+    journal('lead-session', 40);
+    journal('dept-session', 60);
+    limits(now + 86_400);
+    expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(10);
+    rmSync(join(root, 'p', 'dept-session.jsonl'));
+    expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(10);
+    // Журнала не видели вовсе — берём стоимость, которую отдал Claude.
+    writeFileSync(
+      join(usage, 'sessions', 'lost-session.json'),
+      JSON.stringify({ at: new Date(now * 1000).toISOString(), cost: 20 }),
+    );
+    expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(12);
+    // Новая неделя прежний расход не наследует.
+    limits(now + 7 * 86_400 + 3 * 86_400);
+    rmSync(join(usage, 'sessions', 'lost-session.json'));
+    journal('next-week', 30, now + 4 * 86_400);
+    utimesSync(join(root, 'p', 'next-week.jsonl'), now + 4 * 86_400, now + 4 * 86_400);
+    expect(new WeekMeter(root, usage).refresh(now + 4 * 86_400)?.all).toBe(3);
   });
 
   it('цена сообщения: кэш и быстрый режим', () => {
