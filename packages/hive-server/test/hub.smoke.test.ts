@@ -82,6 +82,20 @@ describe('вход', () => {
     const other = await h.connect(h.tokens.operator, [claude('lead-2')]);
     await other.takeType('error', (m) => String(m.message).includes('is taken by an agent of'));
   });
+
+  it('Discord не отвечает про роли — вход не ждёт, повторный вход получает те же имена', async () => {
+    h = await startHarness();
+    h.client.rest.get = () => new Promise<never>(() => undefined);
+    const seats = [claude('build', { role: 'dev' }), claude('review', { role: 'dev' })];
+    const first = await h.connect(h.tokens.owner, seats);
+    expect(await first.takeType('welcome')).toMatchObject({ agents: ['build', 'review'] });
+    first.close();
+    await waitFor(() =>
+      expect(h.events.filter((e) => e.event === 'agent_offline')).toHaveLength(2),
+    );
+    const second = await h.connect(h.tokens.owner, seats);
+    expect(await second.takeType('welcome')).toMatchObject({ agents: ['build', 'review'] });
+  });
 });
 
 describe('сообщения людей и агентов', () => {

@@ -218,6 +218,24 @@ async function within<T>(work: Promise<T> | undefined, ms: number): Promise<T | 
   }
 }
 
+const roleQueue = new WeakMap<HubCtx, Promise<void>>();
+
+/**
+ * Роли отделов для упоминаний. В фоне: Discord создаёт их медленно, и вход десяти агентов
+ * растянулся бы на минуту. По одной на весь Hub: параллельные проверки завели бы дубли.
+ */
+function ensureRoles(ctx: HubCtx, names: Iterable<string>): void {
+  let queue = roleQueue.get(ctx) ?? Promise.resolve();
+  for (const name of names)
+    queue = queue.then(async () => {
+      if (!ctx.guild) return;
+      await ensureMentionableRole(ctx.client.rest, ctx.guild.id, name).catch((error) =>
+        ctx.log('role_error', { error: String(error) }),
+      );
+    });
+  roleQueue.set(ctx, queue);
+}
+
 async function onHello(
   ctx: HubCtx,
   ws: WebSocket,
@@ -259,6 +277,7 @@ async function onHello(
   ctx.connections.set(ws, conn);
   const hands: string[] = [];
   const entered: AgentEntry[] = [];
+  const roles = new Set<string>();
   for (const original of hello.agents) {
     if (original.attach) {
       const target = project.agents.get(original.name);
@@ -279,6 +298,8 @@ async function onHello(
     for (let n = 2; n < 20; n += 1) {
       const taken = project.agents.get(decl.name);
       if (!taken?.conn || taken.conn === conn || taken.ownerId !== invite.userId) break;
+      // Соединение уже мертво, просто ещё не разобрано (клиент перезапустился): имя свободно.
+      if (taken.conn.ws.readyState !== 1) break;
       decl = { ...original, name: `${original.name}-${n}`.slice(0, 40) };
     }
     const existing = project.agents.get(decl.name);
@@ -292,13 +313,7 @@ async function onHello(
     const entry = enterAgent(ctx, conn, decl, existing);
     project.agents.set(decl.name, entry);
     conn.agents.add(decl.name);
-    if (decl.role && ctx.guild) {
-      await ensureMentionableRole(
-        ctx.client.rest,
-        ctx.guild.id,
-        `${project.id}-dept-${decl.role}`,
-      ).catch((error) => ctx.log('role_error', { error: String(error) }));
-    }
+    if (decl.role) roles.add(`${project.id}-dept-${decl.role}`);
     entered.push(entry);
   }
   send(conn, {
@@ -310,6 +325,7 @@ async function onHello(
     lang: ctx.lang,
     features: [FEATURE_RECEIPTS],
   });
+  ensureRoles(ctx, roles);
   // Почта — после приветствия: клиент уже знает, подтверждать ли её квитанциями.
   for (const entry of entered) flushOutbox(entry);
   ctx.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
