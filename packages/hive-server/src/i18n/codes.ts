@@ -22,6 +22,12 @@ export interface CodeParams {
   'host.unsupported': { action: string };
   'host.whyWindows': Record<string, never>;
   'host.whyNoTmux': Record<string, never>;
+  'host.closed': { dept: string; count: number };
+  'host.wtRemoved': { path: string };
+  'host.wtGone': { path: string };
+  'host.wtProtected': { path: string };
+  'host.wtBusy': { path: string };
+  'host.wtGit': { path: string; error: string };
   // Плагин внутри сессии (mcp.ts)
   'seat.pressed': Record<string, never>;
   'seat.chosen': { key: string };

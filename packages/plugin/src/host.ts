@@ -2,11 +2,17 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
+  FEATURE_CLOSE_DEPT,
+  closeRequestSchema,
   effortSchema,
   launchRequestSchema,
+  worktreeRemovalSchema,
+  type CloseReport,
   type LaunchRequest,
   type ServerMessage,
 } from 'hive-server/wire';
+import { listWorktrees, removeConfirmedWorktree } from 'hive-server/worktrees';
+import { closeDepartment } from './closing.js';
 import {
   readClaudeUsage,
   readCodexUsage,
@@ -143,6 +149,7 @@ function capabilities(link: ProjectLink) {
     platform: process.platform,
     canLaunch: tmux,
     harnesses: ['claude', 'codex'] as Array<'claude' | 'codex'>,
+    features: [FEATURE_CLOSE_DEPT],
     ...(cwd ? { cwd } : {}),
     ...(tmux
       ? {}
@@ -283,6 +290,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
           role: d.role.slice(0, 24),
           running,
           ...(d.dept ? { dept: d.dept } : {}),
+          ...(d.lead ? { lead: true } : {}),
+          startedAt: d.startedAt,
           ...(background ? { background } : {}),
           ...(subs?.running.length ? { subagents: subs.running.slice(0, 50) } : {}),
           ...(subs?.total ? { subagentsTotal: subs.total } : {}),
@@ -347,6 +356,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       ...(req.task ? { brief: req.task } : {}),
       autoCompact: autoCompact(),
     });
+    // Снимок worktree при запуске: при закрытии отдела по нему видно, что появилось при нём.
+    const worktrees = listWorktrees(cwd);
+    if (worktrees) dep.worktreeBase = worktrees.map((w) => w.path);
     const fresh = withSettings(dep);
     upsertSession(fresh);
     startSession(
@@ -360,7 +372,83 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     return said('host.started', { name: req.name, cwd });
   };
 
+  /** Закрыть отдел по приказу Hub: сессии, реестр, worktree; итог — отчётом в ответе. */
+  const onClose = async (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
+    let ok = true;
+    let text = '';
+    let report: CloseReport | undefined;
+    let result: Said | undefined;
+    try {
+      if (!link.project) throw new CodedError('host.noProject', {});
+      const req = closeRequestSchema.parse(JSON.parse(msg.target ?? '{}'));
+      const closed = await closeDepartment(link.project, req);
+      report = closed.report;
+      // Не всех удалось остановить — Hub повторит (повтор не трогает уже закрытых).
+      ok = closed.stopFailed.length === 0;
+      result = said('host.closed', { dept: req.dept, count: report.stopped.length });
+      text = result.text;
+      log(
+        `${link.project}: отдел ${req.dept} закрыт (${req.reason}, ${msg.by}) — остановлены: ${report.stopped.join(', ') || 'никто'}; worktree удалены: ${report.removed.length}, оставлены: ${report.kept.length}${report.errors.length ? `; ошибки: ${report.errors.join('; ')}` : ''}`,
+      );
+    } catch (error) {
+      ok = false;
+      text = error instanceof Error ? error.message : String(error);
+      if (error instanceof CodedError) result = { text, coded: error.coded };
+      log(`${link.project}: закрыть отдел не вышло — ${text}`);
+    }
+    link.ws?.send(
+      JSON.stringify({
+        t: 'control_result',
+        reqId: msg.reqId,
+        ok,
+        text,
+        ...(result ? { result: result.coded } : {}),
+        ...(report ? { closed: report } : {}),
+      }),
+    );
+    setTimeout(() => reportSessions(link, true), 1500).unref();
+  };
+
+  /** Удалить worktree, который человек решил не оставлять (работа в нём пропадёт). */
+  const onWorktreeRemove = (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
+    let ok = false;
+    let result: Said;
+    try {
+      const req = worktreeRemovalSchema.parse(JSON.parse(msg.target ?? '{}'));
+      const done = removeConfirmedWorktree(req.repo, req.path);
+      if (done.ok) {
+        ok = true;
+        result = said('host.wtRemoved', { path: req.path });
+      } else if (done.why === 'gone') result = said('host.wtGone', { path: req.path });
+      else if (done.why === 'protected') result = said('host.wtProtected', { path: req.path });
+      else if (done.why === 'busy') result = said('host.wtBusy', { path: req.path });
+      else result = said('host.wtGit', { path: req.path, error: (done.error ?? '').slice(0, 200) });
+      log(`${link.project}: worktree ${req.path} (${msg.by}) — ${result.text}`);
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      result = { text, coded: { code: 'host.wtGit', params: { path: '?', error: text } } };
+      log(`${link.project}: удалить worktree не вышло — ${text}`);
+    }
+    link.ws?.send(
+      JSON.stringify({
+        t: 'control_result',
+        reqId: msg.reqId,
+        ok,
+        text: result.text,
+        result: result.coded,
+      }),
+    );
+  };
+
   const onControl = (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
+    if (msg.action === 'close_dept') {
+      void onClose(link, msg);
+      return;
+    }
+    if (msg.action === 'worktree_remove') {
+      onWorktreeRemove(link, msg);
+      return;
+    }
     let ok = true;
     let result: Said | undefined;
     let text = '';

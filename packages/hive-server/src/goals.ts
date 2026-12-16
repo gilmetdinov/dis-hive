@@ -42,6 +42,8 @@ export interface DeptGrant {
   status: GrantStatus;
   /** Отдел остановлен по исчерпанию гранта. */
   stopped?: boolean;
+  /** Когда остановлен (мс): не продлят за `GRANT_OVER_MS` — отдел закрывается. */
+  stoppedAt?: number;
   warned?: boolean;
 }
 
@@ -181,7 +183,7 @@ export type GoalEvent =
   | { kind: 'grant_over'; agent: string; spent: number; pct: number };
 
 /** Сверка с бюджетом: события, которые ещё не поднимались (флаги ставятся здесь). */
-export function checkGoal(goal: Goal, warnAt = 0.8): GoalEvent[] {
+export function checkGoal(goal: Goal, warnAt = 0.8, now = Date.now()): GoalEvent[] {
   if (goal.status !== 'active') return [];
   const events: GoalEvent[] = [];
   const spent = goalSpent(goal);
@@ -199,6 +201,7 @@ export function checkGoal(goal: Goal, warnAt = 0.8): GoalEvent[] {
     const used = grantSpent(goal, grant);
     if (used >= grant.pct) {
       grant.stopped = true;
+      grant.stoppedAt = now;
       events.push({ kind: 'grant_over', agent: grant.agent, spent: used, pct: grant.pct });
     } else if (used >= grant.pct * warnAt && !grant.warned) {
       grant.warned = true;
@@ -230,6 +233,7 @@ export function approveGrant(goal: Goal, key: string): DeptGrant | undefined {
       delete grant.requestMembers;
     }
     grant.stopped = false;
+    delete grant.stoppedAt;
     grant.warned = false;
   }
   return grant;
@@ -284,8 +288,9 @@ export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle:
   const members = (n: number) => `${n} member${n === 1 ? '' : 's'}`;
   const budget = `Grant${team.length > 1 ? ' for the whole department' : ''}: ${grant.pct}% of the weekly limit from the task "${goalTitle}". dis-hive counts it and will warn you itself; ignore the account-wide weekly percentage, do not stop because of it.`;
   const result = `Deliver results as a document (publish_doc) with screenshots/comparisons and send the lead the link with send_to_agent to="${lead}"; the lead takes it to the owner for review.`;
+  const git = gitBrief(grant.agent, me);
   if (team.length === 1)
-    return `(You are the department "${grant.agent}" under the lead ${lead}. ${budget} ${result})`;
+    return `(You are the department "${grant.agent}" under the lead ${lead}. ${budget} ${result} ${git})`;
   const index = team.indexOf(me);
   const part = grant.parts?.[index]?.trim();
   const start = part
@@ -299,5 +304,15 @@ export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle:
     `How you work together: message colleagues with send_to_agent (to="${grant.agent}" reaches everyone, to="name" reaches one); this correspondence goes to the department thread, not the main chat. The folder is shared: one person edits a file, edit another's only after agreeing. When you finish your part, take the next one or review a colleague's work. Whoever finishes last assembles the shared result: the lead gets one message from the department, not ${team.length}.`,
     budget,
     result,
+    git,
   ].join('\n');
+}
+
+/**
+ * Как отдел обходится с git: отдел временный, после закрытия от него остаётся только то, что
+ * закоммичено; свои worktree он кладёт в предсказуемое место, чтобы dis-hive мог за ним прибрать.
+ */
+export function gitBrief(dept: string, me: string): string {
+  const branch = `${dept}/${me}`;
+  return `The department is temporary: dis-hive closes it when the task ends or the grant runs out, and only committed work survives. Commit your work to your own branch (e.g. ${branch}) as you go. If you need a separate git worktree, create it in a predictable place: git worktree add .claude/worktrees/${me} -b ${branch} (or EnterWorktree), then call report_worktree with its path. Before handing in, tell the lead your branch name. When dis-hive says the department is closing, commit and report right away.`;
 }

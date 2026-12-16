@@ -13,7 +13,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
   MAX_TEAM,
   type DeliveredMessage,
@@ -48,14 +48,15 @@ import {
   readRegistry,
   refreshedSession,
   relaunchSession,
-  removeSession,
   sessionAlive,
   sessionName,
   upsertSession,
   RECAP_FLAG,
+  REGISTRY_FILE,
   type ManagedSession,
   claudeProjectDir,
 } from 'hive-server/sessions';
+import { addReported, canonical, listWorktrees } from 'hive-server/worktrees';
 import { readSubagents } from 'hive-server/subagents';
 
 const VERSION = '0.1.0';
@@ -1008,11 +1009,22 @@ const TOOLS = [
   },
   {
     name: 'retire_department',
-    description: 'Lead: close a whole department (all its sessions) or one member — by name.',
+    description:
+      'Lead: close a whole department (all its sessions) or one member — by name. dis-hive closes it: live members get up to 2 minutes to commit and report, then the sessions stop, their records are removed and clean merged worktrees are deleted; the rest goes to the owner. You get a summary.',
     inputSchema: {
       type: 'object',
       properties: { name: { type: 'string' } },
       required: ['name'],
+    },
+  },
+  {
+    name: 'report_worktree',
+    description:
+      'Department member: register a git worktree you created (path), so dis-hive can tidy it up when the department closes. A worktree with uncommitted, untracked or unmerged work is never deleted without the owner.',
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string', description: 'path of the worktree (or inside it)' } },
+      required: ['path'],
     },
   },
   {
@@ -1232,23 +1244,27 @@ async function callTool(name: string, args: Json): Promise<Json> {
           : text(ack.error ?? 'error', true);
       }
       case 'retire_department': {
-        const name = String(args['name'] ?? '');
-        const project = welcome?.project ?? 'x';
-        const alive = departments();
-        const names = new Set(
-          readRegistry()
-            .filter((d) => d.project === project && (d.dept === name || d.name === name))
-            .map((d) => d.name),
+        const name = String(args['name'] ?? '').toLowerCase();
+        if (name === agentName) return text('you cannot close yourself', true);
+        // Закрывает Hub через сервис запуска владельца: время сохранить работу, реестр, worktree.
+        const reply = await requestHub({ t: 'retire', agent: agentName, name });
+        if (reply.t !== 'reply') return text('unexpected reply from Hub', true);
+        return reply.ok ? text(reply.text ?? 'closing') : text(reply.error ?? 'error', true);
+      }
+      case 'report_worktree': {
+        const project = welcome?.project;
+        if (!process.env['DISHIVE_MANAGED'] || !project)
+          return text('only for department sessions started by dis-hive', true);
+        const raw = String(args['path'] ?? '').replace(/^~(?=\/|$)/, homedir());
+        const path = canonical(resolve(raw));
+        const worktrees = listWorktrees(path);
+        const wt = worktrees?.find((w) => path === w.path || path.startsWith(`${w.path}/`));
+        if (!worktrees || !wt) return text(`${path} is not inside a git worktree`, true);
+        if (wt.main) return text(`${wt.path} is the main worktree, not yours to register`, true);
+        addReported(REGISTRY_FILE, project, agentName, wt.path);
+        return text(
+          `registered ${wt.path}${wt.branch ? ` (branch ${wt.branch})` : ''}: when the department closes, dis-hive removes it if everything there is committed and merged; otherwise the owner decides`,
         );
-        if (alive.includes(departmentSession(project, name))) names.add(name);
-        if (names.has(agentName)) return text('you cannot close yourself', true);
-        if (names.size === 0) return text(`no department ${name}`, true);
-        for (const member of names) {
-          const session = departmentSession(project, member);
-          if (alive.includes(session)) tmux(['kill-session', '-t', `=${session}`]);
-          removeSession(project, member);
-        }
-        return text(`closed: ${[...names].join(', ')}`);
       }
       case 'list_departments': {
         const alive = departments();

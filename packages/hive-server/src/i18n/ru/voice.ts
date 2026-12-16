@@ -49,6 +49,15 @@ export const codes: CodeTexts = {
   'host.unsupported': (p: { action: string }) => `сервис запуска не умеет ${p.action}`,
   'host.whyWindows': () => 'на Windows запуск агентов из Discord пока не поддерживается',
   'host.whyNoTmux': () => 'не установлен tmux (brew install tmux)',
+  'host.closed': (p: { dept: string; count: number }) =>
+    `отдел ${p.dept} закрыт: остановлено сессий — ${p.count}`,
+  'host.wtRemoved': (p: { path: string }) => `worktree ${p.path} удалён`,
+  'host.wtGone': (p: { path: string }) => `worktree ${p.path} уже нет`,
+  'host.wtProtected': (p: { path: string }) =>
+    `${p.path} — главный или заблокированный worktree, не трогаю`,
+  'host.wtBusy': (p: { path: string }) =>
+    `в ${p.path} ещё что-то работает (или проверить не вышло) — не удаляю`,
+  'host.wtGit': (p: { path: string; error: string }) => `git не смог удалить ${p.path}: ${p.error}`,
   'seat.pressed': () => 'нажато',
   'seat.chosen': (p: { key: string }) => `выбран вариант ${p.key}`,
   'seat.noTerminal': () => 'терминал сессии недоступен (сессия не в tmux/herdr)',

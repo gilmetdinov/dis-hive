@@ -120,12 +120,15 @@ import {
   type GoalEvent,
 } from './goals.js';
 import { updateBoard } from './board.js';
+import { GRANT_OVER_MS, deptKey, isDeptSession, sessionView } from './departments.js';
+import { DeptDesk } from './dept-desk.js';
 import { CARD_GRACE_MS, cardStep, cardText, type CardWanted } from './cards.js';
 import { officeDue, sessionsUrgent, statusUrgent } from './pacing.js';
 import { dialogKey } from './terminal.js';
 import { TrafficMeter, trafficLog, type TrafficKind } from './traffic.js';
 import type {
   AgentStatus,
+  CloseReport,
   ControlAction,
   HostInfo,
   LaunchRequest,
@@ -152,7 +155,7 @@ const KINDS: ChannelKind[] = ['work', 'decisions', 'docs'];
 const CHAT_MAX = 500;
 const CHAT_RATE = { count: 4, windowMs: 10 * 60_000 };
 
-interface Project {
+export interface Project {
   id: string;
   channels: Partial<Record<ChannelKind, TextChannel>>;
   agents: Map<string, AgentEntry>;
@@ -178,20 +181,24 @@ interface Project {
 }
 
 /** Итог команды подключению: `text` — на языке сервера, `note` — пометка над экраном агента. */
-interface ControlResult {
+export interface ControlResult {
   ok: boolean;
   text: string;
   note?: string;
+  /** Итог закрытия отдела (сервис запуска). */
+  closed?: CloseReport;
 }
 
-interface HostState {
+export interface HostState {
   info: HostInfo;
+  /** Когда подключился (мс): сразу после подключения сверка отделов его картине не верит. */
+  since: number;
   /** Сколько долларов весит 1% недельного лимита Claude владельца. */
   usdPerPct?: number;
   sessions: ManagedSessionInfo[];
 }
 
-interface Connection {
+export interface Connection {
   ws: WebSocket;
   invite: Invite;
   project: Project;
@@ -201,7 +208,7 @@ interface Connection {
   ownerName: string;
 }
 
-interface AgentEntry extends OnlineAgent {
+export interface AgentEntry extends OnlineAgent {
   project: string;
   conn?: Connection;
   /** Подключения-«руки» (attach): инструменты от имени агента без доставки. */
@@ -365,6 +372,8 @@ export class Hub {
   /** Модель озвучки, которой нет: о чём уже сказали людям в этом разговоре (язык). */
   private voiceNoticed?: Language;
   private ttsSeen?: { at: number; languages: Set<string> | undefined };
+  /** Отделы: закрытия, сверка, worktree (dept-desk.ts, departments.ts). */
+  private readonly desk: DeptDesk;
 
   constructor(private readonly options: HubOptions) {
     this.store = new Store(options.stateFile);
@@ -388,6 +397,24 @@ export class Hub {
       // Переименования каналов Discord лимитирует жёстко (дважды за 10 минут на канал): при такой
       // остановке не ждём десять минут молча, а откладываем повтор (`ChannelRenamer`).
       rest: { rejectOnRateLimit: (data) => this.renamer.rejects(data) },
+    });
+    this.desk = new DeptDesk({
+      t: () => this.t,
+      store: this.store,
+      client: this.client,
+      projects: this.projects,
+      live: (agent) => live(agent),
+      hostFor: (project, userId) => this.hostFor(project, userId),
+      hostWith: (project, name) => this.hostWith(project, name),
+      controlConn: (conn, agent, action, by, options) =>
+        this.controlConn(conn, agent, action, by, options),
+      notice: (agent, text, authorId) => this.notice(agent, text, authorId),
+      leadOf: (project, ownerId) => this.leadOf(project, ownerId),
+      forgetAgent: (project, name, why) => this.forgetAgent(project, name, why),
+      scheduleOffice: (project, delay) => this.scheduleOffice(project, delay),
+      audit: (text) => this.audit(text),
+      log: (event, data) => this.log(event, data),
+      tidyRoles: (depts) => this.tidyRoles(depts),
     });
   }
 
@@ -450,6 +477,7 @@ export class Hub {
     });
     this.wss.on('connection', (ws, req) => this.onConnection(ws, req));
     setInterval(() => this.heartbeat(), 30_000).unref();
+    this.desk.start();
     // Офис: «свободен N мин» стареет — перерисовка раз в минуту (без изменений не трогаем).
     setInterval(() => {
       for (const project of this.projects.values()) this.scheduleOffice(project);
@@ -2046,7 +2074,14 @@ export class Hub {
     const goal = this.store.goals().find((g) => g.grants.some((x) => x.key === key));
     const grant = goal?.grants.find((x) => x.key === key);
     const project = goal ? this.projects.get(goal.project) : undefined;
-    if (!goal || !grant || !project) {
+    // Грант закрыт (задача завершена, отдел закрыт или закрывается) — одобрять нечего.
+    if (
+      !goal ||
+      !grant ||
+      !project ||
+      (grant.status !== 'pending' && grant.status !== 'active') ||
+      this.desk.closer.closing(project.id).has(deptKey(goal.ownerId, grant.agent))
+    ) {
       await interaction.reply({ content: this.t.grant.closed, flags: MessageFlags.Ephemeral });
       return;
     }
@@ -2278,11 +2313,11 @@ export class Hub {
         }
         this.notice(
           lead,
-          `⏸ Department ${event.agent} used up its grant (~${roundPct(event.spent)}% of ${event.pct}%) and is stopped. If more is needed: spawn_department with the same name and budget_pct as the extension; the owner approves.`,
+          `⏸ Department ${event.agent} used up its grant (~${roundPct(event.spent)}% of ${event.pct}%) and is stopped. If more is needed: spawn_department with the same name and budget_pct as the extension; the owner approves. Without an extension within ${GRANT_OVER_MS / 60_000} minutes dis-hive closes the department.`,
           goal.ownerId,
         );
         await channel?.send({
-          content: this.t.goal.grantOver(event.agent, event.pct),
+          content: this.t.goal.grantOver(event.agent, event.pct, GRANT_OVER_MS / 60_000),
           allowedMentions: { parse: [] },
         });
       }
@@ -2307,13 +2342,25 @@ export class Hub {
     const lead = this.leadOf(project, goal.ownerId);
     let result: string;
     if (action === 'done') {
+      const working = goal.grants.filter((g) => g.status === 'active');
       goal.status = 'done';
       for (const grant of goal.grants)
         if (grant.status === 'active' || grant.status === 'pending') grant.status = 'closed';
       this.store.putGoal(goal);
+      const by = interaction.user.username;
+      for (const grant of working)
+        this.desk.closeDept(
+          project,
+          goal.ownerId,
+          grant.agent,
+          teamOf(grant),
+          true,
+          'goal_done',
+          by,
+        );
       this.notice(
         lead,
-        `🏁 The owner closed the task "${goal.title}". Deliver the result as one document. Close all departments (retire_department) if they are not closed yet: for a new task they start again — propose_goal first, spawn_department after approval (the names can be the same).`,
+        `🏁 The owner closed the task "${goal.title}". Deliver the result as one document. dis-hive closes the task's departments itself: they have 2 minutes to commit and report to you, then you get a summary. For a new task departments start again — propose_goal first, spawn_department after approval (the names can be the same).`,
         goal.ownerId,
       );
       result = this.t.goal.closedBy(interaction.user.username);
@@ -2745,6 +2792,7 @@ export class Hub {
       if (kind === 'gr') return this.decideGrant(interaction, key, value === 'ok');
       if (kind === 'goal') return this.onGoalButton(interaction, key, value);
       if (kind === 'gp') return this.onGoalProposalButton(interaction, key, value);
+      if (kind === 'wt') return this.desk.onWorktreeButton(interaction, key, value);
     }
     if (interaction.customId === 'limits:show' || interaction.customId === 'limits:hide') {
       const show = interaction.customId === 'limits:show';
@@ -3429,6 +3477,19 @@ export class Hub {
       ActionRowBuilder<ButtonBuilder> | ActionRowBuilder<StringSelectMenuBuilder>
     > = [...rows, new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(0, 5))];
     const session = managed?.host.sessions.find((s) => s.name === name);
+    if (
+      mode === 'peek' &&
+      session &&
+      isDeptSession(sessionView(session), this.store.lead(project.id))
+    )
+      rowsAll.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(id('closedept'))
+            .setLabel(this.t.depts.button)
+            .setStyle(ButtonStyle.Danger),
+        ),
+      );
     if (mode === 'peek' && session)
       rowsAll.push(
         new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -3515,6 +3576,8 @@ export class Hub {
       return;
     }
     const by = interaction.user.username;
+    if (action === 'closedept')
+      return this.desk.onCloseDeptButton(interaction, project, name, arg === 'yes');
     const confirm =
       action === 'restart' || action === 'shutdown' || action === 'forget'
         ? this.t.ctl.confirm[action]
@@ -4397,7 +4460,12 @@ export class Hub {
     const member = await this.guild?.members.fetch(invite.userId).catch(() => null);
     const ownerName = member?.displayName ?? invite.userName;
     const conn: Connection = { ws, invite, project, agents: new Set(), alive: true, ownerName };
-    if (hello.host) (project.hosts ??= new Map()).set(conn, { info: hello.host, sessions: [] });
+    if (hello.host)
+      (project.hosts ??= new Map()).set(conn, {
+        info: hello.host,
+        sessions: [],
+        since: Date.now(),
+      });
     this.connections.set(ws, conn);
     const hands: string[] = [];
     for (const original of hello.agents) {
@@ -4795,6 +4863,19 @@ export class Hub {
         await this.hostDialogs(project, conn).catch((error) =>
           this.log('alert_error', { error: String(error) }),
         );
+        // Сервис запуска снова на связи — довести закрытия, которые его ждали.
+        void this.desk.closer.tick();
+        return;
+      }
+      case 'retire': {
+        const agent = this.owns(conn, msg.agent);
+        const result = this.desk.retireByLead(project, agent, msg.name);
+        this.send(conn, {
+          t: 'reply',
+          reqId: msg.reqId,
+          ok: result.ok,
+          ...(result.ok ? { text: result.text } : { error: result.text }),
+        });
         return;
       }
       case 'control_result': {
@@ -4809,6 +4890,7 @@ export class Hub {
           ok: msg.ok,
           text: say(msg.result) ?? msg.text,
           ...(note ? { note } : {}),
+          ...(msg.closed ? { closed: msg.closed } : {}),
         });
         return;
       }

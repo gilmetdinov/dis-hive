@@ -45,6 +45,16 @@ export const codes: typeof ruCodes = {
   'host.unsupported': (p: { action: string }) => `the launch service cannot do ${p.action}`,
   'host.whyWindows': () => 'starting agents from Discord is not supported on Windows yet',
   'host.whyNoTmux': () => 'tmux is not installed (brew install tmux)',
+  'host.closed': (p: { dept: string; count: number }) =>
+    `department ${p.dept} closed: ${p.count} ${p.count === 1 ? 'session' : 'sessions'} stopped`,
+  'host.wtRemoved': (p: { path: string }) => `worktree ${p.path} deleted`,
+  'host.wtGone': (p: { path: string }) => `worktree ${p.path} is already gone`,
+  'host.wtProtected': (p: { path: string }) =>
+    `${p.path} is the main or a locked worktree — not touching it`,
+  'host.wtBusy': (p: { path: string }) =>
+    `something is still running in ${p.path} (or it could not be checked) — not deleting`,
+  'host.wtGit': (p: { path: string; error: string }) =>
+    `git could not delete ${p.path}: ${p.error}`,
   'seat.pressed': () => 'pressed',
   'seat.chosen': (p: { key: string }) => `chose option ${p.key}`,
   'seat.noTerminal': () =>

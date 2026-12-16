@@ -98,8 +98,8 @@ export const goal = {
     `🎯 «${title}»: потрачено ${spent}% из ${total}% недели (<@${owner}>).`,
   over: (title: string, total: number, spent: number, owner: string) =>
     `⏸ «${title}»: бюджет ${total}% недели израсходован (${spent}%) — твои агенты в проекте остановлены (<@${owner}>).`,
-  grantOver: (dept: string, pct: number) =>
-    `⏸ Отдел **${dept}** исчерпал грант ${pct}% и остановлен.`,
+  grantOver: (dept: string, pct: number, minutes: number) =>
+    `⏸ Отдел **${dept}** исчерпал грант ${pct}% и остановлен. Не продлят за ${minutes} мин — отдел закроется.`,
   add10: '+10% бюджета',
   add20: '+20%',
   finish: 'Завершить задачу',

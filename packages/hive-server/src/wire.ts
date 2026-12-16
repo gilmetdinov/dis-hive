@@ -126,6 +126,10 @@ export const controlActionSchema = z.enum([
   'rig_up',
   'rig_down',
   'rig_restart',
+  /** Сервис запуска: закрыть отдел целиком или часть сотрудников (target — JSON CloseRequest). */
+  'close_dept',
+  /** Сервис запуска: удалить worktree по решению человека (target — JSON WorktreeRemoval). */
+  'worktree_remove',
 ]);
 export type ControlAction = z.infer<typeof controlActionSchema>;
 
@@ -172,6 +176,10 @@ export const managedSessionSchema = z.object({
   subagentsTotal: z.number().int().nonnegative().optional(),
   role: z.string().max(24).optional(),
   dept: agentNameSchema.optional(),
+  /** Лид проекта: отделы закрываются, лид — никогда. */
+  lead: z.boolean().optional(),
+  /** Когда сессию завели в реестре (ISO): свежую сверка не трогает. */
+  startedAt: z.string().max(40).optional(),
   /** Стоимость разговора по строке состояния Claude, USD (оценка расхода отдела). */
   costUsd: z.number().min(0).optional(),
   /** Сколько долларов весит 1% недели на моделях этой сессии. */
@@ -209,8 +217,77 @@ export const hostInfoSchema = z.object({
   why: z.string().max(300).optional(),
   /** То же, что `why`, кодом (`host.why*`). */
   whyCode: codedSchema.optional(),
+  /** Что умеет сервис запуска сверх прежнего (`close_dept`): старый их не присылает. */
+  features: z.array(z.string().max(40)).max(20).optional(),
 });
 export type HostInfo = z.infer<typeof hostInfoSchema>;
+
+/** Сервис запуска умеет закрывать отдел сам (сессии, реестр, worktree). */
+export const FEATURE_CLOSE_DEPT = 'close_dept';
+
+/** Почему отдел закрывается. */
+export const closeReasonSchema = z.enum([
+  'goal_done',
+  'lead',
+  'human',
+  'grant_over',
+  'dead',
+  'orphan',
+]);
+export type CloseReason = z.infer<typeof closeReasonSchema>;
+
+/** Закрыть отдел: `whole` — все его сессии (по метке отдела в реестре), иначе только `members`. */
+export const closeRequestSchema = z.object({
+  dept: agentNameSchema,
+  members: z.array(agentNameSchema).max(50),
+  whole: z.boolean(),
+  reason: closeReasonSchema,
+});
+export type CloseRequest = z.infer<typeof closeRequestSchema>;
+
+/** Worktree, который отдел оставил с работой: решение за человеком. */
+export const keptWorktreeSchema = z.object({
+  repo: z.string().max(500),
+  path: z.string().max(500),
+  branch: z.string().max(200).optional(),
+  /** Изменённых отслеживаемых файлов. */
+  changed: z.number().int().nonnegative(),
+  /** Неотслеживаемых файлов не из .gitignore. */
+  untracked: z.number().int().nonnegative(),
+  /** Коммитов, которых нет ни в одной другой ветке. */
+  unmerged: z.number().int().nonnegative(),
+  /** Там ещё работает процесс. */
+  busy: z.boolean().default(false),
+});
+export type KeptWorktree = z.infer<typeof keptWorktreeSchema>;
+
+/** Итог закрытия от сервиса запуска. */
+export const closeReportSchema = z.object({
+  stopped: z.array(agentNameSchema).max(50),
+  /** Не отдел (лид, ручной агент) или нет в реестре: не тронуты. */
+  skipped: z.array(agentNameSchema).max(50).default([]),
+  removed: z
+    .array(
+      z.object({
+        path: z.string().max(500),
+        branch: z.string().max(200).optional(),
+        /** Ветку удалили (`git branch -d`); нет — осталась (не влита в текущую). */
+        branchDeleted: z.boolean().default(false),
+      }),
+    )
+    .max(50)
+    .default([]),
+  kept: z.array(keptWorktreeSchema).max(50).default([]),
+  errors: z.array(z.string().max(300)).max(20).default([]),
+});
+export type CloseReport = z.infer<typeof closeReportSchema>;
+
+/** Удалить worktree по решению человека: работа в нём пропадёт. */
+export const worktreeRemovalSchema = z.object({
+  repo: z.string().max(500),
+  path: z.string().max(500),
+});
+export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
 
 // ── плагин → Hub ─────────────────────────────────────────────────────────────
 
@@ -349,6 +426,15 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     result: codedSchema.optional(),
     /** Пометка над текстом (над экраном агента: «экрана нет, вот шаги по журналу»). */
     note: codedSchema.optional(),
+    /** Итог `close_dept`: старый Hub это поле не знает и отбрасывает. */
+    closed: closeReportSchema.optional(),
+  }),
+  /** Лид закрывает отдел или сотрудника: закрывает Hub через сервис запуска владельца. */
+  z.object({
+    t: z.literal('retire'),
+    reqId: z.string().min(1).max(64),
+    agent: agentNameSchema,
+    name: agentNameSchema,
   }),
   /** Сервис запуска: лимиты подписок владельца компьютера (Claude, Codex). */
   z.object({ t: z.literal('usage'), accounts: z.array(usageAccountSchema).max(4) }),

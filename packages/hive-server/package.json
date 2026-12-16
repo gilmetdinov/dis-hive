@@ -46,6 +46,10 @@
       "types": "./dist/spend.d.ts",
       "default": "./dist/spend.js"
     },
+    "./worktrees": {
+      "types": "./dist/worktrees.d.ts",
+      "default": "./dist/worktrees.js"
+    },
     "./i18n": {
       "types": "./dist/i18n/index.d.ts",
       "default": "./dist/i18n/index.js"

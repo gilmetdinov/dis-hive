@@ -44,6 +44,11 @@ export interface ManagedSession {
   brief?: string;
   /** Порог автосжатия контекста Claude, токены (`--autocompact`); пусто — AUTOCOMPACT_DEFAULT. */
   autoCompact?: number;
+  /**
+   * Worktree репозитория папки на момент запуска (пути). По нему при закрытии отдела видно, какие
+   * worktree появились при нём; нет — папка не git или запись старше этого снимка.
+   */
+  worktreeBase?: string[];
 }
 
 /** Порог автосжатия контекста по умолчанию, токены; Claude сам не даёт больше окна модели. */

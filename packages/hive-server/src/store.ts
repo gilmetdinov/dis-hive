@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { DeptClosure, DeptWatch, WorktreeCard } from './departments.js';
 import type { Goal } from './goals.js';
 import { isLanguage, type Language } from './i18n/index.js';
 
@@ -35,6 +36,12 @@ export interface HubState {
   goals?: Goal[];
   /** Язык сервера. Нет в файле — установка старая (русский) или ещё пустая (английский). */
   language?: Language;
+  /** Закрытия отделов: открытые доводятся и после рестарта, исполненные помнятся сутки. */
+  closures?: DeptClosure[];
+  /** Сверка отделов: наблюдения по проектам (ключ — владелец/отдел). */
+  deptWatch?: Record<string, Record<string, DeptWatch>>;
+  /** Worktree, оставленные отделами с работой: карточки с решением человека. */
+  worktreeCards?: WorktreeCard[];
 }
 
 export function hashToken(token: string): string {
@@ -196,11 +203,11 @@ export class Store {
     this.save();
   }
 
-  /** Незавершённые задачи (активные и остановленные по бюджету). */
-  goals(project?: string): Goal[] {
+  /** Незавершённые задачи (активные и остановленные по бюджету); `withDone` — и завершённые. */
+  goals(project?: string, withDone = false): Goal[] {
     this.load();
     return (this.state.goals ?? []).filter(
-      (g) => g.status !== 'done' && (!project || g.project === project),
+      (g) => (withDone || g.status !== 'done') && (!project || g.project === project),
     );
   }
 
@@ -210,6 +217,66 @@ export class Store {
     const rest = (this.state.goals ?? []).filter((g) => g.id !== goal.id);
     const done = rest.filter((g) => g.status === 'done').slice(-19);
     this.state.goals = [...rest.filter((g) => g.status !== 'done'), ...done, goal];
+    this.save();
+  }
+
+  closures(): DeptClosure[] {
+    this.load();
+    return [...(this.state.closures ?? [])];
+  }
+
+  putClosure(closure: DeptClosure): void {
+    this.load();
+    this.state.closures = [
+      ...(this.state.closures ?? []).filter((c) => c.id !== closure.id),
+      closure,
+    ];
+    this.save();
+  }
+
+  /** Забыть исполненные закрытия старше `doneBefore` (мс). */
+  dropClosures(doneBefore: number): void {
+    this.load();
+    const list = this.state.closures ?? [];
+    const kept = list.filter((c) => c.doneAt === undefined || c.doneAt >= doneBefore);
+    if (kept.length === list.length) return;
+    this.state.closures = kept;
+    this.save();
+  }
+
+  deptWatch(project: string): Record<string, DeptWatch> {
+    this.load();
+    return { ...this.state.deptWatch?.[project] };
+  }
+
+  setDeptWatch(project: string, watch: Record<string, DeptWatch>): void {
+    this.load();
+    const before = JSON.stringify(this.state.deptWatch?.[project] ?? {});
+    if (before === JSON.stringify(watch)) return;
+    const all = { ...this.state.deptWatch };
+    if (Object.keys(watch).length > 0) all[project] = watch;
+    else delete all[project];
+    this.state.deptWatch = all;
+    this.save();
+  }
+
+  worktreeCards(): WorktreeCard[] {
+    this.load();
+    return [...(this.state.worktreeCards ?? [])];
+  }
+
+  putWorktreeCard(card: WorktreeCard): void {
+    this.load();
+    this.state.worktreeCards = [
+      ...(this.state.worktreeCards ?? []).filter((c) => c.id !== card.id),
+      card,
+    ].slice(-200);
+    this.save();
+  }
+
+  dropWorktreeCard(id: string): void {
+    this.load();
+    this.state.worktreeCards = (this.state.worktreeCards ?? []).filter((c) => c.id !== id);
     this.save();
   }
 

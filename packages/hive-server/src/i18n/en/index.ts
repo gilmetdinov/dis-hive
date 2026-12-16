@@ -1,6 +1,7 @@
 import type { ru } from '../ru/index.js';
 import { alert, ask, docs, goal, grant, permission, review } from './cards.js';
 import { ctl, effort, launch, manage, peek, prune, rig, route } from './control.js';
+import { depts } from './depts.js';
 import { goals } from './goals.js';
 import { limits } from './limits.js';
 import { office } from './office.js';
@@ -17,6 +18,7 @@ export const en: typeof ru = {
   reasons,
   office,
   goals,
+  depts,
   limits,
   ask,
   permission,

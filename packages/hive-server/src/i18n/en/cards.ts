@@ -106,8 +106,8 @@ export const goal: typeof ruGoal = {
     `🎯 “${title}”: ${spent}% of ${total}% of the week spent (<@${owner}>).`,
   over: (title: string, total: number, spent: number, owner: string) =>
     `⏸ “${title}”: the ${total}% weekly budget is used up (${spent}%) — your agents in this project are stopped (<@${owner}>).`,
-  grantOver: (dept: string, pct: number) =>
-    `⏸ Department **${dept}** used up its ${pct}% grant and is stopped.`,
+  grantOver: (dept: string, pct: number, minutes: number) =>
+    `⏸ Department **${dept}** used up its ${pct}% grant and is stopped. No extension within ${minutes} min and it closes.`,
   add10: '+10% budget',
   add20: '+20%',
   finish: 'Finish task',
