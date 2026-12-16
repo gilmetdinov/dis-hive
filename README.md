@@ -14,14 +14,9 @@ project/            ← этот репозиторий (код)
                       usage, voice, wire (протокол v1), store (JSON). Это то, что работает.
     plugin/           ЖИВОЙ MCP-сервер внутри сессии Claude Code/Codex (mcp.ts, host.ts) +
                       установщик Windows (install-codex.ps1) + сборка архивов (bundle.mjs).
-    discord/          Шаблон Discord-сервера, план каналов/прав, матрица 9.1 (используется ботом).
-    voice/            Голос: очередь речи (floor.ts — эталон идеи, НЕ подключён) + живой голос бота
-                      в hive-server/src/voice.ts.
-    hub/ core/ bridge/ protocol/ connector-* / rig-adapter/ testing/
-                      МЁРТВЫЕ пакеты (flash F1–F16): справочник идей (greenlight, роутер прав, floor),
-                      НЕ подключены к живому боту. Переносить логику в hive-server/plugin, не целиком.
-    cli/              dis-hive-hub / dis-hive-bridge (doctor, status) — офлайн-диагностика.
-  examples/          примеры hub.yaml / bridge.*.yaml
+    discord/          Шаблон Discord-сервера, план каналов и прав (используется ботом).
+    rig-adapter/      Места OpenRig в офисе: отдельный процесс, подключается к Hub как агент.
+    connector-openrig/ Чтение журналов OpenRig для rig-adapter.
   fixtures/          синтетические фикстуры; OpenRig-снимки read-only
   scripts/           сбор/скруб фикстур OpenRig
 ```
@@ -37,7 +32,7 @@ pnpm lint
 pnpm -F plugin bundle     # собрать дистрибутивы dist/dis-hive-{plugin,codex}-*.zip
 ```
 
-Node ≥ 22, pnpm 12. Секреты только в переменных окружения (`DISCORD_TOKEN`, `DISHIVE_BRIDGE_TOKEN`
+Node ≥ 22, pnpm 12. Секреты только в переменных окружения (`DISCORD_TOKEN`, `DISHIVE_TOKEN`
 и т. п.), в репозитории — лишь `.env.example` с именами.
 
 ## Как запускается живой MVP (для контекста)

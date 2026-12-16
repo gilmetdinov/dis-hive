@@ -1,3 +1,0 @@
-{"type":"user","sessionId":"55555555-5555-4555-8555-555555555555","timestamp":"2026-12-03T07:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Настрой staging"}]}}
-{bisой jsonl}
-{"type":"assistant","timestamp":"2026-12-03T07:00:10Z","message":{"role":"assistant","content":[{"type":"text","text":"Сделано"}]}}
