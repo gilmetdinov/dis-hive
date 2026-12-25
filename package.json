@@ -2,6 +2,13 @@
   "name": "dis-hive",
   "version": "0.0.0",
   "private": true,
+  "description": "Run a team of Claude Code and Codex agents from a Discord server",
+  "license": "MIT",
+  "author": "Timur Gilmetdinov",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gilmetdinov/dis-hive.git"
+  },
   "type": "module",
   "packageManager": "pnpm@12.23.0",
   "engines": {
