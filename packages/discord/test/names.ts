@@ -1,6 +1,6 @@
 import type { ChannelNames } from '../src/index';
 
-/** Имена каналов на двух языках: пакет языков не знает, их передаёт хозяин. */
+/** Channel names in two languages: the package knows none, the host passes them in. */
 export const RU: ChannelNames = {
   work: 'чат',
   office: 'офис',

@@ -11,7 +11,7 @@ import { liveChannel, requestHub, sendHub, settleTask } from './hub-link.js';
 import { departments } from './departments.js';
 import { reportStatus } from './status.js';
 
-/** Список агентов строками: кто, где, чем занят — и как писать. */
+/** Agent list as lines: who, where, busy with what, and how to write to them. */
 export function agentLines(agents: AgentListing[]): string {
   if (agents.length === 0) return 'no agents in the project';
   const lines = agents.map((a) => {
@@ -25,8 +25,8 @@ export function agentLines(agents: AgentListing[]): string {
 }
 
 /**
- * Забрать входящие. Уже показанное каналом — одной строкой шапки: текст есть в разговоре выше,
- * второй раз он только раздувает контекст.
+ * Take the inbox. What the channel already showed is a one-line header: the text is in the
+ * conversation above, and repeating it only bloats the context.
  */
 function takeInbox(): string {
   return state.inbox
@@ -45,7 +45,7 @@ export function text(content: string, isError = false): Json {
   return { content: [{ type: 'text', text: content }], ...(isError ? { isError: true } : {}) };
 }
 
-/** Файлы для discord_post: пути → base64 (до 5 файлов по 8 МБ). */
+/** Files for discord_post: paths → base64 (up to 5 files of 8 MB). */
 function readFiles(paths: unknown): Array<{ name: string; data: string }> {
   if (!Array.isArray(paths)) return [];
   return paths.slice(0, 5).map((raw) => {
@@ -58,8 +58,8 @@ function readFiles(paths: unknown): Array<{ name: string; data: string }> {
 }
 
 /**
- * Лид просит отдел: заявка на грант из бюджета задачи. Отдел поднимает Hub через сервис
- * запуска владельца — только после «Одобрить» в «решениях». То же имя — прибавка к гранту.
+ * The lead asks for a department: a grant request from the task budget. Hub starts the department
+ * via the owner's host service only after "Approve" in "decisions". Same name tops up the grant.
  */
 async function requestDepartment(args: Json): Promise<Json> {
   const name = String(args['name'] ?? '').toLowerCase();
@@ -265,7 +265,7 @@ export async function callTool(name: string, args: Json): Promise<Json> {
       case 'retire_department': {
         const name = String(args['name'] ?? '').toLowerCase();
         if (name === state.agentName) return text('you cannot close yourself', true);
-        // Закрывает Hub через сервис запуска владельца: время сохранить работу, реестр, worktree.
+        // Hub closes it via the owner's host service: time to save work, registry, worktrees.
         const reply = await requestHub({ t: 'retire', agent: state.agentName, name });
         if (reply.t !== 'reply') return text('unexpected reply from Hub', true);
         return reply.ok ? text(reply.text ?? 'closing') : text(reply.error ?? 'error', true);

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
  * dis-hive — Hub MVP.
- *   dis-hive setup  --project <id>          роли и каналы проекта на сервере (идемпотентно)
- *   dis-hive hub    [--project <id> …] [--tunnel] [--port 8790]   все проекты из hub.json + указанные
- *   dis-hive connect --project <id> [--dir <папка>] [--agent <имя>] [--role <отдел>]
- *       подключить папку к проекту: сессии Claude Code и Codex в ней становятся агентами проекта
- *   (проекты удобнее заводить и удалять прямо в Discord: /hive project create|delete|list)
- *   dis-hive invite --project <id> --user <discordId> --name <имя> [--role operator|reader]
- * Окружение: DISCORD_TOKEN, DISCORD_SERVER_ID; данные — DISHIVE_DATA_DIR (по умолчанию ~/.dis-hive).
+ *   dis-hive setup  --project <id>          project roles and channels on the server (idempotent)
+ *   dis-hive hub    [--project <id> …] [--tunnel] [--port 8790]   hub.json projects + listed ones
+ *   dis-hive connect --project <id> [--dir <folder>] [--agent <name>] [--role <department>]
+ *       connect a folder to a project: Claude Code and Codex sessions there become project agents
+ *   (projects are easier to create and delete right in Discord: /hive project create|delete|list)
+ *   dis-hive invite --project <id> --user <discordId> --name <name> [--role operator|reader]
+ * Environment: DISCORD_TOKEN, DISCORD_SERVER_ID; data: DISHIVE_DATA_DIR (default ~/.dis-hive).
  */
 import { homedir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -78,9 +78,9 @@ if (command !== 'hub' && !project) {
 const dataDir = process.env['DISHIVE_DATA_DIR'] ?? join(homedir(), '.dis-hive');
 const stateFile = join(dataDir, 'hub.json');
 
-// Hub живёт под присмотром: упал — поднимается с нарастающей паузой (иначе после сбоя его не поднимет
-// никто: tmux и launchd запускают его один раз). Присмотрщик запускает этот же файл с DISHIVE_SUPERVISED=1;
-// туннель держит он же, чтобы адрес переживал перезапуск Hub.
+// Hub runs supervised: if it dies it is restarted with a growing pause (otherwise nothing would
+// restart it after a crash: tmux and launchd start it once). The supervisor runs this same file
+// with DISHIVE_SUPERVISED=1 and holds the tunnel, so the address survives Hub restarts.
 if (command === 'hub' && process.env['DISHIVE_SUPERVISED'] !== '1') {
   if (process.argv.includes('--no-supervisor')) {
     if (process.argv.includes('--tunnel')) {
@@ -96,7 +96,7 @@ if (command === 'hub' && process.env['DISHIVE_SUPERVISED'] !== '1') {
   }
 }
 
-// Миграция: раньше было по файлу на проект (<id>.json) — приглашения и проекты переносятся в hub.json.
+// Migration: once one file per project (<id>.json); invites and projects move to hub.json.
 {
   const store = new Store(stateFile);
   const files = existsSync(dataDir) ? readdirSync(dataDir) : [];
@@ -105,13 +105,13 @@ if (command === 'hub' && process.env['DISHIVE_SUPERVISED'] !== '1') {
     try {
       const data = JSON.parse(readFileSync(join(dataDir, file), 'utf8')) as { invites?: unknown };
       if (!Array.isArray(data.invites)) continue;
-      // Файлы по проекту остались от установки до перевода интерфейса: она русская.
+      // Per-project files remain from installs that predate UI translation: that UI is Russian.
       if (store.projects().length === 0) store.setLanguage('ru');
       const moved = store.absorb(data.invites as Parameters<Store['absorb']>[0]);
       store.addProject(file.slice(0, -'.json'.length));
       if (moved > 0) console.error(`moved invites from ${file}: ${moved}`);
     } catch {
-      // не файл состояния Hub (plugin.json и т.п.)
+      // not a Hub state file (plugin.json etc.)
     }
   }
 }
@@ -121,10 +121,10 @@ if (command === 'setup') {
   const guildId = need('DISCORD_SERVER_ID');
   const rest = new REST({ version: '10' }).setToken(token);
   const me = (await rest.get(Routes.user('@me'))) as { id: string };
-  // Каналы создаются на языке сервера: у новой установки это английский, у прежней — русский.
+  // Channels are created in the server language: English on a new install, Russian on an older one.
   const store = new Store(stateFile);
   const names = messages(store.initLanguage()).channels;
-  // Каналы, уже названные на другом языке (смену языка не довели до конца), обновляются на месте.
+  // Channels still named in another language (a switch left unfinished) are renamed in place.
   const live = liveChannelNames(
     await fetchGuild(rest, guildId, me.id),
     project,
@@ -148,7 +148,7 @@ if (command === 'setup') {
 if (command === 'connect') {
   const dir = resolve(arg('--dir') ?? process.cwd());
   const store = new Store(stateFile);
-  // Владелец — тот, кому уже выдан токен «owner» (первый запуск: --user <discordId>).
+  // The owner is whoever already holds the "owner" token (first run: --user <discordId>).
   const owner =
     arg('--user') ??
     store.members(project).find((m) => m.userName === 'owner')?.userId ??
@@ -171,20 +171,20 @@ if (command === 'connect') {
   if (arg('--role')) config['role'] = arg('--role');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  // mode действует только при создании: у файла, оставшегося от прежней версии, права могли быть шире.
+  // mode applies only on creation: a file left by an earlier version may have broader permissions.
   chmodSync(configFile, 0o600);
   const server = resolve(
     dirname(fileURLToPath(import.meta.url)),
     '../../plugin/dist/dis-hive-mcp.mjs',
   );
-  // Claude Code: локальная область (~/.claude.json, только эта папка), секретов в конфиге нет.
+  // Claude Code: local scope (~/.claude.json, this folder only), no secrets in the config.
   try {
     execFileSync('claude', ['mcp', 'remove', '--scope', 'local', 'dis-hive'], {
       cwd: dir,
       stdio: 'ignore',
     });
   } catch {
-    // не было
+    // did not exist
   }
   execFileSync(
     'claude',
@@ -202,7 +202,7 @@ if (command === 'connect') {
     ],
     { cwd: dir, stdio: 'ignore' },
   );
-  // Codex: .codex/config.toml проекта (в git не попадает — .git/info/exclude).
+  // Codex: the project's .codex/config.toml (kept out of git via .git/info/exclude).
   mkdirSync(join(dir, '.codex'), { recursive: true });
   const toml = join(dir, '.codex', 'config.toml');
   const block = [
@@ -264,7 +264,7 @@ if (command === 'hub') {
     stateFile,
     log,
     publicUrl: () => publicUrl ?? `ws://127.0.0.1:${port}`,
-    // Голос: локальные whisper-server (8791) и tts-server (8792); DISHIVE_VOICE=off — без голоса.
+    // Voice: local whisper-server (8791) and tts-server (8792); DISHIVE_VOICE=off disables voice.
     ...(process.env['DISHIVE_VOICE'] === 'off'
       ? {}
       : {
@@ -275,10 +275,10 @@ if (command === 'hub') {
           },
         }),
   });
-  // Необработанный reject — в лог, непойманное исключение и SIGTERM/SIGINT — сохранить состояние и выйти.
+  // Log unhandled rejections; on uncaught exception and SIGTERM/SIGINT save state and exit.
   const guards = installProcessGuards({ log, stop: () => hub.stop() });
   const fatal = (error: FatalStartupError) => {
-    // Повторный запуск ничего не изменит: человеку нужно исправить настройку (присмотрщик не перезапускает).
+    // Rerunning changes nothing: a human must fix the setup (the supervisor does not restart).
     console.error(`dis-hive: ${error.message}`);
     return guards.shutdown(EXIT_CONFIG, 'configuration error');
   };

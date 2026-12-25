@@ -13,29 +13,31 @@ import { join, relative, sep } from 'node:path';
 import { USAGE_DIR, readSessionCost, type ScopedShare } from './usage.js';
 
 /**
- * Сколько долларов весит 1% недельного лимита Claude на этом компьютере.
+ * How many dollars make 1% of the Claude weekly limit on this computer.
  *
- * Claude отдаёт стоимость каждой сессии ($) и общий недельный процент аккаунта, но не процент
- * на сессию. Складываем расход ВСЕХ сессий за текущую неделю по журналам Claude Code и делим
- * на недельный процент — получаем курс, которым собственные траты агента переводятся в
- * проценты недели. Из журналов берутся только модель, время и счётчики токенов.
- * У Fable свой потолок внутри недели, и доллар на нём съедает недели больше, чем доллар на
- * Opus/Sonnet: если Claude отдал долю Fable (plan.json), курс считаем отдельно для неё и для
- * остальных, а курс сессии — по её смеси моделей.
- * Журналы сессий с диска пропадают (чистка, удалённый worktree), поэтому посчитанное за неделю
- * хранится в week.json: пропажа журнала или перезапуск не должны уменьшать сумму — иначе курс
- * падает, траты агентов растут на пустом месте и задача ложно встаёт на паузу.
- * Расход с других устройств и из claude.ai в журналах не виден: он делает курс чуть ниже, а
- * траты агентов — чуть выше настоящих.
+ * Claude reports each session's cost ($) and the account's overall weekly percent, but no percent
+ * per session. We add up the spend of ALL sessions this week from the Claude Code logs and divide
+ * by the weekly percent: that rate turns an agent's own spend into percent of the week. Only the
+ * model, time and token counters are taken from the logs.
+ * Fable has its own cap within the week, and a dollar on it eats more of the week than a dollar on
+ * Opus/Sonnet: if Claude reported the Fable share (plan.json), the rate is computed separately for
+ * it and the rest, and a session's rate follows its model mix.
+ * Session logs disappear from disk (cleanup, removed worktree), so the week's computed spend is
+ * kept in week.json: a lost log or a restart must not shrink the sum — otherwise the rate drops,
+ * agents' spend grows out of nothing and a goal is wrongly paused.
+ * Spend from other devices and claude.ai isn't in the logs: it makes the rate slightly lower, and
+ * agents' spend slightly higher than real.
  */
 
 const WEEK_S = 7 * 86_400;
-/** Ниже этого процента курс грубый (процент целый) — берём сохранённый. */
+/** Below this percent the rate is rough (the percent is whole), so the saved one is used. */
 const MIN_PCT = 5;
-/** Доля модели (и остатка), с которой отдельный курс уже не грубый, % недели. */
+/**
+ * Share of the model (and of the rest) from which a separate rate is no longer rough, % of week.
+ */
 const MIN_SHARE = 3;
 
-/** $ за 1M токенов: вход, выход, чтение кэша (запись: ×1.25 на 5 минут, ×2 на час). */
+/** $ per 1M tokens: input, output, cache read (write: ×1.25 for 5 minutes, ×2 for an hour). */
 const PRICES: Array<[RegExp, [number, number, number]]> = [
   [/fable-5-2|mythos-5-2/, [8, 40, 0.2]],
   [/fable|mythos/, [10, 50, 1]],
@@ -73,23 +75,23 @@ export function messageCost(model: string, usage: RawUsage): number {
   return usage.speed === 'fast' ? usd * 2 : usd;
 }
 
-/** Курсы, $ на 1% недели. */
+/** Rates, $ per 1% of the week. */
 export interface Rates {
-  /** Средний по всем моделям. */
+  /** Average over all models. */
   all: number;
-  /** Модель со своим потолком (Fable) и все остальные. */
+  /** The model with its own cap (Fable) and all the others. */
   scoped?: { model: string; rate: number; rest: number };
 }
 
-/** Расход одной сессии за неделю, $ по моделям; пустое имя — модель неизвестна. */
+/** One session's spend for the week, $ by model; an empty name means unknown model. */
 interface SessionWeek {
   models: Record<string, number>;
-  /** Начата до этой недели: полная стоимость от Claude — не про неделю. */
+  /** Started before this week: Claude's full cost isn't about this week. */
   early?: boolean;
 }
 
 interface Split {
-  /** Сколько из `usd` — на модели со своим потолком. */
+  /** How much of `usd` is on models with their own cap. */
   scoped: number;
   usd: number;
 }
@@ -99,13 +101,13 @@ const sum = (models: Record<string, number>) =>
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
 export class WeekMeter {
-  /** Сколько байт журнала уже прочитано (журналы только дописываются). */
+  /** How many bytes of the log are already read (logs are append-only). */
   private readonly offsets = new Map<string, number>();
   private readonly messages = new Map<
     string,
     { at: number; usd: number; session: string; model: string }
   >();
-  /** Сессии, начатые до этой недели: их полная стоимость — не про неделю. */
+  /** Sessions started before this week: their full cost isn't about this week. */
   private readonly early = new Set<string>();
   private rates: Rates | undefined;
   private sessions = new Map<string, SessionWeek>();
@@ -118,13 +120,13 @@ export class WeekMeter {
     private readonly usageDir = USAGE_DIR,
   ) {}
 
-  /** Дочитать журналы и пересчитать курс; undefined — пока не из чего считать. */
+  /** Read the rest of the logs and recompute the rate; undefined: nothing to compute from yet. */
   refresh(nowS = Date.now() / 1000): Rates | undefined {
     this.rates = this.measure(nowS) ?? this.saved();
     return this.rates;
   }
 
-  /** Курс сессии по её моделям за неделю; нет данных — средний. */
+  /** A session's rate from its models over the week; no data: the average. */
   sessionRate(session: string): number | undefined {
     const rates = this.rates;
     if (!rates?.scoped) return rates?.all;
@@ -154,7 +156,7 @@ export class WeekMeter {
       const rest = round2((total.usd - total.scoped) / (week.pct - share.ofWeek));
       if (rate > 0 && rest > 0) rates.scoped = { model: share.model, rate, rest };
     } else {
-      // Доля ещё слишком мала — соотношение моделей берём с прошлого раза.
+      // The share is still too small: take the model ratio from last time.
       const before = this.saved();
       if (before?.scoped) rates.scoped = before.scoped;
     }
@@ -162,7 +164,7 @@ export class WeekMeter {
     return rates;
   }
 
-  /** Доля модели со своим потолком из последнего `/usage` этой недели. */
+  /** Share of the capped model from the last `/usage` of this week. */
   private scopedShare(sinceS: number): ScopedShare | undefined {
     try {
       const plan = JSON.parse(readFileSync(join(this.usageDir, 'plan.json'), 'utf8')) as {
@@ -199,7 +201,7 @@ export class WeekMeter {
     }
   }
 
-  /** Дочитать журналы всех сессий с начала недели. */
+  /** Read the rest of all sessions' logs since the start of the week. */
   private scan(sinceS: number): void {
     let names: string[] = [];
     try {
@@ -215,7 +217,7 @@ export class WeekMeter {
       }
   }
 
-  /** Расход недели по сессиям: журналы, сохранённое раньше и стоимость сессий без журнала. */
+  /** The week's spend by session: logs, previously saved, and cost of sessions without a log. */
   private collect(sinceS: number, resetsAt: number): Map<string, SessionWeek> {
     const out = new Map<string, SessionWeek>();
     for (const m of this.messages.values()) {
@@ -230,14 +232,14 @@ export class WeekMeter {
       else if (before.early) now.early = true;
     }
     for (const [session, s] of out) {
-      // Claude знает стоимость своей сессии точнее журнала (служебные запросы туда не пишутся).
+      // Claude knows its session cost better than the log (service requests aren't written there).
       const own = s.early ? undefined : readSessionCost(session, this.usageDir);
       const usd = sum(s.models);
       if (own && usd > 0 && own > usd)
         for (const model of Object.keys(s.models))
           s.models[model] = ((s.models[model] ?? 0) * own) / usd;
     }
-    // Журнал пропал раньше, чем мы его прочли: известна только стоимость, без модели.
+    // The log vanished before we read it: only the cost is known, not the model.
     for (const session of this.pricedSince(sinceS)) {
       const own = readSessionCost(session, this.usageDir);
       if (own && !out.has(session) && !this.early.has(session))
@@ -247,14 +249,14 @@ export class WeekMeter {
     return out;
   }
 
-  /** Сохранённый расход этой же недели. */
+  /** Saved spend of this same week. */
   private savedWeek(resetsAt: number): Array<[string, SessionWeek]> {
     try {
       const data = JSON.parse(readFileSync(join(this.usageDir, 'week.json'), 'utf8')) as {
         resetsAt?: number;
         sessions?: Record<string, SessionWeek>;
       };
-      // Время сброса Claude отдаёт с дрожанием в секунды.
+      // Claude reports the reset time with a few seconds of jitter.
       if (Math.abs((data.resetsAt ?? 0) - resetsAt) > 3600) return [];
       return Object.entries(data.sessions ?? {});
     } catch {
@@ -262,7 +264,7 @@ export class WeekMeter {
     }
   }
 
-  /** Сессии, чья стоимость обновлялась на этой неделе. */
+  /** Sessions whose cost was updated this week. */
   private pricedSince(sinceS: number): string[] {
     const dir = join(this.usageDir, 'sessions');
     try {
@@ -280,11 +282,11 @@ export class WeekMeter {
       writeFileSync(`${file}.tmp`, `${JSON.stringify(data)}\n`, { mode: 0o600 });
       renameSync(`${file}.tmp`, file);
     } catch {
-      // не сохранилось — посчитаем заново
+      // not saved: we'll recompute
     }
   }
 
-  /** Расход недели по сессиям, $: всего и на модели со своим потолком. */
+  /** The week's spend by session, $: total and on capped models. */
   private split(model: string | undefined): Map<string, Split> {
     const out = new Map<string, Split>();
     for (const [session, { models }] of this.sessions) {
@@ -303,7 +305,7 @@ export class WeekMeter {
       const stat = statSync(path);
       if (stat.mtimeMs / 1000 < sinceS || stat.size === offset) return;
       if (stat.size < offset) offset = 0;
-      // <проект>/<сессия>.jsonl либо <проект>/<сессия>/…/<субагент>.jsonl
+      // <project>/<session>.jsonl or <project>/<session>/…/<subagent>.jsonl
       const session = (relative(this.root, path).split(sep)[1] ?? '').replace(/\.jsonl$/, '');
       fd = openSync(path, 'r');
       const chunk = Buffer.alloc(4 * 1024 * 1024);
@@ -320,10 +322,10 @@ export class WeekMeter {
             this.line(line, session, sinceS);
         rest = Buffer.from(data.subarray(end + 1));
       }
-      // Недописанную строку дочитаем в следующий раз.
+      // An unfinished line is read next time.
       this.offsets.set(path, pos - rest.length);
     } catch {
-      // журнал удалили или он занят — пропускаем
+      // the log was deleted or is busy: skip
     } finally {
       if (fd !== undefined) closeSync(fd);
     }
@@ -345,7 +347,7 @@ export class WeekMeter {
         this.early.add(session);
         return;
       }
-      // Одно сообщение пишется несколькими строками; верна последняя.
+      // One message is written as several lines; the last one is right.
       this.messages.set(`${row.message?.id ?? ''}/${row.requestId ?? ''}`, {
         at,
         usd: messageCost(row.message?.model ?? '', usage),
@@ -353,7 +355,7 @@ export class WeekMeter {
         model: row.message?.model ?? '',
       });
     } catch {
-      // битая строка журнала
+      // broken log line
     }
   }
 }

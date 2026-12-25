@@ -1,17 +1,17 @@
 /**
- * Доска — одно сообщение бота, которое он правит (офис, лимиты). Новое сообщение шлём, только
- * когда Discord подтвердил, что старого нет: обрыв связи или ошибка сервера — не повод
- * плодить доски, правку повторяют позже.
+ * A board is one bot message that it edits (office, limits). A new message is sent only when
+ * Discord has confirmed the old one is gone: a dropped connection or server error is no reason to
+ * multiply boards; the edit is retried later.
  */
 
-/** Discord ответил, что сообщения больше нет (10008 Unknown Message). */
+/** Discord replied that the message no longer exists (10008 Unknown Message). */
 export function messageGone(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 10008;
 }
 
 /**
- * Обновить доску и вернуть её сообщение. `find` ищет доску в канале (и убирает лишние): после
- * обрыва связи прошлая отправка могла дойти, хотя ответа мы не увидели.
+ * Update the board and return its message. `find` looks for the board in the channel (and removes
+ * extras): after a dropped connection the last send may have arrived though we saw no reply.
  */
 export async function updateBoard<M>(board: {
   current: M | undefined;

@@ -1,37 +1,43 @@
 # rig-adapter
 
-Адаптер OpenRig для Hub: места одного рига (`orch-lead@tl`, …) становятся агентами проекта Discord.
-Бинарь: `dis-hive-rig`. Запускается на Mac владельца.
+OpenRig adapter for Hub: the seats of one rig (`orch-lead@tl`, …) become agents of a Discord project.
+Binary: `dis-hive-rig`. Runs on the computer where the rig runs.
 
 ```sh
-export DISHIVE_TOKEN=...            # токен Hub (≥ 16 символов)
+export DISHIVE_TOKEN=...            # Hub token (≥ 16 characters)
 dis-hive-rig --rig tl --hub ws://127.0.0.1:8790 [--dry-run] [--tick-ms 2000]
 ```
 
-## Что делает
+## What it does
 
-- Обнаружение: `rig ps --nodes --rig <имя> --json --full` → места. Имя агента — id места, санитайзенное
-  в `[a-z0-9._-]` (`orch-lead@tl` → `orch-lead.tl`), harness `openrig`, роль из `role`/`podNamespace`, `open=false`.
-- `deliver` → очередь на место. Перед отправкой проверка готовности (порт `rig-seat-state`): место не запущено,
-  идёт компакция (экран `rig capture` или `.openrig/compaction/.../COMPACTION-STATE.json`) или место ждёт ответа
-  (`needsAttention`) — не шлём, повтор каждые 15 с, один раз `post` «⏳ место занято, доставлю позже».
-  Через 30 мин недоставленное снимается. Отправка: `rig send <место> "[из Discord от <автор>, msg <id>] <текст>"`
-  через `execFile` (без shell).
-- Ответы: хвост JSONL-транскрипта (`contextUsage.transcriptPath`, разбор — `connector-openrig`). После доставки
-  ждём ввод с маркером `msg <id>]` и ближайший закрывшийся ход; его финальный текст (≤ 1800 символов) уходит
-  `post` от имени агента с `replyTo`. Ходы без нашей доставки (обычная работа рига) и старше 30 мин не зеркалятся.
-- `stop` → не убиваем ничего: те же правила готовности, `rig send <место> "🛑 СТОП из Discord от <кто>: прекрати текущую работу"`;
-  не доставленные ещё задачи этому месту отменяются.
-- `--dry-run`: `rig send` не вызывается, в лог пишется, что было бы отправлено. Читающие `rig ps`/`rig capture` работают.
+- Discovery: `rig ps --nodes --rig <name> --json --full` → seats. The agent name is the seat id,
+  sanitized to `[a-z0-9._-]` (`orch-lead@tl` → `orch-lead.tl`), harness `openrig`, role from
+  `role`/`podNamespace`, `open=false`.
+- `deliver` → a queue per seat. Readiness is checked before sending (a port of `rig-seat-state`): if
+  the seat is not running, compaction is in progress (the `rig capture` screen or
+  `.openrig/compaction/.../COMPACTION-STATE.json`) or the seat is waiting for an answer
+  (`needsAttention`), nothing is sent; it retries every 15 s and posts once "⏳ the seat is busy,
+  I will deliver this later". Undelivered messages are dropped after 30 minutes. Sending:
+  `rig send <seat> "[from Discord, from <author>, msg <id>] <text>"` via `execFile` (no shell).
+- Replies: the adapter tails the JSONL transcript (`contextUsage.transcriptPath`, parsed by
+  `connector-openrig`). After a delivery it waits for an input with the `msg <id>]` marker and the
+  nearest completed turn; its final text (≤ 1800 characters) is sent as a `post` from the agent with
+  `replyTo`. Turns without our delivery (the rig's normal work) and turns older than 30 minutes are
+  not mirrored.
+- `stop` → nothing is killed: same readiness rules,
+  `rig send <seat> "🛑 STOP from Discord, from <who>: stop what you are doing"`; tasks for this seat
+  that are not delivered yet are cancelled.
+- `--dry-run`: `rig send` is not called, the log shows what would have been sent. The read-only
+  `rig ps`/`rig capture` still run.
 
-## Ограничения
+## Limitations
 
-- Зеркалирование ответов только для мест с JSONL-транскриптом (Claude Code). У opencode-мест (`ops-qa@tl`) транскрипта
-  в `rig ps` нет: доставка работает, ответ в Discord не приходит.
-- Набор мест фиксируется при подключении к Hub (новые места — после реконнекта/перезапуска).
-- Апрувы (`needs_input`) не реализованы: место в состоянии `prompt` просто не получает сообщения.
+- Replies are mirrored only for seats with a JSONL transcript (Claude Code). opencode seats
+  (`ops-qa@tl`) have no transcript in `rig ps`: delivery works, but no reply reaches Discord.
+- The set of seats is fixed when connecting to Hub (new seats appear after a reconnect/restart).
+- Approvals (`needs_input`) are not implemented: a seat in the `prompt` state just gets no messages.
 
-## Структура
+## Layout
 
-Чистая логика: `names.ts`, `format.ts`, `readiness.ts`, `gate.ts`, `seats.ts` (тесты в `test/`).
-Ввод-вывод: `rig.ts` (CLI), `compaction.ts` (файлы), `cli.ts` (WS). Склейка: `adapter.ts`.
+Pure logic: `names.ts`, `format.ts`, `readiness.ts`, `gate.ts`, `seats.ts` (tests in `test/`).
+I/O: `rig.ts` (CLI), `compaction.ts` (files), `cli.ts` (WS). Wiring: `adapter.ts`.

@@ -1,8 +1,8 @@
 import { sanitizeRole } from './names.js';
 
-/** Место рига — то, что нужно адаптеру из `rig ps --nodes --rig <r> --json --full`. */
+/** A rig seat: what the adapter needs from `rig ps --nodes --rig <r> --json --full`. */
 export interface Seat {
-  /** `canonicalSessionName`, например `orch-lead@tl`. */
+  /** `canonicalSessionName`, e.g. `orch-lead@tl`. */
   id: string;
   runtime: string;
   nodeKind: string;
@@ -12,7 +12,7 @@ export interface Seat {
   /** `agentActivity.state`: running | idle | unknown | … */
   activity: string;
   cwd?: string;
-  /** Путь JSONL-транскрипта Claude-места (`contextUsage.transcriptPath`). */
+  /** Path of a Claude seat's JSONL transcript (`contextUsage.transcriptPath`). */
   transcriptPath?: string;
   role?: string;
   model?: string;
@@ -30,7 +30,7 @@ function obj(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-/** Разбор вывода `rig ps --nodes --json`: массив или конверт `{entries: [...]}`. */
+/** Parse `rig ps --nodes --json` output: an array or an `{entries: [...]}` envelope. */
 export function parseSeats(json: unknown): Seat[] {
   const list = Array.isArray(json) ? json : (obj(json).entries ?? obj(json).nodes);
   if (!Array.isArray(list)) return [];
@@ -50,7 +50,7 @@ export function parseSeats(json: unknown): Seat[] {
       activity: str(obj(node.agentActivity).state) ?? 'unknown',
       cwd: str(node.cwd),
       transcriptPath: str(usage.transcriptPath),
-      // роль в узле обычно null; тогда берём под (orch/dev/ops)
+      // a node's role is usually null; then take the pod (orch/dev/ops)
       role: sanitizeRole(str(node.role) ?? str(node.podNamespace)),
       model: str(node.model),
       contextPct: typeof usage.usedPercentage === 'number' ? usage.usedPercentage : undefined,

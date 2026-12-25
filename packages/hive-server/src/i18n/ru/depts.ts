@@ -1,6 +1,6 @@
 import { ruPlural } from '../plural.js';
 
-/** Закрытие отделов и worktree, которые они оставили. */
+/** Department closing and the worktrees they left behind. */
 export const depts = {
   reason: {
     goal_done: 'владелец завершил задачу',
@@ -10,7 +10,7 @@ export const depts = {
     dead: 'все сессии лежали дольше 15 минут',
     orphan: 'нет открытой задачи или гранта',
   },
-  /** Итог в треде отдела. */
+  /** Summary in the department thread. */
   summary: (dept: string, reason: string, stopped: number, details: string) =>
     `🏁 Отдел **${dept}** закрыт: ${reason}. Остановлено: ${ruPlural(stopped, 'сессия', 'сессии', 'сессий')}.${details ? `\n${details}` : ''}`,
   summaryPart: (dept: string, names: string, reason: string) =>

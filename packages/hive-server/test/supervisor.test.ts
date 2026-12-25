@@ -34,8 +34,8 @@ const logTo =
     events.push({ event, ...(data ? { data } : {}) });
   };
 
-describe('присмотр за Hub', () => {
-  it('падение — перезапуск с нарастающей паузой; чистый выход — конец', async () => {
+describe('Hub supervision', () => {
+  it('a crash: restart with a growing delay; a clean exit: done', async () => {
     const events: Log = [];
     const children: FakeChild[] = [];
     const supervisor = new Supervisor({
@@ -46,7 +46,7 @@ describe('присмотр за Hub', () => {
       spawn: () => {
         const child = new FakeChild();
         children.push(child);
-        // Первые три падают, четвёртый выходит штатно.
+        // The first three crash, the fourth exits normally.
         setImmediate(() => child.exit(children.length < 4 ? 1 : 0));
         return asChild(child);
       },
@@ -57,7 +57,7 @@ describe('присмотр за Hub', () => {
     expect(delays).toEqual([5, 10, 20]);
   });
 
-  it('неверная настройка (код 78) — без повторов', async () => {
+  it('bad configuration (code 78): no retries', async () => {
     let spawned = 0;
     const supervisor = new Supervisor({
       log: () => undefined,
@@ -73,7 +73,7 @@ describe('присмотр за Hub', () => {
     expect(spawned).toBe(1);
   });
 
-  it('ошибка запуска (нет переменной окружения, неверный аргумент: коды 2 и 64) — тоже без повторов', async () => {
+  it('launch error (missing env variable, bad argument: codes 2 and 64): no retries either', async () => {
     for (const code of [2, 64]) {
       let spawned = 0;
       const supervisor = new Supervisor({
@@ -91,7 +91,7 @@ describe('присмотр за Hub', () => {
     }
   });
 
-  it('убит сигналом — это сбой, перезапуск', async () => {
+  it('killed by a signal: a failure, restart', async () => {
     let spawned = 0;
     const supervisor = new Supervisor({
       log: () => undefined,
@@ -108,7 +108,7 @@ describe('присмотр за Hub', () => {
     expect(spawned).toBe(2);
   });
 
-  it('ошибка запуска процесса — тоже перезапуск, а не падение присмотрщика', async () => {
+  it('a process spawn error also restarts it, without crashing the supervisor', async () => {
     let spawned = 0;
     const supervisor = new Supervisor({
       log: () => undefined,
@@ -126,7 +126,7 @@ describe('присмотр за Hub', () => {
     expect(spawned).toBe(2);
   });
 
-  it('если процесс проработал долго, пауза начинается заново', async () => {
+  it('if the process ran long, the delay starts over', async () => {
     const events: Log = [];
     let clock = 0;
     let spawned = 0;
@@ -140,7 +140,7 @@ describe('присмотр за Hub', () => {
       spawn: () => {
         spawned += 1;
         const child = new FakeChild();
-        // 1-й и 2-й падают сразу, 3-й «проработал» 200 мс, 4-й падает сразу, 5-й выходит штатно.
+        // 1st and 2nd crash at once, 3rd "ran" 200 ms, 4th crashes at once, 5th exits normally.
         setImmediate(() => {
           if (spawned === 3) clock += 200;
           child.exit(spawned < 5 ? 1 : 0);
@@ -153,7 +153,7 @@ describe('присмотр за Hub', () => {
     expect(delays).toEqual([5, 10, 5, 10]);
   });
 
-  it('смена адреса туннеля перезапускает Hub сразу, без паузы', async () => {
+  it('a tunnel address change restarts Hub at once, without a delay', async () => {
     const envs: Array<Record<string, string>> = [];
     const children: FakeChild[] = [];
     const supervisor = new Supervisor({
@@ -176,7 +176,7 @@ describe('присмотр за Hub', () => {
     expect(await run).toBe(0);
   });
 
-  it('остановка: SIGTERM, а если не слушает — SIGKILL после ожидания', async () => {
+  it('stop: SIGTERM, and if ignored, SIGKILL after a wait', async () => {
     const child = new FakeChild(false);
     const supervisor = new Supervisor({
       log: () => undefined,
@@ -191,11 +191,11 @@ describe('присмотр за Hub', () => {
   });
 });
 
-describe('присмотр за настоящим процессом', () => {
+describe('supervising a real process', () => {
   let dir: string;
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('процесс падает дважды, на третий раз работает — присмотрщик поднимает его сам', async () => {
+  it('the process crashes twice, works the third time: the supervisor brings it up itself', async () => {
     dir = mkdtempSync(join(tmpdir(), 'dis-hive-supervise-'));
     const counter = join(dir, 'runs');
     writeFileSync(counter, '0');
@@ -220,8 +220,8 @@ describe('присмотр за настоящим процессом', () => {
   });
 });
 
-describe('туннель', () => {
-  it('адрес берётся из вывода cloudflared и сообщается наружу как wss://', async () => {
+describe('tunnel', () => {
+  it('the address is taken from cloudflared output and reported as wss://', async () => {
     const urls: Array<string | undefined> = [];
     const child = new FakeChild();
     const tunnel = new TunnelKeeper({
@@ -235,7 +235,7 @@ describe('туннель', () => {
     tunnel.stop();
   });
 
-  it('туннель упал — адрес сброшен, процесс запущен заново', async () => {
+  it('the tunnel crashed: the address is reset, the process restarted', async () => {
     const urls: Array<string | undefined> = [];
     const children: FakeChild[] = [];
     const tunnel = new TunnelKeeper({
@@ -259,7 +259,7 @@ describe('туннель', () => {
     tunnel.stop();
   });
 
-  it('cloudflared не установлен — один раз сообщаем и больше не пытаемся', async () => {
+  it('cloudflared is not installed: report once and stop trying', async () => {
     const events: Log = [];
     let spawned = 0;
     let unavailable = false;
@@ -290,11 +290,11 @@ describe('туннель', () => {
   });
 });
 
-describe('superviseSelf: настоящий процесс с сигналом', () => {
+describe('superviseSelf: a real process with a signal', () => {
   let dir: string;
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('рабочий процесс падает, поднимается снова; SIGTERM присмотрщику останавливает и его, и рабочий', async () => {
+  it('the worker crashes and comes back; SIGTERM to the supervisor stops both it and the worker', async () => {
     dir = mkdtempSync(join(tmpdir(), 'dis-hive-supervise-self-'));
     const state = join(dir, 'state.json');
     writeFileSync(state, JSON.stringify({ runs: 0, pids: [] }));
@@ -328,6 +328,6 @@ describe('superviseSelf: настоящий процесс с сигналом',
     const worker = read().pids[1] as number;
     parent.kill('SIGTERM');
     expect(await exited).toBe(0);
-    expect(() => process.kill(worker, 0)).toThrow(); // рабочего уже нет
+    expect(() => process.kill(worker, 0)).toThrow(); // the worker is already gone
   }, 30_000);
 });

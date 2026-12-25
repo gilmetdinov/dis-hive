@@ -43,14 +43,14 @@ const base: IncomingContext = {
   botMentioned: false,
 };
 
-describe('адресация (8.4, MVP)', () => {
-  it('@имя и «имя:» в начале', () => {
+describe('addressing', () => {
+  it('@name and "name:" at the start', () => {
     expect(addressedNames('@lead сделай отчёт')).toEqual(['lead']);
     expect(addressedNames('astra, глянь')).toEqual(['astra']);
     expect(addressedNames('почта me@lead.ru')).toEqual([]);
   });
 
-  it('роль департамента адресует всех агентов с этим role', () => {
+  it('a department role addresses all agents with that role', () => {
     const result = route(
       { ...base, mentionedRoles: ['demo-app-dept-backend'] },
       agents,
@@ -59,7 +59,7 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.targets.sort()).toEqual(['helper', 'lead']);
   });
 
-  it('reply агенту важнее треда и имён', () => {
+  it('a reply to an agent beats the thread and names', () => {
     const result = route(
       { ...base, text: 'да', replyToAgent: 'lead', threadAgent: 'helper' },
       agents,
@@ -68,13 +68,13 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.targets).toEqual(['lead']);
   });
 
-  it('чужую закрытую сессию задачей не тронуть (M10)', () => {
+  it('a foreign closed session cannot be given a task', () => {
     const result = route({ ...base, text: '@astra сделай' }, agents, 'demo-app');
     expect(result.targets).toEqual([]);
     expect(result.denied[0]?.agent).toBe('astra');
   });
 
-  it('открытый агент принимает задачи от других операторов', () => {
+  it('an open agent accepts tasks from other operators', () => {
     const result = route(
       { ...base, authorId: 'friend', text: '@helper помоги' },
       agents,
@@ -83,13 +83,13 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.targets).toEqual(['helper']);
   });
 
-  it('без права оператора — отказ всем', () => {
+  it('without the operator right everyone is refused', () => {
     const result = route({ ...base, authorIsOperator: false, text: '@lead x' }, agents, 'demo-app');
     expect(result.targets).toEqual([]);
     expect(result.denied).toHaveLength(1);
   });
 
-  it('неизвестное имя и роль без агентов — в unknown', () => {
+  it('an unknown name and a role without agents go to unknown', () => {
     const result = route(
       { ...base, text: '@ghost x', mentionedRoles: ['demo-app-dept-devops'] },
       agents,
@@ -98,7 +98,7 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.unknown.sort()).toEqual(['demo-app-dept-devops', 'ghost']);
   });
 
-  it('без адресата — слушателю проекта (лиду)', () => {
+  it('no addressee: to the project listener (the lead)', () => {
     const result = route(
       { ...base, text: 'заведите отдел графики', defaultAgent: 'lead' },
       agents,
@@ -107,7 +107,7 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.targets).toEqual(['lead']);
   });
 
-  it('явный адресат важнее слушателя', () => {
+  it('an explicit addressee beats the listener', () => {
     const result = route(
       { ...base, text: '@helper глянь', defaultAgent: 'lead' },
       agents,
@@ -116,7 +116,7 @@ describe('адресация (8.4, MVP)', () => {
     expect(result.targets).toEqual(['helper']);
   });
 
-  it('сообщение чужого — слушатель закрыт, отказ', () => {
+  it("a stranger's message: the listener is closed, refused", () => {
     const result = route(
       { ...base, authorId: 'friend', text: 'сделайте', defaultAgent: 'lead' },
       agents,
@@ -127,9 +127,9 @@ describe('адресация (8.4, MVP)', () => {
   });
 });
 
-describe('имя агента голосом', () => {
+describe('agent name by voice', () => {
   const agents = ['lead', 'combat', 'design', 'design-review', 'motion', 'research'];
-  it('кириллица и падежи', () => {
+  it('Cyrillic and grammatical cases', () => {
     expect(spokenAgent('Лид, посмотри худ', agents, 'lead')).toBe('lead');
     expect(spokenAgent('слушай лиду передай', agents, 'lead')).toBe('lead');
     expect(spokenAgent('Комбат, что по балансу?', agents, 'lead')).toBe('combat');
@@ -143,27 +143,27 @@ describe('имя агента голосом', () => {
       ),
     ).toBe('lead');
   });
-  it('по-английски: лид и отделы называются как есть', () => {
+  it('in English: lead and departments are called by their names', () => {
     expect(spokenAgent('Lead, take a look at the HUD', agents, 'lead')).toBe('lead');
     expect(spokenAgent('hey leader can you check this', agents, 'lead')).toBe('lead');
     expect(spokenAgent('Combat, what about the balance?', agents, 'lead')).toBe('combat');
     expect(spokenAgent('research, redo the summary', agents, 'lead')).toBe('research');
   });
-  it('обычная английская речь — никому', () => {
+  it('ordinary English speech: to nobody', () => {
     expect(spokenAgent('so did you watch that video at all', agents, 'lead')).toBeUndefined();
   });
-  it('обычная речь — никому', () => {
+  it('ordinary speech: to nobody', () => {
     expect(spokenAgent('ну ты видел этот ролик вообще', agents, 'lead')).toBeUndefined();
     expect(spokenAgent('давай потом обсудим', agents, 'lead')).toBeUndefined();
   });
 });
 
-describe('куда уходит сообщение агента', () => {
+describe('where an agent message goes', () => {
   const now = 1_000_000_000;
   const min = 60_000;
   const chat = { threadId: 'task', at: now - min, voice: false };
   const spoken = { threadId: 'voice-old', at: now - min, voice: true };
-  it('голосовой разговор: каждый ответ в тред голоса, и после перезахода', () => {
+  it('voice conversation: every reply into the voice thread, also after rejoining', () => {
     expect(replyPlace({ pending: spoken, liveVoiceThread: 'voice-new', now })).toEqual({
       threadId: 'voice-new',
       answer: true,
@@ -178,11 +178,11 @@ describe('куда уходит сообщение агента', () => {
       }).threadId,
     ).toBe('voice-new');
   });
-  it('разговор затих — общее сообщение в общий чат', () => {
+  it('the conversation went quiet: a general message goes to the common chat', () => {
     const old = { ...spoken, at: now - 11 * min };
     expect(replyPlace({ pending: old, liveVoiceThread: 'v', now }).threadId).toBeUndefined();
   });
-  it('чат: первое сообщение — ответ в тред, следующее — в общий чат', () => {
+  it('chat: the first message is a reply in the thread, the next goes to the common chat', () => {
     expect(replyPlace({ pending: chat, now })).toEqual({
       threadId: 'task',
       answer: true,
@@ -190,7 +190,7 @@ describe('куда уходит сообщение агента', () => {
     });
     expect(replyPlace({ now }).threadId).toBeUndefined();
   });
-  it('вопрос из чата во время голоса не озвучивается; reply_to точнее всего', () => {
+  it('a chat question during voice is not spoken; reply_to is the most precise', () => {
     expect(replyPlace({ pending: chat, liveVoiceThread: 'v', now }).threadId).toBe('task');
     expect(
       replyPlace({ replyTo: '1', replyThread: 'other', pending: spoken, liveVoiceThread: 'v', now })

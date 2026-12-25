@@ -1,8 +1,8 @@
 import type { AgentDecl } from './wire.js';
 
 /**
- * Чистая маршрутизация сообщения человека к агентам (spec 8.4, MVP). Без Discord и сети:
- * на вход — что известно о сообщении, на выход — адресаты и причины отказа.
+ * Pure routing of a human's message to agents. No Discord or network: in goes what is known about
+ * the message, out come the recipients and the reasons for refusal.
  */
 
 export interface OnlineAgent extends AgentDecl {
@@ -13,30 +13,34 @@ export interface OnlineAgent extends AgentDecl {
 export interface IncomingContext {
   text: string;
   authorId: string;
-  /** Автор может ставить задачи в проекте (владелец сервера, hive-owner, operator-text). */
+  /** The author may assign work in the project (server owner, hive-owner, operator-text). */
   authorIsOperator: boolean;
-  /** Имена ролей, упомянутых в сообщении (`mention_roles`). */
+  /** Names of the roles mentioned in the message (`mention_roles`). */
   mentionedRoles: string[];
-  /** Агент, чьё сообщение-вебхук процитировано reply'ем. */
+  /** Agent whose webhook message is quoted by the reply. */
   replyToAgent?: string;
-  /** Агент, за которым закреплён тред, где написано сообщение. */
+  /** Agent the thread of the message is bound to. */
   threadAgent?: string;
-  /** Тред внутренней переписки отдела: сообщение — всем его сотрудникам. */
+  /** Thread of a department's internal chat: the message goes to all its staff. */
   threadTeam?: string[];
-  /** Упомянут ли сам бот. */
+  /** Whether the bot itself is mentioned. */
   botMentioned: boolean;
   /**
-   * Слушатель проекта по умолчанию (лид). Hub передаёт его только для сообщения верхнего уровня
-   * в `<проект>-work` без упоминаний людей: такое сообщение без адресата уходит лиду.
+   * The project's default listener (lead). The Hub passes it only for a top-level message in
+   * `<project>-work` with no mentions of people: such a message without a recipient goes to the
+   * lead.
    */
   defaultAgent?: string;
 }
 
 export interface Routing {
   targets: string[];
-  /** Отказ: `operator` — у автора нет права ставить задачи; `owner` — чужая закрытая сессия (её владелец — `owner`). */
+  /**
+   * Refusal: `operator` — the author may not assign work; `owner` — someone else's closed session
+   * (owned by `owner`).
+   */
   denied: Array<{ agent: string; reason: 'operator' | 'owner'; owner: string }>;
-  /** Сообщение адресовано агентам, но ни одного не нашлось. */
+  /** The message is addressed to agents, but none was found. */
   unknown: string[];
 }
 
@@ -51,7 +55,7 @@ export function addressedNames(text: string): string[] {
   return [...names];
 }
 
-/** Владелец агента или открытый агент; чужую закрытую сессию задачей не тронуть (M10). */
+/** The agent's owner or an open agent; someone else's closed session can't be tasked. */
 export function canTask(agent: OnlineAgent, authorId: string): boolean {
   return agent.ownerId === authorId || agent.open;
 }
@@ -60,7 +64,7 @@ export function route(
   ctx: IncomingContext,
   agents: OnlineAgent[],
   project: string,
-  /** Отделы из нескольких сотрудников: имя → сотрудники. */
+  /** Departments with several staff: name → staff. */
   teams: ReadonlyMap<string, string[]> = new Map(),
 ): Routing {
   const byName = new Map(agents.map((agent) => [agent.name, agent]));
@@ -105,11 +109,11 @@ export function route(
 }
 
 /**
- * «Все», «всем», «совещание», «планёрка», «everyone», «all hands», «meeting» в начале — сообщение
- * всем агентам (своим и открытым). Слова обоих языков понимаются на любом языке сервера.
+ * «Все», «всем», «совещание», «планёрка» (everyone, meeting), "everyone", "all hands", "meeting" at
+ * the start — a message to all agents (own and open). Both languages work on any server language.
  */
 export function isMeeting(text: string): boolean {
-  // \b в JS не видит границ кириллических слов — граница задана явно.
+  // \b in JS doesn't see Cyrillic word boundaries — the boundary is spelled out.
   return /^\s*@?(?:все|всем|всех|совещание|планерка|планёрка|летучка|собрание|all(?:\s+hands)?|everyone|everybody|meeting|stand-?up|huddle)(?=$|[\s,.:;!?—-])/i.test(
     text,
   );
@@ -151,7 +155,7 @@ const TRANSLIT: Record<string, string> = {
   я: 'ya',
 };
 
-/** Как английское имя произносят: c→k, ti(on)→sh, gn→n, ea→i. */
+/** How an English name is pronounced: c→k, ti(on)→sh, gn→n, ea→i. */
 function spelled(name: string): string {
   return name
     .replace(/-/g, '')
@@ -162,7 +166,7 @@ function spelled(name: string): string {
     .replace(/ph/g, 'f');
 }
 
-/** Согласные без гласных и удвоений; z≈s. */
+/** Consonants without vowels and doublings; z≈s. */
 function skeleton(word: string): string {
   return word
     .replace(/z/g, 's')
@@ -185,18 +189,19 @@ function distance(a: string, b: string): number {
 }
 
 /**
- * Голосом агента зовут как слышит Whisper — кириллицей и с ошибками: «лид, …», «комбат, …».
- * «Лид/лида/лиду» в любом месте фразы — слушатель; отдел — транслит, похожий на имя, в первых 8 словах.
+ * By voice an agent is called as Whisper hears it, in Cyrillic with errors: «лид, …», «комбат, …».
+ * «Лид/лида/лиду» (lead) anywhere: the listener; a department: a translit near its name, 8 words
+ * in.
  */
 export function spokenAgent(text: string, agents: string[], lead?: string): string | undefined {
   const all = text
     .toLowerCase()
     .split(/[^\p{L}\p{N}-]+/u)
     .filter(Boolean);
-  // «Лид» в любом месте фразы — слушателю: обращаются и после «нет-нет-нет, лид, …».
+  // «Лид» anywhere goes to the listener: people also say «нет-нет-нет, лид, …» ("no, no, lead").
   if (lead && all.some((word) => /^(лид|лида|лиду|лидер|лидом|lead|leader)$/.test(word)))
     return lead;
-  // Отделы — по имени в начале фразы (первые 8 слов), чтобы не цепляться за случайные слова.
+  // Departments by name at the start of the phrase (first 8 words), to skip accidental matches.
   const words = all.slice(0, 8);
   for (const word of words) {
     const latin = [...word].map((c) => TRANSLIT[c] ?? c).join('');
@@ -206,7 +211,7 @@ export function spokenAgent(text: string, agents: string[], lead?: string): stri
       const stem = latin.replace(/(a|u|e|om|y)$/, '');
       const limit = Math.max(1, Math.floor(base.length / 4));
       if (distance(latin, base) <= limit || distance(stem, base) <= limit) return name;
-      // Английское имя на слух: design → «дизайн», motion → «моушен» — сверяем согласные.
+      // English name by ear: design → «дизайн», motion → «моушен» — compare consonants.
       const said = skeleton(latin);
       if (said.length >= 3 && said === skeleton(spelled(base))) return name;
     }
@@ -214,11 +219,11 @@ export function spokenAgent(text: string, agents: string[], lead?: string): stri
   return undefined;
 }
 
-/** Реплика человека, на которую агент ещё может ответить без `reply_to`. */
+/** A human's remark that an agent can still answer without `reply_to`. */
 export interface PendingAnswer {
   threadId: string;
   at: number;
-  /** Сказано голосом. */
+  /** Said by voice. */
   voice: boolean;
 }
 
@@ -226,12 +231,13 @@ const VOICE_TALK_MS = 10 * 60_000;
 const TEXT_ANSWER_MS = 30 * 60_000;
 
 /**
- * Куда уходит сообщение агента без явного канала:
- * - `reply_to` на известное сообщение — в его тред;
- * - идёт голосовой разговор и человек недавно говорил с агентом — в тред голоса (его озвучивают);
- * - первое сообщение после реплики человека в чате — ответ, в её тред;
- * - остальное — в общий чат (`threadId` нет).
- * `answer` — это ответ человеку: частоту не ограничиваем. `consume` — реплика отвечена.
+ * Where an agent's message with no explicit channel goes:
+ * - `reply_to` a known message — into its thread;
+ * - a voice conversation is on and the human recently spoke to the agent — the voice thread (read
+ *   aloud);
+ * - the first message after a human's remark in chat — an answer, into its thread;
+ * - the rest — the common chat (no `threadId`).
+ * `answer` means a reply to a human: frequency isn't limited. `consume` — the remark is answered.
  */
 export function replyPlace(input: {
   replyTo?: string | undefined;
@@ -253,7 +259,7 @@ export function replyPlace(input: {
   }
   if (!pending) return { answer: false, consume: false };
   const age = now - pending.at;
-  // Человек мог перезайти в голос: отвечаем в текущий разговор, а не в прошлый тред.
+  // The human may have rejoined voice: answer into the current conversation, not the old thread.
   if (liveVoiceThread && (pending.voice || pending.threadId === liveVoiceThread))
     return age <= VOICE_TALK_MS
       ? { threadId: liveVoiceThread, answer: true, consume: false }

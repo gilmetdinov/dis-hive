@@ -1,4 +1,4 @@
-/** Запуск агентов из офиса: выбор, форма, «Управление». */
+/** Launching agents from the office: choice, form, "Manage". */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -25,7 +25,7 @@ import type { Project } from './hub-types.js';
 import { effortMenu } from './agent-buttons.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Почему на компьютере человека нельзя запускать агентов — словами языка сервера. */
+/** Why agents can't be launched on the person's computer, in the server language. */
 function hostWhy(ctx: HubCtx, info: HostInfo): string {
   const text = info.whyCode
     ? renderCode(ctx.t.codes, info.whyCode.code, info.whyCode.params)
@@ -33,7 +33,7 @@ function hostWhy(ctx: HubCtx, info: HostInfo): string {
   return text ?? info.why ?? ctx.t.launch.noTmux;
 }
 
-/** «Запустить агента»: выбор, кого запускать (новый или выключенный). */
+/** "Start an agent": pick whom to start (a new one or a stopped one). */
 export async function onLaunchButton(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -172,7 +172,7 @@ export async function onLaunchPick(
   await interaction.showModal(modal);
 }
 
-/** Форма «Запустить агента»: имя, папка, эффорт, задача → сервису запуска. */
+/** "Start an agent" form: name, folder, effort, task → to the host service. */
 export async function onLaunchForm(
   ctx: HubCtx,
   interaction: ModalSubmitInteraction,
@@ -249,7 +249,7 @@ export async function onLaunchForm(
   scheduleOffice(ctx, project, 1000);
 }
 
-/** «Управление»: действия, которые что-то останавливают, — с объяснением. */
+/** "Manage": actions that stop something, with an explanation. */
 export async function onManage(
   ctx: HubCtx,
   interaction: ButtonInteraction,

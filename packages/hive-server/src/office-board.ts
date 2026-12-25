@@ -1,4 +1,4 @@
-/** Доска офиса: состав агентов, кнопки и перерисовка с учётом темпа правок Discord. */
+/** Office board: agent roster, buttons and redraws paced to Discord edit limits. */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -25,7 +25,7 @@ import { deptOf, hostWith, rigOf } from './roster.js';
 import { type Project, live } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** «Подробнее» на доске офиса: состояние каждого агента отдельным сообщением. */
+/** "Details" on the office board: each agent's state in a separate message. */
 export async function onOfficeDetails(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -42,7 +42,7 @@ export async function onOfficeDetails(
   });
 }
 
-/** Доска офиса по заголовку: на любом языке сервера (до смены языка доска была на прежнем). */
+/** Office board by title: in any server language (before a switch it used the old one). */
 function isOfficeBoard(title: string | null | undefined): boolean {
   return (
     !!title &&
@@ -51,7 +51,7 @@ function isOfficeBoard(title: string | null | undefined): boolean {
   );
 }
 
-/** Офис — канал из шаблона (людям только читать и жать кнопки); здесь только находим сообщение доски. */
+/** Office is a template channel (read and press only); here we just find the board message. */
 export async function ensureOffice(ctx: HubCtx, project: Project): Promise<void> {
   const channel = project.office;
   if (!channel) return;
@@ -61,16 +61,16 @@ export async function ensureOffice(ctx: HubCtx, project: Project): Promise<void>
   );
   if (board) project.officeMessage = board;
   else delete project.officeMessage;
-  // Старые служебные сообщения бота (кроме доски) убираем, чтобы в офисе была одна доска.
+  // Remove the bot's old service messages (except the board) so the office has one board.
   for (const message of recent.values())
     if (message.author.id === ctx.client.user?.id && message.id !== board?.id && !message.webhookId)
       await message.delete().catch(() => undefined);
 }
 
 /**
- * Перерисовать доску офиса. Без `delay` — обычное изменение: доску правим не чаще раза в 15 с,
- * а в срок рисуется свежее состояние, так что последнее изменение не теряется. С `delay` (мс,
- * 0 — сразу) — срочное: «ждёт ответа», «упал», агент появился или пропал, нажата кнопка.
+ * Redraw the office board. Without `delay`, an ordinary change: edit at most once per 15 s and
+ * draw the freshest state when due, so the last change is not lost. With `delay` (ms, 0 is
+ * immediate), urgent: "waiting", "crashed", agent appeared or vanished, button pressed.
  */
 export function scheduleOffice(ctx: HubCtx, project: Project, delay?: number): void {
   const now = Date.now();
@@ -215,7 +215,7 @@ function officeComponents(ctx: HubCtx, project: Project) {
   return rows;
 }
 
-/** Нарисовать доску; `true` — правка или новое сообщение ушли в Discord. */
+/** Draw the board; `true`: an edit or new message went to Discord. */
 async function renderOfficeBoard(ctx: HubCtx, project: Project): Promise<boolean> {
   const office = project.office;
   if (!office) return false;

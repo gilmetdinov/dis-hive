@@ -37,12 +37,12 @@ import {
 import type { AgentEntry, Connection, ControlResult, HostState, Project } from './hub-types.js';
 
 /**
- * Отделы в Discord: связь решений `departments.ts` с Hub — кто живой, кому сказать, кто исполнит,
- * куда написать итог; карточки worktree и кнопки «Закрыть отдел». Решения — в departments.ts,
- * исполнение на машине человека — сервис запуска (plugin/src/closing.ts).
+ * Departments in Discord: ties `departments.ts` decisions to Hub (who is alive, whom to tell,
+ * who executes, where to post the outcome), worktree cards and "Close department" buttons.
+ * Decisions: departments.ts; execution on the person's machine: host service (closing.ts).
  */
 
-/** Что столу отделов нужно от Hub. */
+/** What the department desk needs from Hub. */
 export interface DeskHub {
   t(): Messages;
   store: Store;
@@ -75,9 +75,9 @@ export class DeptDesk {
     this.closer = new DeptCloser(hub.store, this.port());
   }
 
-  /** Таймеры: закрытия доводятся раз в 15 с, сверка — когда все переподключились и раз в SWEEP_MS. */
+  /** Timers: closings finish every 15 s; sweep once all have reconnected, then every SWEEP_MS. */
   start(): void {
-    // Сбой одного прохода не должен ронять Hub и не отменяет следующих.
+    // One failed pass must not bring Hub down and does not cancel later ones.
     const log = (event: string, data?: Record<string, unknown>) => this.hub.log(event, data);
     const tick = safely(log, 'closure_error', () => this.closer.tick());
     const sweep = safely(log, 'dept_sweep_error', () => this.deptSweep());
@@ -86,7 +86,7 @@ export class DeptDesk {
     setInterval(sweep, SWEEP_MS).unref();
   }
 
-  /** Закрыть отдел (или часть сотрудников): единая точка для всех причин. */
+  /** Close a department (or some members): the single point for all reasons. */
   closeDept(
     project: Project,
     ownerId: string,
@@ -114,7 +114,7 @@ export class DeptDesk {
     return closure;
   }
 
-  /** Сессии закрытия: по меткам отдела у сервиса запуска; его нет на связи — как записано. */
+  /** Closing sessions: by department labels from the host service; if offline, as recorded. */
   private closureNames(project: Project, closure: DeptClosure): string[] {
     const lead = this.hub.store.lead(project.id);
     const sessions = this.hub.hostFor(project, closure.ownerId)?.host.sessions;
@@ -162,7 +162,7 @@ export class DeptDesk {
     };
   }
 
-  /** Отдать закрытие сервису запуска владельца; старый сервис — по одной сессии («убрать»). */
+  /** Hand the closing to the owner's host service; an old one goes session by session (remove). */
   private executeClosure(closure: DeptClosure): Promise<CloseOutcome> | undefined {
     const project = this.hub.projects.get(closure.project);
     const host = project ? this.hub.hostFor(project, closure.ownerId) : undefined;
@@ -197,7 +197,7 @@ export class DeptDesk {
     })();
   }
 
-  /** Закрыто: грант, офис, итог в тред отдела, карточки worktree, лиду — сводка. */
+  /** Closed: grant, office, summary to the department thread, worktree cards, lead digest. */
   private async finishClosure(closure: DeptClosure, outcome: CloseOutcome): Promise<void> {
     const project = this.hub.projects.get(closure.project);
     if (!project) return;
@@ -235,7 +235,7 @@ export class DeptDesk {
       else if (agent) this.hub.forgetAgent(project, name, `closed: ${closure.reason}`);
     }
     const m = this.hub.t().depts;
-    // Закрывать было нечего (отдел уже разошёлся раньше): людям и лиду не о чем сообщать.
+    // Nothing to close (the department had already dispersed): nothing to tell people or the lead.
     const quiet =
       report.stopped.length === 0 && report.removed.length === 0 && report.kept.length === 0;
     const details = [
@@ -275,7 +275,7 @@ export class DeptDesk {
       m.audit.done(closure.dept, report.stopped.length, report.removed.length, report.kept.length),
     );
     this.hub.scheduleOffice(project, 0);
-    // Роли отдела: когда его агенты отключатся — существующей уборкой.
+    // Department roles: removed by the existing cleanup once its agents disconnect.
     setTimeout(
       () =>
         void this.hub
@@ -285,7 +285,7 @@ export class DeptDesk {
     ).unref();
   }
 
-  /** Итог отдела: в его тред, а нет треда (или он недоступен) — в чат проекта. */
+  /** Department outcome: to its thread; if none (or unreachable), to the project chat. */
   private async postDeptNote(
     project: Project,
     threadId: string | undefined,
@@ -305,7 +305,7 @@ export class DeptDesk {
     await project.channels.work?.send({ content, allowedMentions: { parse: [] } });
   }
 
-  /** Что осталось в worktree — словами. */
+  /** What was left in the worktrees, in words. */
   private worktreeWhat(kept: KeptWorktree): string {
     const wt = this.hub.t().depts.wt;
     return [
@@ -318,7 +318,7 @@ export class DeptDesk {
       .join(', ');
   }
 
-  /** Карточка worktree с работой: «Оставить» / «Удалить» (второе — с подтверждением). */
+  /** Card for a worktree with work: "Keep" / "Delete" (the latter asks for confirmation). */
   private async worktreeCard(
     project: Project,
     closure: DeptClosure,
@@ -435,7 +435,7 @@ export class DeptDesk {
     });
   }
 
-  /** Кнопка «Закрыть отдел» под экраном сотрудника: сначала подтверждение. */
+  /** "Close department" button under a member's screen: confirm first. */
   async onCloseDeptButton(
     interaction: ButtonInteraction,
     project: Project,
@@ -483,7 +483,7 @@ export class DeptDesk {
     await interaction.update({ content: this.hub.t().depts.closing(dept), components: [] });
   }
 
-  /** Лид закрывает отдел или сотрудника (retire_department): тем же путём через Hub. */
+  /** The lead closes a department or a member (retire_department): the same path through Hub. */
   retireByLead(project: Project, agent: AgentEntry, name: string): { ok: boolean; text: string } {
     const lead = this.hub.store.lead(project.id);
     if (agent.name !== lead)
@@ -527,13 +527,13 @@ export class DeptDesk {
     };
   }
 
-  /** Сверка отделов: таймеры (грант, лежат, сироты) → закрытия; наблюдения — в Store. */
+  /** Department sweep: timers (grant, all down, orphans) to closings; observations to Store. */
   deptSweep(): void {
     const now = Date.now();
     for (const project of this.hub.projects.values()) {
       const lead = this.hub.store.lead(project.id);
       const goals = this.hub.store.goals(project.id);
-      // Грант исчерпан до появления таймера закрытия: отсчёт — с этой сверки.
+      // Grant ran out before the closing timer existed: count from this sweep.
       for (const goal of goals)
         if (goal.grants.some((g) => g.stopped && g.stoppedAt === undefined)) {
           for (const grant of goal.grants)

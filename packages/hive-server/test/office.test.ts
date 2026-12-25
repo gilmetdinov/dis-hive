@@ -22,8 +22,8 @@ const assistant = (content: unknown[], stop: string | null, extra: object = {}) 
     ...extra,
   });
 
-describe('активность по транскрипту', () => {
-  it('инструмент в работе → working с описанием шага', () => {
+describe('activity from the transcript', () => {
+  it('a tool in progress → working with a step description', () => {
     const a = parseActivity([
       assistant(
         [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: '/x/src/app.ts' } }],
@@ -39,7 +39,7 @@ describe('активность по транскрипту', () => {
     expect(a.contextTokens).toBe(50_010);
   });
 
-  it('конец хода → idle; ожидание Discord → listening', () => {
+  it('end of turn → idle; waiting on Discord → listening', () => {
     expect(parseActivity([assistant([{ type: 'text', text: 'готово' }], 'end_turn')]).state).toBe(
       'idle',
     );
@@ -52,7 +52,7 @@ describe('активность по транскрипту', () => {
     expect(listening.state).toBe('listening');
   });
 
-  it('прерванная сессия не работает, а стоит', () => {
+  it('an interrupted session is not working, it is stopped', () => {
     const step = assistant([{ type: 'tool_use', id: 't', name: 'Bash', input: {} }], 'tool_use');
     const stop = line({
       type: 'user',
@@ -62,7 +62,7 @@ describe('активность по транскрипту', () => {
     expect(parseActivity([step, stop]).activity).toBeUndefined();
   });
 
-  it('субагенты считаются до их результата', () => {
+  it('subagents are counted until their result', () => {
     const start = assistant(
       [{ type: 'tool_use', id: 'a1', name: 'Task', input: { description: 'ревью' } }],
       'tool_use',
@@ -75,7 +75,7 @@ describe('активность по транскрипту', () => {
     expect(parseActivity([start, done]).subagents).toBeUndefined();
   });
 
-  it('описания инструментов и экран по транскрипту', () => {
+  it('tool descriptions and the screen from the transcript', () => {
     const post = describeTool('mcp__plugin_dis-hive_dis-hive__discord_post');
     expect(post).toEqual({ code: 'act.post', params: {} });
     expect(renderCode(ru.codes, post.code, post.params)).toBe('пишет в Discord');
@@ -88,7 +88,7 @@ describe('активность по транскрипту', () => {
   });
 });
 
-describe('офис', () => {
+describe('office', () => {
   const agent = (patch: Partial<OfficeAgent>): OfficeAgent => ({
     name: 'a',
     owner: 'owner',
@@ -98,7 +98,7 @@ describe('офис', () => {
     ...patch,
   });
 
-  it('лид первым, ждущие выше работающих, сводка', () => {
+  it('lead first, waiting above working, summary', () => {
     const board = renderOffice(
       'fs',
       [
@@ -129,7 +129,7 @@ describe('офис', () => {
     expect(board.description).not.toMatch(/контекст|opus|claude/);
   });
 
-  it('отдел — группа сотрудников: сколько работают, субагенты, грант, общая параллель', () => {
+  it('a department is a group: working count, subagents, grant, total parallelism', () => {
     const on = (name: string, state: 'working' | 'idle', patch: Partial<OfficeAgent> = {}) =>
       agent({ name, dept: 'combat', status: { agent: name, state, controls: [] }, ...patch });
     const agents = [
@@ -164,7 +164,7 @@ describe('офис', () => {
     expect(detailsText(agents, 0, ru)).toContain('> 🤖 прогон тестов — sonnet');
   });
 
-  it('много отделов — влезает в сообщение Discord', () => {
+  it('many departments fit into a Discord message', () => {
     const many = Array.from({ length: 60 }, (_, i) =>
       agent({ name: `team${Math.floor(i / 6)}-${i}`, dept: `team${Math.floor(i / 6)}` }),
     );
@@ -174,13 +174,13 @@ describe('офис', () => {
     expect(detailsText(many, 0, ru).length).toBeLessThanOrEqual(4096);
   });
 
-  it('пустой офис объясняет, что делать', () => {
+  it('an empty office explains what to do', () => {
     expect(renderOffice('fs', [], [], 0, [], new Map(), ru).description).toContain(
       'Запустить агента',
     );
   });
 
-  it('подробнее — модель и память простыми словами', () => {
+  it('details: model and memory in plain words', () => {
     const text = detailsText(
       [
         agent({
@@ -203,7 +203,7 @@ describe('офис', () => {
     expect(text).toContain('запущен из Discord');
   });
 
-  it('доска на английском: те же строки, ни одной русской буквы', () => {
+  it('board in English: the same lines, not a single Russian letter', () => {
     const on = (name: string, state: 'working' | 'idle', patch: Partial<OfficeAgent> = {}) =>
       agent({ name, dept: 'combat', status: { agent: name, state, controls: [] }, ...patch });
     const agents = [
@@ -234,13 +234,13 @@ describe('офис', () => {
     );
   });
 
-  it('модель коротко', () => {
+  it('short model name', () => {
     expect(shortModel('claude-opus-5-5')).toBe('opus 5.5');
   });
 });
 
-describe('совещание и терминал', () => {
-  it('совещание — по первому слову', () => {
+describe('meeting and terminal', () => {
+  it('a meeting is detected by the first word', () => {
     expect(isMeeting('Все, что по релизу?')).toBe(true);
     expect(isMeeting('совещание: статус')).toBe(true);
     expect(isMeeting('сделай всё по плану')).toBe(false);
@@ -250,14 +250,14 @@ describe('совещание и терминал', () => {
     expect(isMeeting('allow me to continue')).toBe(false);
   });
 
-  it('диалог разрешения на экране', () => {
+  it('permission dialog on screen', () => {
     expect(screenWaits('…\nDo you want to make this edit to app.ts?\n❯ 1. Yes\n  2. No')).toBe(
       'make this edit to app.ts',
     );
     expect(screenWaits('> обычный ввод')).toBeUndefined();
   });
 
-  it('меню без номеров: доверие папке', () => {
+  it('unnumbered menu: folder trust', () => {
     const dialog = screenDialog(
       [
         ' Accessing workspace:',
@@ -278,7 +278,7 @@ describe('совещание и терминал', () => {
     expect(dialog?.question).toContain('/Users/me/game');
   });
 
-  it('вопрос и варианты из рамки диалога', () => {
+  it('question and options from the dialog frame', () => {
     const dialog = screenDialog(
       [
         '╭──────────────────────────────╮',
@@ -298,8 +298,8 @@ describe('совещание и терминал', () => {
   });
 });
 
-describe('фоновые задачи по экрану', () => {
-  it('считает подвал Claude и Codex, не итоги ответа', () => {
+describe('background tasks from the screen', () => {
+  it('counts the Claude and Codex footer, not the answer totals', () => {
     const claude = [
       '✻ Crunched for 6m 12s · done 2:54 AM · 1 shell still running',
       '────────────────────────────────────────────────────────────',

@@ -1,4 +1,4 @@
-/** Гранты отделов: заявка лида, решение владельца, запуск сотрудников. */
+/** Department grants: the lead's request, the owner's decision, launching the members. */
 import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
@@ -56,9 +56,9 @@ export async function requestGrant(
   const namesake = project.agents.get(msg.name);
   if (namesake && namesake.ownerId !== agent.ownerId)
     return `the agent ${msg.name} belongs to ${namesake.ownerName}, only its owner can grant it: pick another name`;
-  // Отдел уже есть (остался от прошлой задачи) — грант получает он же, в том же разговоре.
+  // The department exists (left from a past task): it gets the grant, in the same conversation.
   const present = presentIn(ctx, project, msg.name, agent.ownerId);
-  // Закрытых сотрудников не считаем (их траты в гранте остаются); сервис не на связи — верим гранту.
+  // Closed members don't count (their spend stays in the grant); service offline: trust the grant.
   const current =
     existing && !hostFor(project, agent.ownerId)
       ? teamOf(existing)
@@ -81,7 +81,7 @@ export async function requestGrant(
   ]);
   const team = teamNames(msg.name, size, current, (name) => held.has(name));
   const joining = team.filter((name) => !current.includes(name));
-  // В прибавке лид описывает части только новеньких — ставим их на места новеньких.
+  // In a top-up the lead describes parts for new members only: put them in the newcomers' places.
   const parts =
     msg.parts && existing && msg.parts.length <= joining.length
       ? [...teamOf(existing).map(() => ''), ...msg.parts]
@@ -172,7 +172,7 @@ export async function requestGrant(
   return undefined;
 }
 
-/** Владелец ответил на заявку гранта. */
+/** The owner answered a grant request. */
 export async function decideGrant(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -182,7 +182,7 @@ export async function decideGrant(
   const goal = ctx.store.goals().find((g) => g.grants.some((x) => x.key === key));
   const grant = goal?.grants.find((x) => x.key === key);
   const project = goal ? ctx.projects.get(goal.project) : undefined;
-  // Грант закрыт (задача завершена, отдел закрыт или закрывается) — одобрять нечего.
+  // Grant is closed (task finished, department closed or closing): nothing to approve.
   if (
     !goal ||
     !grant ||
@@ -242,7 +242,7 @@ export async function decideGrant(
           goal.ownerId,
         );
   }
-  // Поднять или уведомить: при прибавке — только новых сотрудников.
+  // Start or notify: for a top-up, only the new members.
   const failed: string[] = [];
   const team = extension ? joining : teamOf(grant);
   const started = await Promise.all(
@@ -278,7 +278,7 @@ export async function decideGrant(
   scheduleOffice(ctx, project, 1000);
 }
 
-/** Сотрудник отдела: живому — задание сообщением, остальных поднимает сервис запуска. */
+/** Department member: a live one gets the assignment as a message, the host starts the rest. */
 async function startMember(
   ctx: HubCtx,
   project: Project,
@@ -303,7 +303,7 @@ async function startMember(
     harness: 'claude',
     model: grant.model ?? 'sonnet',
     ...(grant.effort ? { effort: effortSchema.parse(grant.effort) } : {}),
-    // Роль — на весь отдел: упоминание роли в Discord доходит до всех сотрудников.
+    // The role covers the department: mentioning it in Discord reaches every member.
     role: grant.role ?? grant.agent.slice(0, 24),
     task,
     lead: false,
@@ -312,10 +312,10 @@ async function startMember(
     target: JSON.stringify(request),
     timeoutMs: 60_000,
   });
-  // Выключенный включается в старом разговоре — задание дойдёт сообщением.
+  // A stopped one resumes its old conversation: the assignment arrives as a message.
   if (result.ok && known) notice(present, brief, goal.ownerId);
   return result;
 }
 
-/** Сколько сотрудников — для агента (по-английски). */
+/** How many members, for the agent (in English). */
 const memberCount = (n: number) => `${n} member${n === 1 ? '' : 's'}`;

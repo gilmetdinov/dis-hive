@@ -17,53 +17,59 @@ import prism from 'prism-media';
 import type { Language, Messages } from './i18n/index.js';
 
 /**
- * Голос проекта (MVP, всё локально на машине Hub):
- *   Discord (Opus, по говорящему) → PCM → конец реплики по тишине → Whisper (whisper-server)
- *   → текст агенту; ответ агента → Silero (tts-server) → PCM → голосовой канал.
- * Перебивание: человек заговорил, пока агент говорит, — озвучка обрывается, очередь сбрасывается.
- * Нагрузка: распознавание и синтез идут строго по одному (очереди), тишина не распознаётся.
+ * Project voice (MVP, all local on the Hub machine):
+ *   Discord (Opus, per speaker) → PCM → end of utterance by silence → Whisper (whisper-server)
+ *   → text to the agent; agent answer → Silero (tts-server) → PCM → voice channel.
+ * Barge-in: a person speaks while the agent talks: speech stops, the queue is cleared.
+ * Load: recognition and synthesis run strictly one at a time (queues), silence isn't recognised.
  */
 
 export interface VoiceOptions {
   sttUrl: string;
   ttsUrl: string;
-  /** Пауза, после которой реплика считается законченной, мс. */
+  /** Pause after which an utterance counts as finished, ms. */
   silenceMs?: number;
-  /** Сколько мс настоящей речи нужно, чтобы перебить агента. */
+  /** How many ms of real speech it takes to barge in on the agent. */
   bargeInMs?: number;
-  /** Длительность затухания при перебивании, мс. */
+  /** Fade-out length on barge-in, ms. */
   fadeMs?: number;
-  /** Язык сервера сейчас: на нём распознаём речь и по нему выбираем голос. Читается при каждой реплике — смена языка действует сразу. */
+  /**
+   * Current server language: used to recognise speech and pick the voice. Read on every utterance.
+   */
   language: () => Language;
-  /** Словарь для Whisper: имена агентов, проект, термины — их он перестаёт коверкать. */
+  /** Whisper vocabulary: agent names, project, terms — it stops mangling them. */
   vocabulary?: () => string;
   onUtterance: (userId: string, text: string) => void;
-  /** Слушать ли этого человека: нет — его речь не расшифровываем и бота он не перебивает. */
+  /**
+   * Whether to listen to this person: if not, their speech isn't transcribed and can't barge in.
+   */
   listens?: (userId: string) => boolean;
   log: (event: string, data?: Record<string, unknown>) => void;
 }
 
-/** Голоса по языкам: русские — Silero v4, английские — Silero v3 (en_N). */
+/** Voices by language: Russian — Silero v4, English — Silero v3 (en_N). */
 const SPEAKERS: Record<Language, string[]> = {
   ru: ['aidar', 'eugene', 'baya', 'kseniya', 'xenia'],
   en: ['en_0', 'en_5', 'en_21', 'en_41', 'en_56', 'en_73', 'en_89', 'en_99'],
 };
-/** Файлы моделей озвучки по языкам — их показываем людям, когда модели нет. */
+/** Speech model files by language: shown to people when a model is missing. */
 export const TTS_MODEL_FILE: Record<Language, string> = {
   ru: '~/.dis-hive/models/silero_v4_ru.pt',
   en: '~/.dis-hive/models/silero_v3_en.pt',
 };
 
-/** Голос объявлений бота (приветствие, «агент не в сети»). */
+/** Voice of bot announcements (greeting, "agent is offline"). */
 export const ANNOUNCER: Record<Language, string> = { ru: 'baya', en: 'en_21' };
 
-/** Частые «галлюцинации» Whisper на шуме и тишине — на обоих языках: распознаёт он как услышит. */
+/**
+ * Frequent Whisper "hallucinations" on noise and silence — in both languages: it hears as it may.
+ */
 const HALLUCINATION =
   /^(продолжение следует|субтитры|редактор субтитров|спасибо за просмотр|подписывайтесь|до новых встреч|thanks for watching|thank you for watching|subtitles by|please subscribe|see you (?:next time|in the next))/i;
 
 /**
- * Подсказка Whisper (initial prompt): стиль и словарь разговора. Имена агентов пишем и как есть,
- * и словами («level-design» → «левел-дизайн» он и так знает, а «orch-lead.tl» — нет).
+ * Whisper hint (initial prompt): conversation style and vocabulary. Agent names are written both as
+ * is and in words (it already knows "level-design" → «левел-дизайн», but not "orch-lead.tl").
  */
 export function voiceVocabulary(project: string, agents: string[], m: Messages): string {
   const names = agents.map((a) => a.replace(/\.[a-z0-9-]+$/, '').replace(/-/g, ' '));
@@ -76,7 +82,7 @@ export function voiceVocabulary(project: string, agents: string[], m: Messages):
     .join(' ');
 }
 
-/** Голос агента: стабильный по имени (лид и отделы звучат по-разному). */
+/** Agent's voice: stable by name (lead and departments sound different). */
 export function speakerFor(name: string, language: Language): string {
   let hash = 0;
   for (const char of name) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
@@ -85,8 +91,8 @@ export function speakerFor(name: string, language: Language): string {
 }
 
 /**
- * Какие языки умеет озвучивать tts-server: его `/health` перечисляет языки с моделью.
- * Старый сервер языков не перечисляет — он знает только русский. Не отвечает — `undefined`.
+ * Which languages tts-server can speak: its `/health` lists languages with a model.
+ * An old server lists none: it knows only Russian. No response: `undefined`.
  */
 export async function ttsLanguages(ttsUrl: string): Promise<Set<string> | undefined> {
   try {
@@ -104,16 +110,16 @@ export function isNoise(text: string): boolean {
   return clean.length < 2 || HALLUCINATION.test(clean) || /^\[.*\]$/.test(text.trim());
 }
 
-/** Хвост, который Whisper дописывает на тишине после фразы («…Спасибо.»). */
+/** The tail Whisper appends on silence after a phrase («…Спасибо.», "thank you"). */
 const TAIL =
   /(?:^|[.!?…]\s+)(?:спасибо(?: за внимание| за просмотр)?|продолжение следует|субтитры[^.!?]*|thank you(?: for watching)?|thanks for watching|subtitles by[^.!?]*)[.!?…]*\s*$/i;
-/** Чистая благодарность без речи вокруг — почти всегда галлюцинация на шуме. */
+/** A bare thank-you with no speech around is almost always a noise hallucination. */
 const THANKS_ONLY =
   /^(?:спасибо|благодарю)(?: (?:за внимание|большое))?$|^(?:thank you|thanks)(?: (?:so much|very much))?$/i;
 
 /**
- * Текст реплики без галлюцинаций Whisper; пустая строка — реплики не было.
- * `voicedSec` — сколько в записи было реальной речи по энергии.
+ * Utterance text without Whisper hallucinations; empty string: there was no utterance.
+ * `voicedSec`: how much real speech (by energy) the recording held.
  */
 export function cleanTranscript(text: string, voicedSec: number): string {
   let out = text.replace(/\s+/g, ' ').trim();
@@ -129,7 +135,7 @@ export function cleanTranscript(text: string, voicedSec: number): string {
   return isNoise(out) ? '' : out;
 }
 
-/** Сколько секунд в PCM (48 кГц стерео) настоящей речи: кадры 20 мс с RMS выше порога. */
+/** Seconds of real speech in PCM (48 kHz stereo): 20 ms frames with RMS above the threshold. */
 export function voicedSeconds(pcm: Buffer, threshold = 700): number {
   const frame = 960 * 4;
   let voiced = 0;
@@ -144,12 +150,12 @@ export function voicedSeconds(pcm: Buffer, threshold = 700): number {
   return voiced * 0.02;
 }
 
-/** PCM s16le 48 кГц стерео → 16 кГц моно (Whisper). */
+/** PCM s16le 48 kHz stereo → 16 kHz mono (Whisper). */
 export function to16kMono(pcm: Buffer): Buffer {
   const frames = Math.floor(pcm.length / 4);
   const out = Buffer.alloc(Math.floor(frames / 3) * 2);
-  // Усреднение 3 кадров обоих каналов — простой фильтр от наложения частот
-  // (голое прореживание даёт «звон», на котором Whisper путает слова).
+  // Averaging 3 frames of both channels is a simple anti-aliasing filter
+  // (bare decimation gives a "ringing" that makes Whisper confuse words).
   for (let i = 0, o = 0; o < out.length; i += 3, o += 2) {
     let sum = 0;
     for (let k = 0; k < 3; k += 1)
@@ -159,7 +165,7 @@ export function to16kMono(pcm: Buffer): Buffer {
   return out;
 }
 
-/** Моно 48 кГц → стерео 48 кГц (вход плеера Discord: StreamType.Raw). */
+/** Mono 48 kHz → stereo 48 kHz (Discord player input: StreamType.Raw). */
 export function monoToStereo(pcm: Buffer): Buffer {
   const samples = Math.floor(pcm.length / 2);
   const out = Buffer.alloc(samples * 4);
@@ -189,7 +195,7 @@ export function wav(pcm: Buffer, rate: number, channels: number): Buffer {
   return Buffer.concat([header, pcm]);
 }
 
-// Общие для всех комнат очереди: одно распознавание и один синтез за раз.
+// Queues shared by all rooms: one recognition and one synthesis at a time.
 let sttChain: Promise<unknown> = Promise.resolve();
 let ttsChain: Promise<unknown> = Promise.resolve();
 function serial<T>(which: 'stt' | 'tts', job: () => Promise<T>): Promise<T> {
@@ -260,13 +266,13 @@ export class VoiceRoom {
     return this.playing || this.queue.length > 0;
   }
 
-  /** Озвучить текст (в очередь). */
+  /** Speak the text (queued). */
   say(text: string, speaker: string, language: Language): void {
     this.queue.push({ text, speaker, language });
     if (!this.playing) void this.next();
   }
 
-  /** Перебили: погасить озвучку (плавно, ~200 мс — без щелчка по ушам) и сбросить очередь. */
+  /** Barged in: fade out the speech (~200 ms, no click in the ear) and clear the queue. */
   stopSpeaking(smooth = true): void {
     this.generation += 1;
     this.queue = [];
@@ -282,7 +288,7 @@ export class VoiceRoom {
     const steps = this.options.fadeMs ? Math.max(1, Math.round(this.options.fadeMs / 20)) : 10;
     this.fade = setInterval(() => {
       step += 1;
-      // Косинусная кривая: громкость уходит мягко, без ступенек.
+      // Cosine curve: volume drops softly, without steps.
       volume.setVolume(start * Math.cos(((Math.min(step, steps) / steps) * Math.PI) / 2) ** 2);
       if (step >= steps) {
         clearInterval(this.fade);
@@ -335,8 +341,8 @@ export class VoiceRoom {
     });
     const decoder = new prism.opus.Decoder({ rate: 48_000, channels: 2, frameSize: 960 });
     const chunks: Buffer[] = [];
-    // Перебивание: агент замолкает, только когда человек набрал ~0.4 с настоящей речи
-    // (дыхание, щелчки и эхо самого бота сигнал «говорит» дают, а речи в них нет).
+    // Barge-in: the agent goes quiet only once the person has made ~0.4 s of real speech
+    // (breath, clicks and the bot's own echo raise the "speaking" signal but contain no speech).
     let voicedMs = 0;
     let bargedIn = false;
     decoder.on('data', (chunk: Buffer) => {

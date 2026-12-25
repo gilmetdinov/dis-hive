@@ -1,4 +1,4 @@
-/** Голосовой разговор: вход в канал, расшифровка речи, ответы агентов голосом. */
+/** Voice conversation: joining the channel, speech transcription, agents' spoken answers. */
 import type { VoiceState } from 'discord.js';
 import { LANGUAGE_NAME_FOR_AGENTS } from './i18n/index.js';
 import { canTask, route, spokenAgent, isMeeting } from './routing.js';
@@ -50,7 +50,7 @@ export async function onVoiceState(
       void onUtterance(ctx, userId, text).catch((error) =>
         ctx.log('voice_route_error', { error: String(error) }),
       ),
-    // Голос по говорящему: слушаем только тех, у кого в проекте есть свои (или открытые) агенты.
+    // Voice by speaker: listen only to those who have own (or open) agents in the project.
     listens: (userId) => [...project.agents.values()].some((a) => canTask(a, userId)),
   });
   ctx.voice.current = { project, room };
@@ -87,7 +87,7 @@ export async function onVoiceState(
   );
 }
 
-/** Тред идущего голосового разговора (проекта `projectId`, если указан). */
+/** Thread of the ongoing voice conversation (of project `projectId`, if given). */
 export function voiceThreadOf(ctx: HubCtx, projectId?: string): string | undefined {
   const voice = ctx.voice.current;
   return voice && (projectId === undefined || voice.project.id === projectId)
@@ -95,7 +95,7 @@ export function voiceThreadOf(ctx: HubCtx, projectId?: string): string | undefin
     : undefined;
 }
 
-/** Язык сменился: если идёт разговор, предупредить, что на новом языке озвучки нет. */
+/** Language changed: if a conversation is on, warn that the new language has no speech. */
 export function recheckVoice(ctx: HubCtx): void {
   if (ctx.voice.current)
     background(
@@ -105,7 +105,7 @@ export function recheckVoice(ctx: HubCtx): void {
     );
 }
 
-/** Ответ агента в треде голосового разговора — озвучиваем его голосом. */
+/** An agent's answer in the voice conversation thread: speak it aloud. */
 export function echoToVoice(
   ctx: HubCtx,
   agent: AgentEntry,
@@ -117,18 +117,18 @@ export function echoToVoice(
     if (text.trim()) background(ctx.log, 'voice_error', voiceSay(ctx, text, agent.name));
 }
 
-/** Озвучена ли речь на языке сервера: у синтезатора должна быть модель этого языка. */
+/** Whether speech exists in the server language: the synthesiser needs a model for it. */
 async function voiceSpeaks(ctx: HubCtx): Promise<boolean> {
   const url = ctx.options.voice?.ttsUrl;
   if (!url) return true;
   const now = Date.now();
   if (!ctx.voice.ttsSeen || now - ctx.voice.ttsSeen.at > 30_000)
     ctx.voice.ttsSeen = { at: now, languages: await ttsLanguages(url) };
-  // Синтезатор не отвечает: пробуем (ошибки пойдут в лог), а не объявляем озвучку недоступной.
+  // Synthesiser not responding: try (errors go to the log) rather than declare speech unavailable.
   return ctx.voice.ttsSeen.languages === undefined || ctx.voice.ttsSeen.languages.has(ctx.lang);
 }
 
-/** Нет озвучки на этом языке: один раз за язык сказать об этом в треде разговора. */
+/** No speech in this language: say so once per language in the conversation thread. */
 async function warnNoVoice(ctx: HubCtx, project: Project, threadId?: string): Promise<void> {
   if (await voiceSpeaks(ctx)) {
     delete ctx.voice.noticed;
@@ -145,8 +145,8 @@ async function warnNoVoice(ctx: HubCtx, project: Project, threadId?: string): Pr
 }
 
 /**
- * Сказать голосом в разговоре. Модели на языке сервера нет — не читаем чужой моделью: говорим
- * текстом в треде (и один раз объясняем почему).
+ * Say aloud in the conversation. No model for the server language: don't read with another
+ * language's model; say it as text in the thread (and explain once why).
  */
 async function voiceSay(ctx: HubCtx, text: string, agent?: string): Promise<void> {
   const voice = ctx.voice.current;
@@ -170,14 +170,14 @@ async function onUtterance(ctx: HubCtx, userId: string, text: string): Promise<v
   const member = await ctx.guild.members.fetch(userId).catch(() => null);
   const name = member?.displayName ?? ctx.t.voice.someone;
   const lead = ctx.store.lead(project.id);
-  // Голос — по говорящему: у кого в проекте нет своих агентов, того не слушаем (фон, гости).
+  // Voice by speaker: whoever has no own agents in the project isn't heard (background, guests).
   const mine = [...project.agents.values()].filter((a) => canTask(a, userId));
   if (mine.length === 0) {
     ctx.log('voice_ignored', { project: project.id, userId, chars: text.length });
     return;
   }
-  // Назвал агента (кириллицей, как слышит Whisper) — ему; не назвал — своему агенту по
-  // умолчанию: лиду, если он его, иначе единственному своему агенту на связи.
+  // Named an agent (in Cyrillic, as Whisper hears it): to it; otherwise to their default agent:
+  // the lead if it's theirs, else their only connected agent.
   const leadAgent = lead ? project.agents.get(lead) : undefined;
   const spoken = spokenAgent(text, [...project.agents.keys()], lead);
   const online = mine.filter((a) => live(a));
@@ -211,8 +211,9 @@ async function onUtterance(ctx: HubCtx, userId: string, text: string): Promise<v
     ...(result.denied.length > 0 ? { denied: result.denied.map((d) => d.agent) } : {}),
   });
   const thread = threadId ? await ctx.client.channels.fetch(threadId).catch(() => null) : null;
-  // Никому не адресовано или адресат чужой — бот молчит (люди говорят и между собой), но
-  // заметную речь не теряем: серой строкой в тред расшифровки; короткие реплики и шум — нет.
+  // Addressed to nobody or to someone else's: the bot stays silent (people also talk among
+  // themselves), but keeps notable speech as a grey line in the transcript; short remarks, noise:
+  // no.
   if (result.targets.length === 0) {
     if (text.length >= 80 && thread?.isThread())
       await thread.send({

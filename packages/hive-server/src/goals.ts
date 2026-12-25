@@ -3,34 +3,34 @@ import { roundPct } from './i18n/plural.js';
 import { DEPARTMENT_SKILL } from './sessions.js';
 
 /**
- * Задача студии с бюджетом (супер-грант лида) и гранты отделов из него.
+ * A studio task with a budget (the lead's super-grant) and department grants from it.
  *
- * Бюджет задаётся в процентах недельного лимита Claude: «на это ТЗ — не больше 30% недели».
- * Потрачено = собственные траты агентов задачи (стоимость их сессий, $), переведённые в
- * проценты недели по курсу `usdPerPct` (spend.ts). Общий счётчик недели в расчёте не участвует:
- * другие проекты и личные сессии владельца бюджет задачи не расходуют.
+ * The budget is set as a percentage of the weekly Claude limit: "no more than 30% of the week".
+ * Spent = the task agents' own spending (their session cost, $) converted into percent of the week
+ * at the `usdPerPct` rate (spend.ts). The overall weekly counter plays no part: the owner's other
+ * projects and personal sessions do not consume the task budget.
  */
 
 export type GrantStatus = 'pending' | 'active' | 'denied' | 'closed';
 
 export interface DeptGrant {
-  /** Ключ карточки одобрения. */
+  /** Approval card key. */
   key: string;
-  /** Имя отдела. */
+  /** Department name. */
   agent: string;
-  /** Сотрудники — равные сессии с общим заданием и грантом; нет — одна сессия с именем отдела. */
+  /** Members: peer sessions with a shared assignment and grant; none: one session named as dept. */
   members?: string[];
-  /** Из сотрудников — нанятые под эту задачу: их траты считаем с первого доллара. */
+  /** Members hired for this task: their spending counts from the first dollar. */
   hired?: string[];
-  /** Кто с чего начинает (по порядку сотрудников). */
+  /** Who starts with what (in member order). */
   parts?: string[];
-  /** Кого просят добавить в текущей заявке (для расширения). */
+  /** Whom the current request asks to add (for an expansion). */
   requestMembers?: string[];
-  /** Тред внутренней переписки отдела. */
+  /** Thread for the department's internal talk. */
   threadId?: string;
-  /** Доля недели, выделенная отделу (сумма за все одобренные заявки). */
+  /** Share of the week granted to the department (sum of all approved requests). */
   pct: number;
-  /** Запрошено сверху в текущей заявке (для продления). */
+  /** Requested on top in the current request (for an extension). */
   requestPct?: number;
   role?: string;
   model?: string;
@@ -38,12 +38,12 @@ export interface DeptGrant {
   brief?: string;
   reason?: string;
   requestedBy: string;
-  /** Отдела до заявки не было: его траты считаем с первого доллара. */
+  /** The department did not exist before the request: its spending counts from the first dollar. */
   fresh?: boolean;
   status: GrantStatus;
-  /** Отдел остановлен по исчерпанию гранта. */
+  /** Department stopped because the grant ran out. */
   stopped?: boolean;
-  /** Когда остановлен (мс): не продлят за `GRANT_OVER_MS` — отдел закрывается. */
+  /** When stopped (ms): not extended within `GRANT_OVER_MS` means the department closes. */
   stoppedAt?: number;
   warned?: boolean;
 }
@@ -55,13 +55,13 @@ export interface Goal {
   ownerName: string;
   title: string;
   brief: string;
-  /** Бюджет задачи — доля недельного лимита, %. */
+  /** Task budget: share of the weekly limit, %. */
   budgetPct: number;
   status: 'active' | 'paused' | 'done';
   createdAt: string;
-  /** Сколько долларов весит 1% недели (сервис запуска владельца); нет — расход ещё не посчитать. */
+  /** Dollars per 1% of the week (owner's host service); without it spend can't be computed yet. */
   usdPerPct?: number;
-  /** Стоимость сессий: при первом наблюдении после открытия задачи и сейчас. */
+  /** Session costs: at first observation after the task opened, and now. */
   costs: Record<string, { base: number; now: number; usdPerPct?: number }>;
   warned?: boolean;
   grants: DeptGrant[];
@@ -93,8 +93,8 @@ export function newGoal(fields: {
 }
 
 /**
- * Задача, открытая до перехода на собственные траты агентов: выбросить общий недельный счётчик.
- * Паузу снимаем — она могла быть поставлена по нему; `checkGoal` сразу сверит заново.
+ * A task opened before the switch to agents' own spending: discard the overall weekly counter.
+ * Lift the pause, which may have been set by it; `checkGoal` re-checks right away.
  */
 export function migrateGoal(goal: Goal): void {
   const old = goal as Goal & Record<string, unknown>;
@@ -104,22 +104,22 @@ export function migrateGoal(goal: Goal): void {
   goal.warned = false;
 }
 
-/** Стоимость сессии агента (растёт с начала сессии; при перезапуске может начаться с нуля). */
+/** Agent session cost (grows from session start; may begin from zero after a restart). */
 export function observeCost(goal: Goal, agent: string, cost: number, usdPerPct?: number): void {
   const entry = goal.costs[agent];
   if (!entry) {
-    // Отдел поднят под эту задачу — считаем с первого доллара; остальные — с открытия задачи.
+    // Department raised for this task: count from the first dollar; others from task opening.
     const hired = goal.grants.some(
       (g) => g.hired?.includes(agent) || (g.fresh && teamOf(g).includes(agent)),
     );
     goal.costs[agent] = { base: hired ? 0 : cost, now: cost };
   } else if (cost < entry.now) {
-    // Новая сессия (счётчик с нуля): уже потраченное сохраняем.
+    // New session (counter from zero): keep what was already spent.
     const spent = entry.now - entry.base;
     entry.now = cost;
     entry.base = -spent;
   } else entry.now = cost;
-  // Курс сессии: на Fable доллар съедает недели больше, чем на Opus.
+  // Session rate: on Fable a dollar eats more of the week than on Opus.
   const seen = goal.costs[agent];
   if (seen && usdPerPct) seen.usdPerPct = usdPerPct;
 }
@@ -129,23 +129,23 @@ function costDelta(goal: Goal, agent: string): number {
   return entry ? Math.max(0, entry.now - entry.base) : 0;
 }
 
-/** Сколько потратил агент по этой задаче, % недели. */
+/** How much the agent spent on this task, % of the week. */
 export function agentSpent(goal: Goal, agent: string): number {
   const rate = goal.costs[agent]?.usdPerPct ?? goal.usdPerPct;
   return rate ? costDelta(goal, agent) / rate : 0;
 }
 
-/** Сотрудники отдела. */
+/** Department members. */
 export function teamOf(grant: DeptGrant): string[] {
   return grant.members?.length ? grant.members : [grant.agent];
 }
 
-/** Сколько потратил отдел целиком, % недели. */
+/** How much the whole department spent, % of the week. */
 export function grantSpent(goal: Goal, grant: DeptGrant): number {
   return teamOf(grant).reduce((sum, name) => sum + agentSpent(goal, name), 0);
 }
 
-/** Имена отдела из `size` сотрудников: кто уже есть — остаётся, остальным — свободные номера. */
+/** Department names for `size` members: existing ones stay, the rest get free numbers. */
 export function teamNames(
   dept: string,
   size: number,
@@ -161,12 +161,12 @@ export function teamNames(
   return names;
 }
 
-/** Сколько потратили все агенты задачи, % недели. */
+/** How much all task agents spent, % of the week. */
 export function goalSpent(goal: Goal): number {
   return Object.keys(goal.costs).reduce((sum, name) => sum + agentSpent(goal, name), 0);
 }
 
-/** Сколько выделено отделам (одобрено + ждёт одобрения). */
+/** How much is granted to departments (approved + awaiting approval). */
 export function allocated(goal: Goal): number {
   return goal.grants
     .filter((g) => g.status === 'active' || g.status === 'pending')
@@ -183,7 +183,7 @@ export type GoalEvent =
   | { kind: 'grant_warn'; agent: string; spent: number; pct: number }
   | { kind: 'grant_over'; agent: string; spent: number; pct: number };
 
-/** Сверка с бюджетом: события, которые ещё не поднимались (флаги ставятся здесь). */
+/** Budget check: events not raised before (flags are set here). */
 export function checkGoal(goal: Goal, warnAt = 0.8, now = Date.now()): GoalEvent[] {
   if (goal.status !== 'active') return [];
   const events: GoalEvent[] = [];
@@ -212,14 +212,14 @@ export function checkGoal(goal: Goal, warnAt = 0.8, now = Date.now()): GoalEvent
   return events;
 }
 
-/** Добавить бюджет задаче (после остановки по лимиту — снова активна). */
+/** Add budget to a task (after a limit stop it is active again). */
 export function raiseBudget(goal: Goal, addPct: number): void {
   goal.budgetPct += addPct;
   goal.warned = goalSpent(goal) >= goal.budgetPct * 0.8;
   if (goal.status === 'paused') goal.status = 'active';
 }
 
-/** Одобрить заявку отдела: новый грант или прибавка к существующему. */
+/** Approve a department request: a new grant or a top-up of the existing one. */
 export function approveGrant(goal: Goal, key: string): DeptGrant | undefined {
   const grant = goal.grants.find((g) => g.key === key);
   if (!grant) return undefined;
@@ -245,15 +245,15 @@ function bar(used: number, total: number): string {
   return `${'█'.repeat(n)}${'░'.repeat(10 - n)}`;
 }
 
-/** Грант отдела словами: «~2.2% из 6.5% · ⏸ остановлен». */
+/** Department grant in words: "~2.2% of 6.5% · ⏸ stopped". */
 export function grantText(goal: Goal, grant: DeptGrant, m: Messages): string {
   const t = m.goals;
   return `${t.grantUsed(roundPct(grantSpent(goal, grant)), grant.pct)}${grant.stopped ? t.grantStopped : ''}${grant.requestPct ? t.grantAsks(grant.requestPct) : ''}`;
 }
 
 /**
- * Строки задачи. `board` — для доски офиса: гранты работающих отделов там стоят в строках самих
- * отделов, здесь остаются задача, бюджет и заявки.
+ * Task lines. `board` is for the office board: grants of working departments sit there in the
+ * departments' own lines, leaving the task, budget and requests here.
  */
 export function goalLines(goal: Goal, m: Messages, board = false): string[] {
   const t = m.goals;
@@ -281,10 +281,10 @@ export function goalLines(goal: Goal, m: Messages, board = false): string[] {
 }
 
 /**
- * Вводная сотруднику (для агента: текст английский): кто он, с кем, с чего начинает, бюджет и
- * ветка. Как принимать работу, докладывать, сдавать ветку и заканчивать — в скилле
- * `DEPARTMENT_SKILL` (ставится с плагином), здесь не повторяется. Начальника внутри отдела нет;
- * чтобы равные не взялись за одно и то же, либо лид сразу раздал части, либо первый предлагает разбивку.
+ * Member briefing (for the agent, in English): who they are, with whom, where to start, budget and
+ * branch. How to accept work, report, hand in the branch and finish is in the
+ * `DEPARTMENT_SKILL` skill (installed with the plugin), not repeated here. A department has no
+ * boss; so peers don't grab the same thing, the lead assigns parts or the first proposes a split.
  */
 export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle: string): string {
   const team = teamOf(grant);
@@ -312,8 +312,8 @@ export function teamBrief(grant: DeptGrant, me: string, lead: string, goalTitle:
 }
 
 /**
- * Ветка и место для worktree сотрудника: предсказуемые, чтобы dis-hive мог за отделом прибрать.
- * Почему так и когда что делать — в скилле отдела.
+ * Branch and worktree location of a member: predictable, so dis-hive can clean up after a dept.
+ * Why so and when to do what is in the department skill.
  */
 export function gitBrief(dept: string, me: string): string {
   const branch = `${dept}/${me}`;

@@ -10,7 +10,7 @@ import { readRegistry, sessionAlive } from 'hive-server/sessions';
 import { relaunch } from './departments.js';
 import { CONFIG_FILE, type FileConfig } from './config.js';
 
-/** `--revive`: поднять отделы из реестра, чьих tmux-сессий нет (после перезагрузки машины). */
+/** `--revive`: bring up registry departments whose tmux sessions are gone (after a reboot). */
 export function revive(): void {
   for (const dep of readRegistry()) {
     if (dep.stopped || sessionAlive(dep.session)) continue;
@@ -26,9 +26,9 @@ export function revive(): void {
 }
 
 /**
- * `--statusline`: строка состояния Claude Code для сессий, запущенных dis-hive. Сохраняет
- * лимиты подписки (их Claude Code передаёт сюда сам) и показывает собственную строку
- * состояния человека, если она настроена в ~/.claude/settings.json.
+ * `--statusline`: the Claude Code status line for sessions started by dis-hive. Saves the
+ * subscription limits (Claude Code passes them in here itself) and shows the person's own
+ * status line, if one is configured in ~/.claude/settings.json.
  */
 export function statusline(): void {
   let raw = '';
@@ -40,7 +40,7 @@ export function statusline(): void {
       input = JSON.parse(raw);
       recordClaudeStatusline(input);
     } catch {
-      // не JSON — просто ничего не сохраняем
+      // not JSON: just save nothing
     }
     let own: string | undefined;
     try {
@@ -49,7 +49,7 @@ export function statusline(): void {
       ) as { statusLine?: { command?: string } };
       own = settings.statusLine?.command;
     } catch {
-      // своих настроек нет
+      // no settings of their own
     }
     if (own && !own.includes('--statusline')) {
       const result = spawnSync('sh', ['-c', own], { input: raw, encoding: 'utf8', timeout: 5000 });
@@ -61,8 +61,8 @@ export function statusline(): void {
 }
 
 /**
- * `--recap`: хук SessionStart после сжатия контекста (подключён через `--settings`, см. recap.ts).
- * Печатает агенту памятку; при любой ошибке молча выходит с кодом 0, чтобы не сломать сессию.
+ * `--recap`: the SessionStart hook after compaction (wired via `--settings`, see recap.ts).
+ * Prints a reminder for the agent; on any error exits silently with 0 so the session survives.
  */
 export function recap(): void {
   let raw = '';
@@ -73,7 +73,7 @@ export function recap(): void {
     try {
       process.stdout.write(recapHook(raw, process.env));
     } catch {
-      // памятка не обязательна
+      // the reminder is optional
     }
     process.exit(0);
   });
@@ -92,7 +92,9 @@ export interface SetupArgs {
   open: boolean;
 }
 
-/** Разбор `--setup`: адрес и флаги; токен в командной строке не принимаем (его видно в списке процессов). */
+/**
+ * Parses `--setup`: address and flags; no token on the command line (the process list shows it).
+ */
 export function parseSetupArgs(argv: string[]): SetupArgs {
   const out: SetupArgs = { url: '', open: false };
   let url: string | undefined;
@@ -120,14 +122,16 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
 export interface SetupIo {
   env: NodeJS.ProcessEnv;
   stdin: NodeJS.ReadStream;
-  /** Куда писать подсказку при вводе токена в терминале. */
+  /** Where to write the prompt when the token is typed in a terminal. */
   prompt: (text: string) => void;
   configFile: string;
-  /** Проверка Hub; в тестах подменяется. */
+  /** Hub check; replaced in tests. */
   check: (url: string, token: string) => Promise<number>;
 }
 
-/** Токен: переменная DISHIVE_TOKEN, иначе stdin (из канала — целиком; из терминала — скрытым вводом). */
+/**
+ * Token: DISHIVE_TOKEN, otherwise stdin (from a pipe: all of it; from a terminal: hidden input).
+ */
 export async function readToken(io: Pick<SetupIo, 'env' | 'stdin' | 'prompt'>): Promise<string> {
   const fromEnv = io.env['DISHIVE_TOKEN']?.trim();
   if (fromEnv) return fromEnv;
@@ -167,7 +171,10 @@ function readHidden(stdin: NodeJS.ReadStream, prompt: (text: string) => void): P
   });
 }
 
-/** `--setup`: сохранить адрес и токен в `~/.dis-hive/plugin.json` (права 0600) и проверить Hub. Возвращает код выхода. */
+/**
+ * `--setup`: save address and token to `~/.dis-hive/plugin.json` (0600), check Hub. Returns exit
+ * code.
+ */
 export async function setup(argv: string[], io: Partial<SetupIo> = {}): Promise<number> {
   const env = io.env ?? process.env;
   const configFile = io.configFile ?? CONFIG_FILE;
@@ -198,17 +205,17 @@ export async function setup(argv: string[], io: Partial<SetupIo> = {}): Promise<
   }
   mkdirSync(dirname(configFile), { recursive: true, mode: 0o700 });
   writeFileSync(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-  // mode действует только при создании файла: у уже существующего права могли быть шире.
+  // mode applies only when the file is created: an existing one may have had wider permissions.
   try {
     chmodSync(configFile, 0o600);
   } catch {
-    // Windows: права задаются папкой пользователя
+    // Windows: permissions come from the user's folder
   }
   console.log(`dis-hive: settings saved to ${configFile}`);
   return (io.check ?? checkHub)(args.url, token);
 }
 
-/** Проверка из `--setup`: Hub отвечает и принимает токен. Возвращает код выхода. */
+/** The `--setup` check: Hub responds and accepts the token. Returns the exit code. */
 function checkHub(url: string, token: string): Promise<number> {
   return new Promise((resolve) => {
     const socket = new WebSocket(url);
@@ -221,7 +228,7 @@ function checkHub(url: string, token: string): Promise<number> {
       try {
         socket.close();
       } catch {
-        // уже закрыт
+        // already closed
       }
       resolve(code);
     };

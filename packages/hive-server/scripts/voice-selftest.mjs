@@ -1,5 +1,6 @@
 /* global process, console, setTimeout */
-// Самопроверка голоса: бот входит в голосовой канал проекта («голос» или voice), озвучивает фразу (Silero), выходит.
+// Voice self-check: the bot joins the project voice channel («голос» or voice), says a phrase
+// (Silero) and leaves.
 // node --env-file=.env scripts/voice-selftest.mjs demo-game [ru|en]
 import { ChannelType, Client, Events, GatewayIntentBits } from 'discord.js';
 import { VoiceRoom } from '../dist/voice.js';

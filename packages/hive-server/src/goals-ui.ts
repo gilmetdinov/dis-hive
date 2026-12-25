@@ -1,4 +1,4 @@
-/** Задачи с бюджетом в Discord: карточки, кнопки, формы, предложения лида и события бюджета. */
+/** Budgeted tasks in Discord: cards, buttons, forms, lead proposals and budget events. */
 import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
@@ -38,7 +38,7 @@ import { forgetProposal, proposalOf, rememberClosed, rememberProposal } from './
 import { type AgentEntry, type Project, live } from './hub-types.js';
 import type { GoalProposal, HubCtx } from './hub-ctx.js';
 
-/** Новые траты агентов владельца в проекте → сверка бюджета его задач. */
+/** New spending by the owner's agents in a project: check against their task budgets. */
 export async function observeGoals(
   ctx: HubCtx,
   userId: string,
@@ -140,7 +140,7 @@ async function goalEvents(ctx: HubCtx, goal: Goal, events: GoalEvent[]): Promise
   }
 }
 
-/** Кнопки карточек задачи: прибавить бюджет, завершить. */
+/** Task card buttons: add budget, finish. */
 export async function onGoalButton(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -203,7 +203,7 @@ export async function onGoalButton(
     });
 }
 
-/** Кнопка «Задача» в офисе: своя задача и бюджет; без задачи — как её открыть. */
+/** "Task" button in the office: your task and budget; with no task, how to open one. */
 export async function onGoalOffice(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -293,7 +293,7 @@ function parseBudget(raw: string): number | undefined {
     : undefined;
 }
 
-/** Открыть задачу: сохранить, сообщить лиду (он распоряжается бюджетом), в журнал. */
+/** Open a task: save, tell the lead (who manages the budget), log it. */
 function createGoal(
   ctx: HubCtx,
   project: Project,
@@ -308,7 +308,7 @@ function createGoal(
     ownerName: owner.name,
     ...fields,
   });
-  // Точка отсчёта — траты агентов на момент открытия: прошлое в бюджет не попадает.
+  // Baseline is the agents' spending at open time: the past does not count toward the budget.
   const host = hostFor(project, owner.id)?.host;
   if (host?.usdPerPct) goal.usdPerPct = host.usdPerPct;
   for (const s of host?.sessions ?? [])
@@ -373,7 +373,7 @@ export async function onGoalForm(
   });
 }
 
-/** Лид собрал задачу из разговора с владельцем — карточка супер-гранта на утверждение. */
+/** The lead assembled a task from talking with the owner: a super-grant card for approval. */
 export async function proposeGoal(
   ctx: HubCtx,
   project: Project,
@@ -425,7 +425,7 @@ export async function proposeGoal(
   return undefined;
 }
 
-/** Предложение задачи и его лид; нет — нажавшему объяснено почему, `undefined`. */
+/** Task proposal and its lead; if missing, the presser is told why and we return `undefined`. */
 async function openProposal(
   ctx: HubCtx,
   interaction: ButtonInteraction | ModalSubmitInteraction,

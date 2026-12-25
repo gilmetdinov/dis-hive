@@ -1,4 +1,4 @@
-/** Типы и мелочи, общие для всех частей Hub: проект, агент, подключение, ограниченная карта и «на связи ли агент». */
+/** Types and small helpers shared by Hub: project, agent, connection, bounded map, "online". */
 import type { Client, ClientOptions, Message, TextChannel, VoiceBasedChannel } from 'discord.js';
 import type { WebSocket } from 'ws';
 import type { OnlineAgent, PendingAnswer } from './routing.js';
@@ -10,16 +10,16 @@ import type { OfficeRig } from './office.js';
 export interface HubOptions {
   token: string;
   guildId: string;
-  /** Проекты, которые обслуживает этот Hub (у каждого — категория с каналами чат/офис/решения/голос). */
+  /** Projects served by this Hub (each a category with chat/office/decisions/voice channels). */
   projects: string[];
   port: number;
   stateFile: string;
-  /** Адрес, который выдаётся в приглашениях (wss://… туннеля). */
+  /** Address issued in invites (wss://… of the tunnel). */
   publicUrl?: () => string | undefined;
   log?: (event: string, data?: Record<string, unknown>) => void;
-  /** Голос: локальные whisper-server и tts-server. Без них бот в голосовой канал не заходит. */
+  /** Voice: local whisper-server and tts-server. Without them the bot joins no voice channel. */
   voice?: { sttUrl: string; ttsUrl: string; silenceMs?: number };
-  /** Подмена клиента Discord (тесты): по умолчанию настоящий `Client`. */
+  /** Discord client override (tests): by default the real `Client`. */
   clientFactory?: (options: ClientOptions) => Client;
 }
 
@@ -36,36 +36,36 @@ export interface Project {
   officeMessage?: Message;
   officeKey?: string;
   officeTimer?: NodeJS.Timeout;
-  /** Когда взведён таймер доски. */
+  /** When the board timer was armed. */
   officeDueAt?: number;
-  /** Когда доску в последний раз правили в Discord (темп обычных изменений). */
+  /** When the board was last edited in Discord (pace of ordinary changes). */
   officeEditedAt?: number;
-  /** Среди запросов к взведённому таймеру были срочные. */
+  /** Among requests to the armed timer there were urgent ones. */
   officeUrgent?: boolean;
-  /** Таймер сработал, пока доска рисовалась: повторить после неё (срочно или обычным темпом). */
+  /** Timer fired while the board was drawing: repeat after it (urgent or ordinary pace). */
   officeAgain?: 'calm' | 'urgent';
-  /** Доска обновляется прямо сейчас: второе обновление подождёт, иначе выйдет две доски. */
+  /** The board is updating now: a second update waits, or two boards would appear. */
   officeBusy?: boolean;
-  /** Риги проекта: подключение адаптера → имя и состояние. */
+  /** Project rigs: adapter connection → name and state. */
   rigs?: Map<Connection, OfficeRig>;
-  /** Сервисы запуска на компьютерах людей: что умеют и какие сессии держат. */
+  /** Host services on people's computers: what they can do and which sessions they hold. */
   hosts?: Map<Connection, HostState>;
 }
 
-/** Итог команды подключению: `text` — на языке сервера, `note` — пометка над экраном агента. */
+/** Result of a command to a connection: `text` in server language, `note` above agent screen. */
 export interface ControlResult {
   ok: boolean;
   text: string;
   note?: string;
-  /** Итог закрытия отдела (сервис запуска). */
+  /** Department closing outcome (host service). */
   closed?: CloseReport;
 }
 
 export interface HostState {
   info: HostInfo;
-  /** Когда подключился (мс): сразу после подключения сверка отделов его картине не верит. */
+  /** When connected (ms): right after connecting the department sweep doesn't trust its picture. */
   since: number;
-  /** Сколько долларов весит 1% недельного лимита Claude владельца. */
+  /** Dollars per 1% of the owner's weekly Claude limit. */
   usdPerPct?: number;
   sessions: ManagedSessionInfo[];
 }
@@ -76,63 +76,63 @@ export interface Connection {
   project: Project;
   agents: Set<string>;
   alive: boolean;
-  /** Ник владельца в Discord (подпись агентов, «владелец …»). */
+  /** Owner's Discord nickname (agent signatures, "owner …"). */
   ownerName: string;
-  /** Клиент подтверждает доставку (`got`): письма держим у себя, пока не подтвердит. */
+  /** The client acknowledges delivery (`got`): we keep messages until it does. */
   receipts: boolean;
 }
 
 export interface AgentEntry extends OnlineAgent {
   project: string;
   conn?: Connection;
-  /** Подключения-«руки» (attach): инструменты от имени агента без доставки. */
+  /** "Hands" connections (attach): tools on behalf of an agent, without delivery. */
   hands?: Set<Connection>;
   /**
-   * Почта агенту: письма, ответы на вопросы и вердикты, которые ещё не дошли (агент не на связи)
-   * или не подтверждены клиентом с квитанциями. Переживает рестарт Hub (`volatile.ts`).
+   * Mail to an agent: messages, answers and verdicts not yet delivered (agent offline) or not
+   * acknowledged by a client that sends acknowledgements. Survives Hub restart (`volatile.ts`).
    */
   outbox: Outbox;
   status?: AgentStatus;
   statusAt?: number;
-  /** Сообщение тревоги в decisions (ждёт/упал) — снимаем кнопки, когда прошло. */
+  /** Alert message in decisions (waiting/crashed): remove buttons once it has passed. */
   alert?: {
     id: string;
     kind: 'waiting' | 'error';
     key: string;
     goneAt?: number;
-    /** Человек ответил кнопкой: сообщение уже обновлено. */
+    /** A human answered by button: the message is already updated. */
     done?: boolean;
   };
-  /** Таймер закрытия карточки: вопрос пропал, ждём, не мигание ли это. */
+  /** Card closing timer: the question vanished, waiting to see whether it is a flicker. */
   alertTimer?: NodeJS.Timeout;
-  /** Тревоги агента идут по очереди: два статуса подряд не должны выпустить две карточки. */
+  /** Agent alerts run in turn: two statuses in a row must not issue two cards. */
   alertChain?: Promise<void>;
-  /** Сессию закрыли насовсем (её больше нет у сервиса запуска): отключится — убрать. */
+  /** Session closed for good (gone from the host service): remove it once it disconnects. */
   retired?: boolean;
-  /** Время последних сообщений в чат (лимит частоты). */
+  /** Times of recent chat messages (rate limit). */
   posts?: number[];
-  /** Сдал работу на приёмку: ключ карточки. */
+  /** Submitted work for review: card key. */
   review?: string;
-  /** Последняя реплика человека этому агенту: сюда уходит ответ без reply_to. */
+  /** Last human message to this agent: a reply without reply_to goes there. */
   pending?: PendingAnswer;
-  /** Документы, опубликованные после последней сдачи (id сообщений в «документах»). */
+  /** Documents published after the last submission (message ids in "docs"). */
   docs?: string[];
 }
 
-/** Ссылка на агента из Discord-объекта (сообщение вебхука, тред, вопрос). */
+/** Reference to an agent from a Discord object (webhook message, thread, question). */
 export interface AgentRef {
   project: string;
   agent: string;
   /**
-   * Чей это был агент (Discord id владельца). Имя могло освободиться и достаться агенту другого
-   * человека — тогда ссылка ему не принадлежит. Нет у ссылок, созданных до появления поля.
+   * Whose agent it was (owner's Discord id). The name may have been freed and taken by another
+   * person's agent; then the reference is not theirs. Absent on refs made before the field existed.
    */
   owner?: string;
 }
 
 /**
- * Агент на связи: подключение есть и само подключение не говорит, что он выключен. Адаптер
- * OpenRig подключён, даже когда риг выключен, — его места тогда приходят со статусом offline.
+ * Agent is online: there is a connection and the connection doesn't report it stopped. The OpenRig
+ * adapter stays connected even when the rig is off; its seats then come with status offline.
  */
 export function live(agent: { conn?: unknown; status?: { state: string } }): boolean {
   return agent.conn !== undefined && agent.status?.state !== 'offline';

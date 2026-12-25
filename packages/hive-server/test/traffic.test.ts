@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { TrafficMeter, classifyRequest } from '../src/traffic';
 
-describe('какие запросы к Discord считаем сообщениями', () => {
-  it('отправка, правка, удаление в канале', () => {
+describe('which Discord requests count as messages', () => {
+  it('send, edit, delete in a channel', () => {
     expect(classifyRequest('POST', '/channels/111/messages')).toEqual({
       op: 'sent',
       channel: '111',
@@ -17,12 +17,12 @@ describe('какие запросы к Discord считаем сообщения
     });
   });
 
-  it('вебхуки (чат агентов) — без канала', () => {
+  it('webhooks (agent chat): no channel', () => {
     expect(classifyRequest('POST', '/webhooks/1/tok')).toEqual({ op: 'sent' });
     expect(classifyRequest('PATCH', '/webhooks/1/tok/messages/2')).toEqual({ op: 'edited' });
   });
 
-  it('прочее не считаем', () => {
+  it('everything else is not counted', () => {
     expect(classifyRequest('GET', '/channels/111/messages')).toBeUndefined();
     expect(classifyRequest('PUT', '/channels/111/pins/222')).toBeUndefined();
     expect(classifyRequest('POST', '/channels/111/messages/222/threads')).toBeUndefined();
@@ -30,11 +30,11 @@ describe('какие запросы к Discord считаем сообщения
   });
 });
 
-describe('счётчик за минуту', () => {
+describe('per-minute counter', () => {
   const kindOf = (channel?: string) =>
     channel === '10' ? 'board' : channel === '20' ? 'cards' : channel === '30' ? 'limits' : 'other';
 
-  it('считает по видам и обнуляется после сброса', () => {
+  it('counts by kind and is zeroed after a flush', () => {
     const meter = new TrafficMeter(kindOf);
     meter.record('POST', '/channels/20/messages');
     meter.record('PATCH', '/channels/10/messages/1');

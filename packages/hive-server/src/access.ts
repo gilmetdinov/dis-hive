@@ -1,4 +1,4 @@
-/** Кто что может: оператор проекта, владелец сервера, в каком проекте и канале мы находимся. */
+/** Who may do what: project operator, server owner, which project and channel we are in. */
 import type {
   ButtonInteraction,
   ChatInputCommandInteraction,
@@ -26,7 +26,7 @@ export function isAdmin(ctx: HubCtx, member: GuildMember | null): boolean {
   );
 }
 
-/** Проект и вид канала по id канала или треда (тред — по родителю). */
+/** Project and channel kind by channel or thread id (a thread goes by its parent). */
 export function locate(
   ctx: HubCtx,
   channelId: string | null,

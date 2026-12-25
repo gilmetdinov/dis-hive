@@ -10,7 +10,7 @@ import { FatalStartupError } from '../src/startup';
 import { FakeClient, FakeGuild } from './support/fake-discord';
 import { startHarness, type Harness } from './support/hub-harness';
 
-/** Запуск Hub при сбоях Discord: повторы с паузой, понятный отказ при неверной настройке. */
+/** Hub startup on Discord failures: retries with a pause, a clear refusal on bad configuration. */
 
 let h: Harness | undefined;
 afterEach(async () => {
@@ -48,8 +48,8 @@ class FlakyClient extends FakeClient {
   }
 }
 
-describe('запуск Hub', () => {
-  it('сеть недоступна при входе: повтор с паузой, потом Hub поднимается', async () => {
+describe('Hub startup', () => {
+  it('network down at login: retry with a pause, then Hub comes up', async () => {
     let client!: FlakyClient;
     h = await startHarness({
       retry: quick,
@@ -66,7 +66,7 @@ describe('запуск Hub', () => {
     expect(names(h)).toContain('ready');
   });
 
-  it('временный сбой при готовности: повтор, процесс не выходит', async () => {
+  it('temporary failure at ready: retry, the process does not exit', async () => {
     let client!: FlakyClient;
     h = await startHarness({
       retry: quick,
@@ -99,11 +99,11 @@ function bareHub(client: FakeClient, dir: string, port = 0) {
   return { hub, events };
 }
 
-describe('неисправимые ошибки', () => {
+describe('fatal errors', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dis-hive-fatal-'));
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('неверный токен: понятное сообщение, повторов нет', async () => {
+  it('invalid token: a clear message, no retries', async () => {
     const client = new FlakyClient(
       new FakeGuild('o'),
       () => Object.assign(new Error('An invalid token was provided.'), { code: 'TokenInvalid' }),
@@ -118,7 +118,7 @@ describe('неисправимые ошибки', () => {
     await hub.stop();
   });
 
-  it('не включены intents: сообщение про Developer Portal', async () => {
+  it('intents not enabled: a message about the Developer Portal', async () => {
     const client = new FlakyClient(
       new FakeGuild('o'),
       () =>
@@ -133,7 +133,7 @@ describe('неисправимые ошибки', () => {
     await hub.stop();
   });
 
-  it('Discord закрыл шлюз после входа кодом 4014: onFatal с пояснением', async () => {
+  it('Discord closed the gateway after login with code 4014: onFatal with an explanation', async () => {
     const client = new FakeClient(new FakeGuild('o'));
     const { hub } = bareHub(client, dir);
     const onFatal = vi.fn();
@@ -143,13 +143,13 @@ describe('неисправимые ошибки', () => {
     expect(onFatal).toHaveBeenCalledTimes(1);
     expect(onFatal.mock.calls[0]?.[0]).toBeInstanceOf(FatalStartupError);
     expect(onFatal.mock.calls[0]?.[0].message).toMatch(/Intent/);
-    // Обычный разрыв — только в лог, без остановки.
+    // An ordinary disconnect: just logged, no stop.
     client.emit(Events.ShardDisconnect, { code: 1006 }, 0);
     expect(onFatal).toHaveBeenCalledTimes(1);
     await hub.stop();
   });
 
-  it('бот не на сервере (Unknown Guild при готовности): onFatal, а не бесконечные повторы', async () => {
+  it('bot not on the server (Unknown Guild at ready): onFatal, not endless retries', async () => {
     const client = new FlakyClient(
       new FakeGuild('o'),
       () => undefined,
@@ -165,7 +165,7 @@ describe('неисправимые ошибки', () => {
     await hub.stop();
   });
 
-  it('ошибки клиента Discord (error, shardError) пишутся в лог и не роняют процесс', async () => {
+  it('Discord client errors (error, shardError) are logged and do not crash the process', async () => {
     const client = new FakeClient(new FakeGuild('o'));
     const { hub, events } = bareHub(client, dir);
     await hub.start();
@@ -176,7 +176,7 @@ describe('неисправимые ошибки', () => {
     await hub.stop();
   });
 
-  it('порт занят: start отклоняется с понятной ошибкой, а не зависает и не роняет процесс', async () => {
+  it('port taken: start rejects with a clear error instead of hanging or crashing the process', async () => {
     const taken = createServer();
     await new Promise<void>((resolve) => taken.listen(0, '127.0.0.1', resolve));
     const { port } = taken.address() as AddressInfo;

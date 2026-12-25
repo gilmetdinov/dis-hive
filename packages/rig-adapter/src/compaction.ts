@@ -2,9 +2,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
- * Управляемая компакция OpenRig: `<проект>/.openrig/compaction/preparation/<seat>/<attempt>/COMPACTION-STATE.json`,
- * `phase != done` и дедлайн (+10 мин) не истёк — окно открыто. Проект ищем вверх от cwd места.
- * Только чтение.
+ * OpenRig managed compaction:
+ * `<project>/.openrig/compaction/preparation/<seat>/<attempt>/COMPACTION-STATE.json`; `phase !=
+ * done`
+ * and the deadline (+10 min) not passed means the window is open. Project: search up from seat cwd.
  */
 export function managedCompactionActive(
   seatId: string,
@@ -32,7 +33,7 @@ export function managedCompactionActive(
         const mtime = statSync(file).mtimeMs;
         if (!newest || mtime > newest.mtime) newest = { file, mtime };
       } catch {
-        // попытка без файла состояния
+        // an attempt without a state file
       }
     }
     if (!newest) return false;

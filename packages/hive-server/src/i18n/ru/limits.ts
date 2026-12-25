@@ -1,6 +1,6 @@
-/** Канал «лимиты»: панель лимитов подписок. */
+/** The "limits" channel: subscription limits panel. */
 export const limits = {
-  /** Начало панели: по нему её находят в канале (на любом языке и до смены языка). */
+  /** Panel start: it is found in the channel by this (in any language, also before a change). */
   titlePrefix: '**Лимиты',
   head: '**Лимиты подписок** — сколько уже израсходовано; обновляется само.',
   empty:

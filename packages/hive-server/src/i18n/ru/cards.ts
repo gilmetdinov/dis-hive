@@ -1,4 +1,4 @@
-/** Карточки в «решениях»: вопросы, разрешения, приёмка, задачи, гранты, тревоги. */
+/** Cards in "decisions": questions, permissions, review, goals, grants, alerts. */
 export const ask = {
   head: (agent: string, owner: string, question: string) =>
     `❔ **${agent}** спрашивает (<@${owner}>):\n${question}`,
@@ -18,7 +18,7 @@ export const permission = {
 };
 
 export const docs = {
-  /** Статусы документа: значок в заголовке и в имени треда. */
+  /** Document statuses: the icon in the title and thread name. */
   status: {
     fresh: '',
     review: 'на приёмке',
@@ -165,6 +165,6 @@ export const alert = {
   answered: '✅ ответ дан',
   audit: (waiting: boolean, agent: string, project: string) =>
     `${waiting ? 'ждёт ответа' : 'упал'}: **${agent}** (${project})`,
-  /** Пропущенная середина длинного запроса в карточке. */
+  /** The skipped middle of a long request in a card. */
   clipped: (n: number) => `… пропущено ${n} симв. …`,
 };

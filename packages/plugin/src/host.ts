@@ -58,24 +58,24 @@ import {
 } from 'hive-server/sessions';
 
 /**
- * Сервис запуска (`dis-hive-mcp.mjs --host`): живёт на компьютере владельца и по кнопкам
- * из Discord запускает, перезапускает и выключает сессии Claude Code и Codex в фоне (tmux).
- * После перезагрузки поднимает сессии, которые не выключали руками.
+ * Host service (`dis-hive-mcp.mjs --host`): runs on the owner's computer and, on Discord button
+ * presses, starts, restarts and stops Claude Code and Codex sessions in the background (tmux).
+ * After a reboot it brings up the sessions that were not stopped by hand.
  *
- * Проекты — по файлам настроек в `~/.dis-hive/*.json` (адрес Hub и токен); папка проекта —
- * из `~/.dis-hive/host.json`, из настроек Claude Code или из формы запуска в Discord.
+ * Projects come from config files in `~/.dis-hive/*.json` (Hub address and token); the project
+ * folder comes from `~/.dis-hive/host.json`, Claude Code settings or the Discord launch form.
  */
 
-/** Каталог настроек; DISHIVE_HOST_DIR — для стенда проверки. */
+/** Config directory; DISHIVE_HOST_DIR is for the test rig. */
 const DIR = process.env['DISHIVE_HOST_DIR'] ?? join(homedir(), '.dis-hive');
 const HOST_FILE = join(DIR, 'host.json');
 
 interface HostFile {
-  /** Папка проекта по id: куда запускать агентов. */
+  /** Project folder by id: where to start agents. */
   folders?: Record<string, string>;
-  /** Явный список файлов настроек; иначе — все ~/.dis-hive/*.json с hubUrl и token. */
+  /** Explicit list of config files; otherwise all ~/.dis-hive/*.json with hubUrl and token. */
   configs?: string[];
-  /** Порог автосжатия контекста Claude, токены (не меньше 100000); по умолчанию 400000. */
+  /** Claude auto-compaction threshold, tokens (at least 100000); default 400000. */
   autoCompact?: number;
 }
 
@@ -87,9 +87,9 @@ interface ProjectLink {
   ws?: WebSocket;
   sessionsKey?: string;
   retry: number;
-  /** Hub прислал welcome на текущее подключение. */
+  /** Hub has sent welcome for the current connection. */
   welcomed?: boolean;
-  /** Язык сервера (из welcome и от смены языка): на нём агент пишет людям. */
+  /** Server language (from welcome and on language change): the agent writes to people in it. */
   language?: Language;
 }
 
@@ -110,7 +110,7 @@ function saveFolder(project: string, cwd: string): void {
   writeFileSync(HOST_FILE, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 });
 }
 
-/** Файлы настроек с адресом Hub и токеном: по одному подключению на проект. */
+/** Config files with a Hub address and token: one connection per project. */
 export function discoverConfigs(
   dir = DIR,
   onProblem?: (config: string, problem: string) => void,
@@ -131,7 +131,7 @@ export function discoverConfigs(
         token?: unknown;
       };
       if (typeof data.hubUrl !== 'string' || typeof data.token !== 'string') continue;
-      // ws:// не на этом компьютере отправил бы токен открытым текстом.
+      // ws:// to another computer would send the token in clear text.
       const problem = hubUrlProblem(data.hubUrl);
       if (problem) {
         onProblem?.(config, problem);
@@ -141,7 +141,7 @@ export function discoverConfigs(
       seen.add(data.token);
       out.push({ config, hubUrl: data.hubUrl, token: data.token });
     } catch {
-      // не наш файл
+      // not our file
     }
   }
   return out;
@@ -196,13 +196,13 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     log(`${config}: skipped — ${problem}`),
   ).map((c) => ({ ...c, retry: 0 }));
   if (links.length === 0) {
-    log('нет настроек проектов в ~/.dis-hive (подключи папку: dis-hive connect)');
-    // Повторный запуск ничего не изменит — присмотрщик такой код не перезапускает.
+    log('no project settings in ~/.dis-hive (connect a folder: dis-hive connect)');
+    // A rerun changes nothing: the supervisor does not restart on this code.
     process.exit(EXIT_CONFIG);
   }
 
-  // Ошибка в фоновой задаче не должна ронять сервис запуска: необработанный reject — в лог; исключение — выход
-  // (сессии tmux живут отдельно, при следующем запуске сервис подхватит их из реестра).
+  // An error in a background task must not crash the host service: an unhandled rejection is
+  // logged; an exception exits (tmux sessions live on, the next start picks them up from registry).
   installProcessGuards({
     log: (event, data) => log(`${event} ${JSON.stringify(data ?? {})}`),
     stop: async () => {
@@ -210,7 +210,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     },
     stopTimeoutMs: 3_000,
   });
-  /** Сбой в одном обработчике или у одного проекта не мешает остальным. */
+  /** A failure in one handler or in one project does not affect the others. */
   const guarded = (what: string, fn: () => void): void => {
     try {
       fn();
@@ -229,24 +229,30 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   const autoCompact = () => autoCompactWindow(readHostFile().autoCompact);
   const configured = readHostFile().autoCompact;
   if (configured !== undefined && autoCompact() !== configured)
-    log(`host.json: autoCompact ${String(configured)} не подходит (целое от 100000), беру 400000`);
-  /** Скиллы dis-hive для сессий Claude: плагин только со скиллами, обновляется при каждом старте. */
+    log(
+      `host.json: autoCompact ${String(configured)} is invalid (integer from 100000), using 400000`,
+    );
+  /** dis-hive skills for Claude sessions: a skills-only plugin, refreshed on every start. */
   let skillsDir: string | undefined;
   try {
     skillsDir = installClaudeSkills(join(DIR, 'agent-skills'));
-    if (!skillsDir) log('скиллы dis-hive не найдены рядом с сервером: сессии запустятся без них');
+    if (!skillsDir)
+      log('dis-hive skills not found next to the server: sessions start without them');
   } catch (error) {
-    log(`скиллы dis-hive не установлены: ${JSON.stringify(describeError(error))}`);
+    log(`dis-hive skills not installed: ${JSON.stringify(describeError(error))}`);
   }
-  /** Codex берёт скиллы из папки пользователя: обновить её перед запуском сессии Codex. */
+  /** Codex reads skills from the user's folder: refresh it before starting a Codex session. */
   const codexSkills = () => {
     try {
-      if (!installCodexSkills()) log('скиллы dis-hive не найдены рядом с сервером: Codex без них');
+      if (!installCodexSkills())
+        log('dis-hive skills not found next to the server: Codex has none');
     } catch (error) {
-      log(`скиллы dis-hive для Codex не установлены: ${JSON.stringify(describeError(error))}`);
+      log(`dis-hive skills for Codex not installed: ${JSON.stringify(describeError(error))}`);
     }
   };
-  /** Настройки запуска (строка состояния, хук после сжатия, порог, скиллы) — свежие и у старых записей реестра. */
+  /**
+   * Launch settings (status line, compaction hook, threshold, skills): fresh for old records too.
+   */
   const withSettings = (dep: ManagedSession): ManagedSession => {
     if (dep.harness === 'codex') codexSkills();
     return refreshedSession(dep, self, autoCompact(), skillsDir);
@@ -266,14 +272,15 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
   };
 
   /**
-   * Экран сессии: стартовое окно dis-hive подтверждаем сами (это загрузка канала), остальные
-   * вопросы (доверие папке и т.п.) отдаём в Discord — пока агент не подключился, кроме нас
-   * о них сообщить некому.
+   * Session screen: we confirm the dis-hive startup prompt ourselves (channel loading), other
+   * questions (folder trust etc.) go to Discord: until the agent connects, nobody but us
+   * can report them.
    */
   const screenOf = (dep: ManagedSession) => {
     try {
       const screen = cleanScreen(
-        // История выше экрана: длинная команда в диалоге не должна упираться в верх окна.
+        // History above the screen: a long command in a dialog must not be cut off at the window
+        // top.
         execFileSync('tmux', ['capture-pane', '-p', '-J', '-S', '-100', '-t', `=${dep.session}:`], {
           encoding: 'utf8',
           timeout: 5000,
@@ -282,7 +289,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       );
       if (/I am using this for local development/.test(screen)) {
         execFileSync('tmux', ['send-keys', '-t', `=${dep.session}:`, 'Enter']);
-        log(`${dep.project}/${dep.name}: подтверждён канал dis-hive`);
+        log(`${dep.project}/${dep.name}: dis-hive channel confirmed`);
         return undefined;
       }
       const dialog = screenDialog(screen);
@@ -295,7 +302,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     }
   };
 
-  // Раз в 5 минут: лимиты из `/usage` (в т.ч. Fable) и курс «$ на 1% недели» для бюджета задач.
+  // Every 5 min: limits from `/usage` (incl. Fable) and the "$ per 1% of week" rate for budgets.
   const meter = new WeekMeter();
   let usdPerPct = meter.refresh()?.all;
   let askPlan = true;
@@ -304,7 +311,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       const result = await refreshPlanUsage();
       if (result === 'paid') {
         askPlan = false;
-        log('claude /usage ушла модели — больше не спрашиваю, лимита по Fable не будет');
+        log('claude /usage went to the model: not asking again, there will be no Fable limit');
       }
     }
     usdPerPct = meter.refresh()?.all ?? usdPerPct;
@@ -316,7 +323,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     );
   refreshSafely();
   setInterval(refreshSafely, 5 * 60_000);
-  // Скачанные вложения (~/.dis-hive/inbox) старше недели удаляем раз в час.
+  // Downloaded attachments (~/.dis-hive/inbox) older than a week are deleted once an hour.
   const tidyInbox = () =>
     guarded('cleanInbox', () => {
       const removed = cleanInbox();
@@ -336,7 +343,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         const subs = d.sessionId
           ? readSubagents(join(claudeProjectDir(d.cwd), d.sessionId), started ?? Infinity)
           : undefined;
-        // Фоновые субагенты стоят и в счётчике фоновых задач на экране — там их не повторяем.
+        // Background subagents are in the screen's background task counter too: don't repeat them
+        // there.
         const background = Math.max(0, (screen?.background ?? 0) - (subs?.background ?? 0));
         return {
           name: d.name,
@@ -383,7 +391,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     if (existing) {
       if (sessionAlive(existing.session))
         throw new CodedError('host.alreadyRunning', { name: req.name });
-      // Новая вводная (отдел взяли на следующую задачу) заменяет прежнюю в памятке после сжатия.
+      // A new brief (the department got its next task) replaces the old one in the reminder.
       const next = withSettings({
         ...existing,
         stopped: false,
@@ -419,7 +427,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       ...(req.task ? { brief: req.task } : {}),
       autoCompact: autoCompact(),
     });
-    // Снимок worktree при запуске: при закрытии отдела по нему видно, что появилось при нём.
+    // Worktree snapshot at launch: on department close it shows what appeared during its life.
     const worktrees = listWorktrees(cwd);
     if (worktrees) dep.worktreeBase = worktrees.map((w) => w.path);
     const fresh = withSettings(dep);
@@ -430,12 +438,14 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       log,
     );
     log(
-      `${link.project}/${req.name}: запущен (${req.harness}${req.model ? ` ${req.model}` : ''}) в ${cwd}`,
+      `${link.project}/${req.name}: started (${req.harness}${req.model ? ` ${req.model}` : ''}) in ${cwd}`,
     );
     return said('host.started', { name: req.name, cwd });
   };
 
-  /** Закрыть отдел по приказу Hub: сессии, реестр, worktree; итог — отчётом в ответе. */
+  /**
+   * Close a department on Hub's order: sessions, registry, worktrees; the outcome is in the reply.
+   */
   const onClose = async (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
     let ok = true;
     let text = '';
@@ -446,18 +456,18 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       const req = closeRequestSchema.parse(JSON.parse(msg.target ?? '{}'));
       const closed = await closeDepartment(link.project, req);
       report = closed.report;
-      // Не всех удалось остановить — Hub повторит (повтор не трогает уже закрытых).
+      // Not all could be stopped: Hub will retry (a retry leaves already closed ones alone).
       ok = closed.stopFailed.length === 0;
       result = said('host.closed', { dept: req.dept, count: report.stopped.length });
       text = result.text;
       log(
-        `${link.project}: отдел ${req.dept} закрыт (${req.reason}, ${msg.by}) — остановлены: ${report.stopped.join(', ') || 'никто'}; worktree удалены: ${report.removed.length}, оставлены: ${report.kept.length}${report.errors.length ? `; ошибки: ${report.errors.join('; ')}` : ''}`,
+        `${link.project}: department ${req.dept} closed (${req.reason}, ${msg.by}), stopped: ${report.stopped.join(', ') || 'none'}; worktrees removed: ${report.removed.length}, kept: ${report.kept.length}${report.errors.length ? `; errors: ${report.errors.join('; ')}` : ''}`,
       );
     } catch (error) {
       ok = false;
       text = error instanceof Error ? error.message : String(error);
       if (error instanceof CodedError) result = { text, coded: error.coded };
-      log(`${link.project}: закрыть отдел не вышло — ${text}`);
+      log(`${link.project}: could not close department: ${text}`);
     }
     link.ws?.send(
       JSON.stringify({
@@ -472,7 +482,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     setTimeout(() => reportSessions(link, true), 1500).unref();
   };
 
-  /** Удалить worktree, который человек решил не оставлять (работа в нём пропадёт). */
+  /** Delete a worktree the person decided not to keep (the work in it is lost). */
   const onWorktreeRemove = (link: ProjectLink, msg: Extract<ServerMessage, { t: 'control' }>) => {
     let ok = false;
     let result: Said;
@@ -490,7 +500,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
       result = { text, coded: { code: 'host.wtGit', params: { path: '?', error: text } } };
-      log(`${link.project}: удалить worktree не вышло — ${text}`);
+      log(`${link.project}: could not delete worktree: ${text}`);
     }
     link.ws?.send(
       JSON.stringify({
@@ -544,8 +554,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         const level = effortSchema.parse(msg.target);
         const next = withSettings({ ...dep, effort: level });
         upsertSession(next);
-        // Не /effort в терминале: Claude сохраняет его дефолтом модели в настройках владельца.
-        // Перезапуск с --effort продолжает тот же разговор и настройки не трогает.
+        // Not /effort in the terminal: Claude saves it as the default model effort in owner
+        // settings.
+        // A restart with --effort continues the same conversation and leaves settings alone.
         if (sessionAlive(dep.session)) {
           relaunchSession(next, self, log);
           result = said('host.effortRestart', { level });
@@ -561,7 +572,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       ok = false;
       text = error instanceof Error ? error.message : String(error);
       if (error instanceof CodedError) result = { text, coded: error.coded };
-      log(`${link.project}: ${msg.action} не вышел — ${text}`);
+      log(`${link.project}: ${msg.action} failed: ${text}`);
     }
     link.ws?.send(
       JSON.stringify({
@@ -575,7 +586,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     setTimeout(() => reportSessions(link, true), 1500).unref();
   };
 
-  /** После перезагрузки: поднять сессии проекта, которые не выключали руками. */
+  /** After a reboot: bring up the project's sessions that were not stopped by hand. */
   const revive = (link: ProjectLink) => {
     for (const dep of readRegistry()) {
       if (dep.project !== link.project || dep.stopped || sessionAlive(dep.session)) continue;
@@ -583,9 +594,9 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         const next = withSettings(dep);
         upsertSession(next);
         relaunchSession(next, self, log);
-        log(`${dep.project}/${dep.name}: поднят после перезапуска`);
+        log(`${dep.project}/${dep.name}: brought up after reboot`);
       } catch (error) {
-        log(`${dep.project}/${dep.name}: не поднялся — ${String(error)}`);
+        log(`${dep.project}/${dep.name}: failed to come up: ${String(error)}`);
       }
     }
   };
@@ -595,7 +606,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
     link.ws = ws;
     link.welcomed = false;
     ws.addEventListener('open', () => {
-      // Брошенная (зависшая) попытка всё-таки открылась — закрыть, у ссылки уже новая.
+      // An abandoned (hung) attempt opened after all: close it, the link already has a new one.
       if (link.ws !== ws) {
         ws.close();
         return;
@@ -618,8 +629,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       } catch {
         return;
       }
-      // Исключение в обработчике события Node считает непойманным и роняет процесс: одно сообщение
-      // не должно останавливать сервис, а с ним сессии и остальные проекты.
+      // Node treats an exception in an event handler as uncaught and kills the process: one message
+      // must not stop the service, and with it the sessions and other projects.
       guarded(`message ${msg.t}`, () => onHubMessage(link, msg));
     });
     const onHubMessage = (link: ProjectLink, msg: ServerMessage) => {
@@ -630,7 +641,7 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
         link.welcomed = true;
         link.language = welcomeLanguage(msg.lang);
         rememberLanguage(link.language);
-        log(`${msg.project}: на связи (${link.config})`);
+        log(`${msg.project}: connected (${link.config})`);
         if (first) revive(link);
         reportSessions(link, true);
         reportUsage(true);
@@ -642,8 +653,8 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       } else if (msg.t === 'control') onControl(link, msg);
       else if (msg.t === 'error') log(`${link.project ?? link.config}: ${msg.message}`);
     };
-    // Встроенный WebSocket Node при неудачном подключении шлёт только `error`, без `close`:
-    // повтор планируем из обоих, но один раз.
+    // Node's built-in WebSocket sends only `error`, no `close`, on a failed connection:
+    // we schedule a retry from both, but only once.
     let retrying = false;
     const retry = () => {
       if (retrying) return;
@@ -652,27 +663,27 @@ export function runHost(self: { command: string; args: string[] }, log: Log): vo
       link.retry = Math.min(link.retry + 1, 5);
       setTimeout(() => connect(link), 1000 * 2 ** link.retry);
     };
-    // Попытка может зависнуть без событий — через 15 с без приветствия Hub начинаем заново.
+    // An attempt may hang with no events: after 15 s without a Hub welcome we start over.
     const stuck = setTimeout(() => {
       if (link.ws === ws && !link.welcomed) {
-        log(`${link.config}: Hub не ответил, пробую снова`);
+        log(`${link.config}: Hub did not respond, retrying`);
         retry();
       }
     }, 15_000);
     ws.addEventListener('close', (event) => {
       clearTimeout(stuck);
-      if (link.ws !== ws) return; // брошенная попытка: повтор уже запланирован
+      if (link.ws !== ws) return; // abandoned attempt: a retry is already scheduled
       link.welcomed = false;
       if (event.code === 4003) {
         retrying = true;
         if (link.ws === ws) link.ws = undefined;
-        log(`${link.config}: Hub не принял токен — пропускаю`);
+        log(`${link.config}: Hub rejected the token, skipping`);
         return;
       }
-      if (link.project) log(`${link.project}: связь с Hub потеряна, переподключаюсь`);
+      if (link.project) log(`${link.project}: lost connection to Hub, reconnecting`);
       retry();
     });
-    // close() на сокете в CONNECTING снова шлёт error — не вызываем, просто бросаем его.
+    // close() on a CONNECTING socket emits error again: don't call it, just drop the socket.
     ws.addEventListener('error', () => {
       if (ws.readyState !== WebSocket.OPEN) retry();
     });

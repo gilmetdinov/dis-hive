@@ -1,8 +1,8 @@
 import type { CodeTexts } from '../codes.js';
 
-/** Голосовой канал: что бот пишет в тред разговора и что говорит. */
+/** Voice channel: what the bot writes to the conversation thread and what it says. */
 export const voice = {
-  /** Код языка распознавания Whisper и синтеза. */
+  /** Whisper recognition and synthesis language code. */
   speech: 'ru',
   ended: '🎙 Разговор закончен.',
   started: (channelId: string, lead: string | undefined) =>
@@ -20,7 +20,7 @@ export const voice = {
   offline: (names: string) => `${names} сейчас не в сети, передам, когда подключится.`,
   noModel: (file: string) =>
     `🎙 Озвучки на этом языке нет (не найден файл модели ${file}), поэтому отвечаю текстом в этом треде.`,
-  /** Подсказка Whisper: стиль и словарь разговора. */
+  /** Whisper hint: conversation style and vocabulary. */
   vocabulary: {
     call: (project: string) => `Рабочий созвон проекта ${project}.`,
     agents: (names: string) => `Агенты: ${names}.`,
@@ -29,7 +29,7 @@ export const voice = {
   },
 };
 
-/** Тексты, которые подключения шлют кодом (см. `codes.ts`). */
+/** Texts that connections send by code (see `codes.ts`). */
 export const codes: CodeTexts = {
   'host.started': (p: { name: string; cwd: string }) => `${p.name} запускается в ${p.cwd}`,
   'host.resumed': (p: { name: string }) => `${p.name} снова запущен (тот же разговор)`,

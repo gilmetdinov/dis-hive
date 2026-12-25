@@ -1,4 +1,4 @@
-/** Маршрутизация взаимодействий Discord: кнопки, меню и формы — к модулям-владельцам. */
+/** Routes Discord interactions (buttons, menus, forms) to the owning modules. */
 import {
   MessageFlags,
   type ButtonInteraction,
@@ -71,14 +71,14 @@ export async function onButton(ctx: HubCtx, interaction: ButtonInteraction): Pro
       return;
     }
     await interaction.update({ content: ctx.t.project.deleting(key), components: [] });
-    // Канал, где нажали, может быть удалён вместе с проектом — итог пишем в ответ на кнопку.
+    // The channel where it was pressed may be deleted with the project: report in the button reply.
     await interaction.editReply({ content: await deleteProject(ctx, key) });
     return;
   }
   const closed = async () => {
     await interaction.reply({ content: ctx.t.common.closed, flags: MessageFlags.Ephemeral });
   };
-  // Отвечает только владелец агента: чужой сессией (и её подпиской) распоряжается он сам.
+  // Only the agent's owner answers: they alone manage their session (and its subscription).
   const ownerOnly = async (agent: AgentEntry): Promise<boolean> => {
     if (interaction.user.id === agent.ownerId) return true;
     await interaction.reply({

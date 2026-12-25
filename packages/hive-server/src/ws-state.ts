@@ -1,4 +1,6 @@
-/** Сообщения подключений о состоянии: статусы агентов, сессии сервиса запуска, закрытие отделов лидом. */
+/**
+ * Connection messages about state: agent statuses, host service sessions, lead closing departments.
+ */
 import type { ClientMessage } from './wire.js';
 import { sessionsUrgent, statusUrgent } from './pacing.js';
 import { flushOutbox, send } from './delivery.js';
@@ -24,7 +26,7 @@ export function onStatus(
     const wasLive = live(agent);
     agent.status = status;
     agent.statusAt = Date.now();
-    // Место рига включилось — отдать то, что ждало в ящике.
+    // A rig seat came on: hand over what waited in the mailbox.
     if (!wasLive && live(agent)) flushOutbox(agent);
     urgent ||= statusUrgent(before, status.state, wasLive, live(agent));
     void syncAlert(ctx, project, agent);
@@ -56,7 +58,7 @@ export async function onSessions(
   await hostDialogs(ctx, project, conn).catch((error) =>
     ctx.log('alert_error', { error: String(error) }),
   );
-  // Сервис запуска снова на связи — довести закрытия, которые его ждали.
+  // The host service is back: finish the closings that waited for it.
   void ctx.desk.closer.tick();
 }
 

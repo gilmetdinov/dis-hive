@@ -1,6 +1,6 @@
 /* global console */
-// Собирает раздаваемый пакет dist/dis-hive-plugin (+ zip): маркетплейсы Claude Code и Codex
-// с одним и тем же MCP-сервером. Кросс-платформенно: только Node, пути через path.join.
+// Builds the distributable dist/dis-hive-plugin (+ zip): Claude Code and Codex marketplaces
+// with one and the same MCP server. Cross-platform: Node only, paths via path.join.
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const out = join(root, 'dist', 'dis-hive-plugin');
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 const server = join(root, 'dist', 'dis-hive-mcp.mjs');
-// Скиллы агентов: сервер ищет их в `<папка сервера>/../skills` (src/skills.ts), маркетплейсы — в плагине.
+// Agent skills: the server looks in `<server folder>/../skills` (src/skills.ts), marketplaces in
+// the plugin.
 const skills = join(root, 'skills');
 const withSkills = (dir) => cpSync(skills, join(dir, 'skills'), { recursive: true });
 const json = (file, data) => {
@@ -23,7 +24,7 @@ const author = { name: 'dis-hive' };
 
 rmSync(out, { recursive: true, force: true });
 
-// ── Claude Code: /plugin marketplace add <папка>; /plugin install dis-hive@dis-hive
+// ── Claude Code: /plugin marketplace add <folder>; /plugin install dis-hive@dis-hive
 const claude = join(out, 'plugins', 'claude', 'dis-hive');
 cpSync(server, join(claude, 'server', 'dis-hive-mcp.mjs'));
 withSkills(claude);
@@ -44,7 +45,7 @@ json(join(out, '.claude-plugin', 'marketplace.json'), {
   plugins: [{ name: 'dis-hive', source: './plugins/claude/dis-hive', description, version }],
 });
 
-// ── Codex: codex plugin marketplace add <папка>; codex plugin add dis-hive@dis-hive
+// ── Codex: codex plugin marketplace add <folder>; codex plugin add dis-hive@dis-hive
 const codex = join(out, 'plugins', 'codex', 'dis-hive');
 cpSync(server, join(codex, 'server', 'dis-hive-mcp.mjs'));
 withSkills(codex);
@@ -99,7 +100,7 @@ cpSync(server, join(out, 'dis-hive-mcp.mjs'));
 withSkills(out);
 cpSync(join(root, 'README.plugin.md'), join(out, 'README.md'));
 
-// ── Только Codex (Windows/PowerShell): тот же плагин Codex, установщик и инструкция.
+// ── Codex only (Windows/PowerShell): the same Codex plugin, installer and instructions.
 const codexOut = join(root, 'dist', 'dis-hive-codex');
 rmSync(codexOut, { recursive: true, force: true });
 cpSync(codex, join(codexOut, 'plugins', 'codex', 'dis-hive'), { recursive: true });
@@ -107,7 +108,7 @@ cpSync(join(out, '.agents'), join(codexOut, '.agents'), { recursive: true });
 cpSync(server, join(codexOut, 'dis-hive-mcp.mjs'));
 withSkills(codexOut);
 cpSync(join(root, 'README.codex.md'), join(codexOut, 'README.md'));
-// PowerShell 5.1 читает скрипт без BOM как ANSI — русский текст побьётся. BOM + CRLF.
+// PowerShell 5.1 reads a script without BOM as ANSI, breaking Russian text. BOM + CRLF.
 const ps1 = readFileSync(join(root, 'install-codex.ps1'), 'utf8').replace(/\r?\n/g, '\r\n');
 writeFileSync(join(codexOut, 'install.ps1'), `\uFEFF${ps1}`);
 const codexZip = join(root, 'dist', `dis-hive-codex-${version}.zip`);

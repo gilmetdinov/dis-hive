@@ -2,9 +2,9 @@ import { EventEmitter } from 'node:events';
 import { ChannelType, Collection, MessageFlags, type Client } from 'discord.js';
 
 /**
- * Поддельный Discord для смоук-тестов Hub: ровно та часть discord.js, которой Hub пользуется.
- * Всё, что бот отправил, остаётся в каналах (`messages`), а то, что делали с взаимодействиями, —
- * в `calls`. Сети нет: `rest` отвечает отказом, Hub в этих местах уже умеет жить дальше.
+ * A fake Discord for Hub smoke tests: exactly the part of discord.js that Hub uses.
+ * Everything the bot sent stays in channels (`messages`), and what was done with interactions is
+ * in `calls`. No network: `rest` answers with a refusal, and Hub already copes with that there.
  */
 
 let counter = 1_000_000_000_000_000_000n;
@@ -70,7 +70,7 @@ export class FakeMessage {
     this.channel.removeMessage(this.id);
   }
   async startThread(options: { name: string }): Promise<FakeChannel> {
-    // Тред, начатый от сообщения, имеет тот же id (так Hub и находит его).
+    // A thread started from a message has the same id (that is how Hub finds it).
     const thread = new FakeChannel(this.channel.guild, {
       id: this.id,
       name: options.name,
@@ -87,7 +87,7 @@ export class FakeMessage {
   }
 }
 
-/** Билдеры (embed, строки кнопок) сводим к JSON, чтобы тесты читали их как обычные данные. */
+/** Flatten builders (embed, button rows) to JSON so tests read them as plain data. */
 function plain(value: unknown): Record<string, unknown> {
   const builder = value as { toJSON?: () => Record<string, unknown> };
   return builder.toJSON ? builder.toJSON() : (value as Record<string, unknown>);
@@ -386,7 +386,7 @@ interface CallRecord {
   options: unknown;
 }
 
-/** Взаимодействие (кнопка, меню, форма, команда): что с ним сделали, лежит в `calls`. */
+/** An interaction (button, menu, form, command): what was done with it is in `calls`. */
 export class FakeInteraction {
   readonly calls: CallRecord[] = [];
   replied = false;
@@ -477,7 +477,7 @@ export class FakeInteraction {
     this.record('showModal', plain(modal));
   }
 
-  /** Текст всех ответов подряд: по нему тесты узнают, что человеку сказали. */
+  /** The text of all replies in a row: tests learn from it what the person was told. */
   get said(): string {
     return this.calls
       .map((c) => {
@@ -496,7 +496,7 @@ export class FakeInteraction {
 
 export const ephemeralFlags = MessageFlags.Ephemeral;
 
-/** Идентификаторы кнопок и меню в сообщении. */
+/** Button and menu ids in a message. */
 export function customIds(message: { components: unknown[] }): string[] {
   const ids: string[] = [];
   for (const row of message.components) {

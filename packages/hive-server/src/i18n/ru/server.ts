@@ -1,6 +1,8 @@
 import { ruPlural } from '../plural.js';
 
-/** Имена каналов сервера: шаблон Discord строится из них (`discord` получает их параметром). */
+/**
+ * Server channel names: the Discord template is built from them (`discord` gets them as params).
+ */
 export const channels = {
   work: 'чат',
   office: 'офис',
@@ -11,7 +13,7 @@ export const channels = {
   limits: 'лимиты',
 };
 
-/** Описания slash-команд (Discord режет их до 100 символов). */
+/** Slash command descriptions (Discord cuts them at 100 characters). */
 export const commands = {
   hive: 'dis-hive: агенты проекта (выполнять в канале проекта)',
   invite: 'Пригласить человека: роль в проекте и токен для плагина',
@@ -37,11 +39,11 @@ export const commands = {
   stopAgent: 'Только этот агент',
   language: 'Язык бота и каналов сервера (только владелец)',
   languageOption: 'Язык',
-  /** Подписи выбора языка на этом языке. */
+  /** Language choice labels in this language. */
   languageNames: { en: 'English', ru: 'Русский' },
 };
 
-/** Проекты, приглашения, список агентов. */
+/** Projects, invites, agent list. */
 export const project = {
   adminOnly: 'Только владелец сервера или hive-owner.',
   setupAdminOnly: 'Заводить проекты может владелец сервера.',
@@ -101,7 +103,7 @@ export const project = {
   },
 };
 
-/** Причины в журнале аудита Discord (видны администраторам сервера). */
+/** Discord audit log reasons (visible to server admins). */
 export const reasons = {
   invite: 'dis-hive: приглашение',
   member: 'dis-hive: участник улья (канал «лимиты»)',
@@ -121,7 +123,7 @@ export const reasons = {
     `dis-hive: уборка ${agent}${reason ? ` — ${reason}` : ''}`,
 };
 
-/** Смена языка. */
+/** Language change. */
 export const language = {
   adminOnly: 'Язык меняет владелец сервера или hive-owner.',
   same: (name: string) => `Язык уже ${name}.`,
@@ -142,7 +144,7 @@ export const language = {
   notReady: 'Бот ещё не готов.',
 };
 
-/** Закрытые карточки и общие ответы владельцам. */
+/** Closed cards and common answers to owners. */
 export const common = {
   closed: 'Уже закрыто.',
   ownerAnswers: (owner: string) => `Отвечает владелец агента (${owner}).`,

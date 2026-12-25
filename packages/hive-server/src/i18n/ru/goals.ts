@@ -1,4 +1,4 @@
-/** Задача с бюджетом, гранты отделов: строки доски и карточек. */
+/** Goal with a budget, department grants: board and card lines. */
 export const goals = {
   grantUsed: (spent: number, pct: number) => `~${spent}% из ${pct}%`,
   grantStopped: ' · ⏸ грант исчерпан',

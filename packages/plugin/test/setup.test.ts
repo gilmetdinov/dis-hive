@@ -18,12 +18,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { discoverConfigs } from '../src/host';
 import { parseSetupArgs, readToken, setup, type SetupIo } from '../src/cli-cmds';
 
-/** `--setup`: токен только через stdin или DISHIVE_TOKEN, адрес — wss:// (ws:// только локальный). */
+/** `--setup`: token only via stdin or DISHIVE_TOKEN, address wss:// (ws:// local only). */
 
 const TOKEN = 'dh_test-token-0123456789abcdef';
 
-describe('разбор --setup', () => {
-  it('адрес и флаги', () => {
+describe('parsing --setup', () => {
+  it('address and flags', () => {
     expect(
       parseSetupArgs(['wss://hub.example.com', '--agent', 'Bot', '--role', 'Dev', '--open']),
     ).toEqual({
@@ -35,15 +35,15 @@ describe('разбор --setup', () => {
     expect(parseSetupArgs(['ws://127.0.0.1:8790']).url).toBe('ws://127.0.0.1:8790');
   });
 
-  it('старая форма с токеном аргументом отвергается и объясняется', () => {
+  it('the old form with the token as an argument is rejected and explained', () => {
     expect(() => parseSetupArgs(['wss://hub.example.com', TOKEN, '--agent', 'bot'])).toThrow(
       /must not be passed on the command line.*stdin.*DISHIVE_TOKEN/s,
     );
-    // Токен в любом месте среди позиционных.
+    // Token anywhere among the positionals.
     expect(() => parseSetupArgs([TOKEN, 'wss://hub.example.com'])).toThrow(/must not be passed/);
   });
 
-  it('ws:// на чужой адрес, нет адреса, неизвестный флаг', () => {
+  it('ws:// to a foreign address, no address, unknown flag', () => {
     expect(() => parseSetupArgs(['ws://hub.example.com'])).toThrow(/clear text/);
     expect(() => parseSetupArgs([])).toThrow(/Hub address is missing/);
     expect(() => parseSetupArgs(['wss://h.example.com', '--token', TOKEN])).toThrow(
@@ -59,10 +59,10 @@ const streamOf = (text: string, tty = false) => {
   return Object.assign(stream, { isTTY: tty }) as unknown as NodeJS.ReadStream;
 };
 
-describe('откуда берётся токен', () => {
+describe('where the token comes from', () => {
   const silent = () => undefined;
 
-  it('переменная окружения важнее stdin', async () => {
+  it('the environment variable beats stdin', async () => {
     expect(
       await readToken({
         env: { DISHIVE_TOKEN: ` ${TOKEN} ` },
@@ -72,7 +72,7 @@ describe('откуда берётся токен', () => {
     ).toBe(TOKEN);
   });
 
-  it('stdin из канала: первая «строка», пробелы и перевод строки отброшены', async () => {
+  it('stdin from a pipe: first "line", spaces and newline stripped', async () => {
     expect(await readToken({ env: {}, stdin: streamOf(`${TOKEN} \r\n`), prompt: silent })).toBe(
       TOKEN,
     );
@@ -80,7 +80,7 @@ describe('откуда берётся токен', () => {
   });
 });
 
-describe('setup() в процессе', () => {
+describe('setup() in-process', () => {
   let dir: string;
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), 'dis-hive-setup-'));
@@ -95,7 +95,7 @@ describe('setup() в процессе', () => {
     check,
   });
 
-  it('сохраняет адрес и токен с правами 0600, даже если файл уже был с широкими', async () => {
+  it('saves address and token with mode 0600, even if the file already had wider ones', async () => {
     const file = join(dir, 'a', 'plugin.json');
     const check = vi.fn(async () => 0);
     expect(await setup(['wss://hub.example.com', '--agent', 'bot'], io(file, TOKEN, check))).toBe(
@@ -114,7 +114,7 @@ describe('setup() в процессе', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  it('без токена, со старой формой и с чужим ws:// — код 2 и файл не создаётся', async () => {
+  it('no token, old form, foreign ws://: code 2 and no file created', async () => {
     const file = join(dir, 'b', 'plugin.json');
     const check = vi.fn(async () => 0);
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -127,7 +127,7 @@ describe('setup() в процессе', () => {
   });
 });
 
-// ── настоящий процесс: собранный плагин и поддельный Hub ─────────────────────
+// ── real process: built plugin and fake Hub ─────────────────────
 
 interface FakeServer {
   on(
@@ -147,7 +147,7 @@ const wsModule = createRequire(createRequire(import.meta.url).resolve('hive-serv
   WebSocketServer: new (options: { port: number; host: string }) => FakeServer;
 };
 
-describe('собранный плагин: --setup', () => {
+describe('built plugin: --setup', () => {
   let dir: string;
   let bundle: string;
   beforeAll(() => {
@@ -183,7 +183,7 @@ describe('собранный плагин: --setup', () => {
     );
   }
 
-  it('токен из stdin: сохранён, Hub получил его в hello, в аргументах процесса токена нет', async () => {
+  it('token from stdin: saved, Hub got it in hello, not in the process arguments', async () => {
     const server = new wsModule.WebSocketServer({ port: 0, host: '127.0.0.1' });
     const hello: Array<Record<string, unknown>> = [];
     server.on('connection', (socket) => {
@@ -222,9 +222,9 @@ describe('собранный плагин: --setup', () => {
     expect(result.argv.join(' ')).not.toContain(TOKEN);
   });
 
-  it('токен через DISHIVE_TOKEN работает так же', async () => {
+  it('token via DISHIVE_TOKEN works the same way', async () => {
     const file = join(dir, 'env.json');
-    // Hub недоступен — проверяем только сохранение и код 1 «не достучались».
+    // Hub unreachable: check only the save and exit code 1 "could not reach".
     const result = await run(['--setup', 'ws://127.0.0.1:9'], '', {
       DISHIVE_CONFIG: file,
       DISHIVE_TOKEN: TOKEN,
@@ -234,7 +234,7 @@ describe('собранный плагин: --setup', () => {
     expect(result.err).toContain('cannot reach');
   });
 
-  it('старая форма (токен аргументом) не принимается и ничего не пишет', async () => {
+  it('old form (token as argument) is not accepted and writes nothing', async () => {
     const file = join(dir, 'legacy.json');
     const result = await run(['--setup', 'wss://hub.example.com', TOKEN, '--agent', 'bot'], '', {
       DISHIVE_CONFIG: file,
@@ -244,7 +244,7 @@ describe('собранный плагин: --setup', () => {
     expect(existsSync(file)).toBe(false);
   });
 
-  it('ws:// на чужой адрес отвергается до сохранения', async () => {
+  it('ws:// to a foreign address is rejected before saving', async () => {
     const file = join(dir, 'foreign.json');
     const result = await run(['--setup', 'ws://hub.example.com'], TOKEN, { DISHIVE_CONFIG: file });
     expect(result.code).toBe(2);
@@ -253,8 +253,8 @@ describe('собранный плагин: --setup', () => {
   });
 });
 
-describe('плагин не подключается к чужому ws://', () => {
-  it('адрес из окружения проверяется при запуске: в stderr отказ, соединения нет', async () => {
+describe('plugin does not connect to a foreign ws://', () => {
+  it('the env address is checked at startup: refusal in stderr, no connection', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dis-hive-plugin-url-'));
     const bundle = join(dir, 'dis-hive-mcp.mjs');
     buildSync({
@@ -295,8 +295,8 @@ describe('плагин не подключается к чужому ws://', () 
   });
 });
 
-describe('адрес Hub у сервиса запуска', () => {
-  it('файлы настроек с ws:// не на этом компьютере пропускаются, с сообщением', () => {
+describe('Hub address in the host service', () => {
+  it('config files with ws:// to another computer are skipped, with a message', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dis-hive-host-cfg-'));
     try {
       const make = (name: string, hubUrl: string, token: string) =>

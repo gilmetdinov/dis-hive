@@ -4,18 +4,18 @@ import { LANGUAGE_NAME_FOR_AGENTS, isLanguage, type Language } from './i18n/inde
 import { REGISTRY_FILE, readRegistry, type ManagedSession } from './sessions.js';
 
 /**
- * Памятка агенту после сжатия контекста. Claude Code при автосжатии (и `/compact`) оставляет
- * только краткое изложение, и агент теряет роль и задачу. Хук SessionStart с matcher `compact`
- * (его подключает `agentSettings` через `--settings`) запускает `dis-hive-mcp.mjs --recap`,
- * а тот печатает эту памятку: кто ты, какая роль, исходная задача, что осталось без ответа.
+ * Note to an agent after compaction. On auto-compaction (and `/compact`) Claude Code keeps only a
+ * short summary, and the agent loses its role and task. A SessionStart hook with matcher `compact`
+ * (wired up by `agentSettings` through `--settings`) runs `dis-hive-mcp.mjs --recap`,
+ * which prints this note: who you are, your role, the original task, what is still unanswered.
  *
- * Данные — только то, что dis-hive знает на этой машине: запись реестра сессий
- * (`departments.json`) и поручения без ответа, которые плагин ведёт в `pending/`.
+ * The data is only what dis-hive knows on this machine: the session registry entry
+ * (`departments.json`) and unanswered assignments the plugin keeps in `pending/`.
  */
 
-/** Поручение, доставленное агенту и ещё не отмеченное отвеченным. */
+/** Assignment delivered to the agent and not yet marked as answered. */
 export interface PendingTask {
-  /** id сообщения (для `reply_to`). */
+  /** Message id (for `reply_to`). */
   id: string;
   from: string;
   kind: 'human' | 'agent';
@@ -24,13 +24,13 @@ export interface PendingTask {
   at: number;
 }
 
-/** Сколько поручений хранить и показывать, и сколько живёт файл без обновлений. */
+/** How many assignments to keep and show, and how long an untouched file lives. */
 const KEEP = 5;
 const STALE_MS = 30 * 86_400_000;
 const BRIEF_MAX = 3500;
 const TASK_MAX = 500;
 
-/** Рядом с реестром: у стенда проверки (DISHIVE_REGISTRY) — свой каталог. */
+/** Next to the registry: a test stand (DISHIVE_REGISTRY) gets its own directory. */
 export const PENDING_DIR = join(dirname(REGISTRY_FILE), 'pending');
 
 function fileOf(key: string, dir: string): string {
@@ -51,7 +51,7 @@ function writePending(key: string, list: PendingTask[], dir: string): void {
   writeFileSync(fileOf(key, dir), `${JSON.stringify(list)}\n`, { mode: 0o600 });
 }
 
-/** Добавить поручение; старые файлы других сессий заодно чистим. */
+/** Add an assignment; old files of other sessions are cleaned up along the way. */
 export function trackTask(key: string, task: PendingTask, dir = PENDING_DIR): void {
   const list = [...readPending(key, dir).filter((t) => t.id !== task.id), task].slice(-KEEP);
   writePending(key, list, dir);
@@ -61,11 +61,11 @@ export function trackTask(key: string, task: PendingTask, dir = PENDING_DIR): vo
       if (Date.now() - statSync(path).mtimeMs > STALE_MS) unlinkSync(path);
     }
   } catch {
-    // чистка не обязательна
+    // cleanup is optional
   }
 }
 
-/** Снять поручение: ответ с `reply_to` = id или сообщение его автору. */
+/** Clear an assignment: a reply with `reply_to` = id, or a message to its author. */
 export function clearTask(
   key: string,
   match: { id?: string; from?: string },
@@ -79,7 +79,7 @@ export function clearTask(
   if (rest.length !== list.length) writePending(key, rest, dir);
 }
 
-/** Токены и пароли, попавшие в текст вводной или поручения, в памятку не идут. */
+/** Tokens and passwords that got into the briefing or assignment text stay out of the note. */
 export function redact(text: string): string {
   return text
     .replace(/\b(?:sk|pk|ghp|gho|github_pat|xox[abprs]|AKIA)[-_A-Za-z0-9]{12,}/g, '[secret hidden]')
@@ -96,12 +96,12 @@ function clip(text: string, max: number): string {
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
-/** Главный агент: флаг при запуске или (в старых записях) роль lead без отдела. */
+/** Main agent: flag at launch or (in old records) role lead without a department. */
 export function isLead(dep: ManagedSession): boolean {
   return dep.lead ?? (dep.role === 'lead' && !dep.dept);
 }
 
-/** Язык сервера, как его последний раз сообщил Hub: файл рядом с реестром сессий. */
+/** Server language as the Hub last reported it: a file next to the session registry. */
 const LANGUAGE_FILE = join(dirname(REGISTRY_FILE), 'language');
 
 export function rememberLanguage(language: Language, file = LANGUAGE_FILE): void {
@@ -109,7 +109,7 @@ export function rememberLanguage(language: Language, file = LANGUAGE_FILE): void
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     writeFileSync(file, `${language}\n`, { mode: 0o600 });
   } catch {
-    // память о языке не обязательна: без неё в памятке просто нет названия языка
+    // remembering the language is optional: without it the note just doesn't name the language
   }
 }
 
@@ -122,7 +122,7 @@ export function recalledLanguage(file = LANGUAGE_FILE): Language | undefined {
   }
 }
 
-/** Текст памятки (для агента, поэтому по-английски; людям он пишет на языке сервера). */
+/** Note text (for the agent, hence in English; it writes to people in the server language). */
 export function recapText(
   dep: ManagedSession,
   pending: PendingTask[],
@@ -172,8 +172,8 @@ export function recapText(
 }
 
 /**
- * Хук SessionStart: JSON события со stdin → памятка (пусто, если эту сессию dis-hive не знает).
- * Сессию находим по DISHIVE_SESSION_ID из окружения, которое ей задал сервис запуска.
+ * SessionStart hook: event JSON from stdin → note (empty if dis-hive doesn't know this session).
+ * The session is found by DISHIVE_SESSION_ID from the environment the host service gave it.
  */
 export function recapHook(
   input: string,
@@ -185,7 +185,7 @@ export function recapHook(
   try {
     event = JSON.parse(input) as typeof event;
   } catch {
-    // без события обойдёмся окружением
+    // without the event the environment is enough
   }
   const sid =
     env['DISHIVE_SESSION_ID'] ?? (typeof event.session_id === 'string' ? event.session_id : '');

@@ -2,33 +2,33 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * Субагенты сессии Claude Code. На каждого он держит `<сессия>/subagents/agent-<id>.meta.json`:
- * задача, модель и — когда субагент закончил — `finished: true`. По журналу самой сессии фоновых
- * не посчитать: вызов сразу возвращает «запущен», хотя субагент ещё работает.
+ * Subagents of a Claude Code session. For each it keeps `<session>/subagents/agent-<id>.meta.json`:
+ * task, model and, once the subagent finishes, `finished: true`. Background ones can't be counted
+ * from the session log: the call returns "launched" at once while the subagent is still working.
  */
 
 export interface SubagentInfo {
-  /** Что делает — подпись, которую дал агент. */
+  /** What it does: the label the agent gave. */
   task: string;
   model?: string;
-  /** Когда запущен, секунды. */
+  /** When launched, seconds. */
   since: number;
 }
 
 export interface Subagents {
   running: SubagentInfo[];
-  /** Из работающих — фоновые: они же попадают в счётчик фоновых задач на экране. */
+  /** Of the running ones, background ones: they also appear in the on-screen background counter. */
   background: number;
-  /** Сколько субагентов сессия запустила за всё время. */
+  /** How many subagents the session has launched in total. */
   total: number;
 }
 
-/** Молчит дольше — считаем брошенным (сессию убили, отметки о конце не будет). */
+/** Silent longer than this: treat as abandoned (session killed, no end mark will come). */
 const SILENT_MS = 60 * 60_000;
 
 /**
- * @param sessionDir папка сессии: `~/.claude/projects/<папка>/<id>`
- * @param startedAt когда запущен нынешний процесс сессии (мс): всё, что раньше, уже не работает
+ * @param sessionDir session folder: `~/.claude/projects/<folder>/<id>`
+ * @param startedAt when the session's current process started (ms): anything earlier isn't running
  */
 export function readSubagents(sessionDir: string, startedAt: number, now = Date.now()): Subagents {
   const out: Subagents = { running: [], background: 0, total: 0 };
@@ -69,7 +69,7 @@ export function readSubagents(sessionDir: string, startedAt: number, now = Date.
       });
       if (meta.requestShape === 'background') out.background += 1;
     } catch {
-      // файл пишется прямо сейчас — посчитаем в следующий раз
+      // the file is being written right now: count it next time
     }
   }
   out.running.sort((a, b) => a.since - b.since);

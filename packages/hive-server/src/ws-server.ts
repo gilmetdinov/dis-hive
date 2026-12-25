@@ -1,4 +1,4 @@
-/** WebSocket-сервер агентов: подключение, приветствие по токену и разбор сообщений по типам. */
+/** Agents' WebSocket server: connection, token greeting and dispatch of messages by type. */
 import type { IncomingMessage } from 'node:http';
 import type { WebSocket } from 'ws';
 import { ensureMentionableRole } from 'discord';
@@ -42,7 +42,7 @@ import { onUsage } from './limits-panel.js';
 import type { AgentEntry, Connection } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Закрыть соединение сразу: собеседник не обязан отвечать на закрытие, ждать его мы не будем. */
+/** Close the connection at once: the peer needn't answer the close and we won't wait. */
 function refuse(ws: WebSocket, code: number, reason: string): void {
   try {
     ws.close(code, reason);
@@ -58,7 +58,7 @@ function sendError(ws: WebSocket, message: string, fatal = false): void {
     ws.send(JSON.stringify({ t: 'error', message, ...(fatal ? { fatal } : {}) }));
 }
 
-/** Что Hub узнаёт о входе: принят (место освобождается, пределы после входа) или отвергнут. */
+/** What the Hub learns about a login: accepted (slot freed, post-login limits) or rejected. */
 interface Access {
   address: ClientAddress;
   limits: WsLimits;
@@ -74,7 +74,7 @@ export function onConnection(
 ): void {
   const address = clientAddress(req);
   const limits = gate.limits;
-  // Одно сообщение до входа — `hello`; ждём его не дольше helloTimeoutMs и не больше N соединений сразу.
+  // One message before login — `hello`; wait at most helloTimeoutMs, at most N connections at once.
   const admission = gate.admit(address);
   if (!admission.ok) {
     ctx.log('connect_refused', { from: address.key, reason: admission.reason });
@@ -108,7 +108,7 @@ export function onConnection(
     const conn = ctx.connections.get(ws);
     if (conn) conn.alive = true;
   });
-  // Без обработчика `error` (слишком большой кадр, битый протокол) ws бросает исключение на весь процесс.
+  // Without an `error` handler (oversized frame, broken protocol) ws throws for the whole process.
   ws.on('error', (error) => {
     ctx.log('ws_error', { from: address.key, error: String(error.message).slice(0, 200) });
     if (phase !== 'ready') gate.recordFailure(address);
@@ -142,7 +142,7 @@ export function onConnection(
         return;
       }
       if (verdict === 'drop') {
-        // Сообщить клиенту раз в секунду, а не на каждое отброшенное.
+        // Tell the client once a second, not on every dropped message.
         if (Date.now() - lastNotice > 1_000) {
           lastNotice = Date.now();
           sendError(ws, 'rate limit exceeded');
@@ -170,7 +170,7 @@ export function onConnection(
         }
       });
     } catch (error) {
-      // Что бы ни случилось с одним сообщением, остальные клиенты и сообщения продолжают работать.
+      // Whatever happens with one message, other clients and messages keep working.
       ctx.log('message_error', { from: address.key, error: String(error) });
     }
   });
@@ -182,7 +182,7 @@ export function onConnection(
   ctx.log('connect', { from: address.key });
 }
 
-/** Соединение закрылось: агенты офлайн, его сервис запуска и риги забыты. */
+/** Connection closed: agents offline, its host service and rigs forgotten. */
 function dropConnection(ctx: HubCtx, ws: WebSocket): void {
   const conn = ctx.connections.get(ws);
   ctx.connections.delete(ws);
@@ -202,7 +202,7 @@ function dropConnection(ctx: HubCtx, ws: WebSocket): void {
   scheduleOffice(ctx, conn.project, 0);
 }
 
-/** Не ждать Discord дольше срока: ник — украшение, из-за него вход не должен зависать. */
+/** Don't wait for Discord beyond the deadline: the nickname is decoration, login must not hang. */
 async function within<T>(work: Promise<T> | undefined, ms: number): Promise<T | undefined> {
   if (!work) return undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -221,8 +221,8 @@ async function within<T>(work: Promise<T> | undefined, ms: number): Promise<T | 
 const roleQueue = new WeakMap<HubCtx, Promise<void>>();
 
 /**
- * Роли отделов для упоминаний. В фоне: Discord создаёт их медленно, и вход десяти агентов
- * растянулся бы на минуту. По одной на весь Hub: параллельные проверки завели бы дубли.
+ * Department roles for mentions. In the background: Discord creates them slowly, and logging in
+ * ten agents would take a minute. One at a time for the whole Hub: parallel checks would duplicate.
  */
 function ensureRoles(ctx: HubCtx, names: Iterable<string>): void {
   let queue = roleQueue.get(ctx) ?? Promise.resolve();
@@ -252,7 +252,7 @@ async function onHello(
     return;
   }
   access.accepted();
-  // Подпись агентов — ник в Discord, а не имя токена («owner» у выданных из CLI).
+  // Agent signature is the Discord nickname, not the token name ("owner" for CLI-issued ones).
   const member = await within(
     ctx.guild?.members.fetch(invite.userId).catch(() => null),
     access.limits.authLookupMs,
@@ -293,12 +293,14 @@ async function onHello(
       hands.push(original.name);
       continue;
     }
-    // Та же учётка уже держит это имя в другой живой сессии — даём суффикс, а не выбиваем её.
+    // The same account already holds this name in another live session: add a suffix, don't evict
+    // it.
     let decl = original;
     for (let n = 2; n < 20; n += 1) {
       const taken = project.agents.get(decl.name);
       if (!taken?.conn || taken.conn === conn || taken.ownerId !== invite.userId) break;
-      // Соединение уже мертво, просто ещё не разобрано (клиент перезапустился): имя свободно.
+      // The connection is already dead, just not processed yet (client restarted): the name is
+      // free.
       if (taken.conn.ws.readyState !== 1) break;
       decl = { ...original, name: `${original.name}-${n}`.slice(0, 40) };
     }
@@ -326,10 +328,10 @@ async function onHello(
     features: [FEATURE_RECEIPTS],
   });
   ensureRoles(ctx, roles);
-  // Почта — после приветствия: клиент уже знает, подтверждать ли её квитанциями.
+  // Mail after the greeting: the client already knows whether to acknowledge it.
   for (const entry of entered) flushOutbox(entry);
   ctx.log('hello', { project: project.id, user: invite.userId, agents: [...conn.agents] });
-  // Закрылось, пока шли ожидания выше: close-обработчик уже отработал вхолостую — убираем за ним.
+  // Closed during the waits above: the close handler already ran for nothing — clean up after it.
   if (ws.readyState !== 1) dropConnection(ctx, ws);
   scheduleOffice(ctx, project, 0);
 }
@@ -391,7 +393,7 @@ async function onClient(ctx: HubCtx, conn: Connection, msg: ClientMessage): Prom
 
 export function heartbeat(ctx: HubCtx): void {
   for (const [ws, conn] of [...ctx.connections]) {
-    // Сбой на одном соединении не должен оставить без проверки остальные.
+    // A failure on one connection must not leave the others unchecked.
     try {
       if (!conn.alive) {
         ws.terminate();

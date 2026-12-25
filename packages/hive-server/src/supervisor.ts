@@ -1,7 +1,7 @@
 /**
- * Присмотр за процессом: упал — поднять с нарастающей паузой. Нужен, потому что launchd/tmux
- * запускают Hub один раз и после выхода его никто не поднимает. Туннель cloudflared держит
- * присмотрщик, а не сам Hub: Hub перезапускается, адрес туннеля остаётся прежним.
+ * Process supervision: if it crashes, bring it up with a growing pause. Needed because launchd/tmux
+ * start the Hub once and nobody restarts it after exit. The cloudflared tunnel is held by the
+ * supervisor, not the Hub itself: the Hub restarts while the tunnel address stays the same.
  */
 import { spawn } from 'node:child_process';
 import type { Readable } from 'node:stream';
@@ -13,7 +13,7 @@ import {
 } from './process-guard.js';
 import { Sleeper, backoffDelay } from './startup.js';
 
-/** Минимум от дочернего процесса, что нужен присмотрщику (подменяется в тестах). */
+/** The minimum the supervisor needs from a child process (replaced in tests). */
 export interface ChildLike {
   pid?: number | undefined;
   kill(signal?: NodeJS.Signals): boolean;
@@ -24,18 +24,18 @@ export interface ChildLike {
 }
 
 export interface SupervisorOptions {
-  /** Запустить процесс; `env` — добавка к окружению (адрес туннеля). */
+  /** Start the process; `env` is added to the environment (tunnel address). */
   spawn: (env: Record<string, string>) => ChildLike;
   log: GuardLog;
-  /** Пауза перед первым перезапуском и потолок, мс. */
+  /** Pause before the first restart and its ceiling, ms. */
   baseMs?: number;
   maxMs?: number;
-  /** Проработал столько — считаем запуск удачным, пауза начинается заново. */
+  /** Ran this long: the start counts as successful, the pause starts over. */
   stableMs?: number;
-  /** Сколько ждать корректной остановки, прежде чем убить, мс. */
+  /** How long to wait for a clean stop before killing, ms. */
   stopGraceMs?: number;
   now?: () => number;
-  /** Без случайного разброса паузы (тесты). */
+  /** No random jitter in the pause (tests). */
   jitter?: number;
 }
 
@@ -54,7 +54,7 @@ export class Supervisor {
 
   constructor(private readonly options: SupervisorOptions) {}
 
-  /** Добавка к окружению следующих запусков; `restart` — перезапустить текущий процесс уже сейчас. */
+  /** Environment additions for next starts; `restart`: restart the current process right away. */
   setEnv(env: Record<string, string>, restart = false): void {
     const changed = Object.entries(env).some(([key, value]) => this.env[key] !== value);
     this.env = { ...this.env, ...env };
@@ -64,7 +64,10 @@ export class Supervisor {
     }
   }
 
-  /** Код выхода: 0 — остановили или процесс вышел сам, `EXIT_CONFIG` — настройка неверна, иначе — ошибка запуска. */
+  /**
+   * Exit code: 0 — stopped or the process exited itself, `EXIT_CONFIG` — bad setup, else start
+   * error.
+   */
   async run(): Promise<number> {
     const { log, now = Date.now } = this.options;
     const backoff = {
@@ -129,7 +132,7 @@ export class Supervisor {
     });
   }
 
-  /** Остановить: SIGTERM, ждать stopGraceMs, затем SIGKILL. */
+  /** Stop: SIGTERM, wait stopGraceMs, then SIGKILL. */
   async stop(): Promise<void> {
     this.stopped = true;
     this.sleeper.stop();
@@ -152,20 +155,20 @@ export class Supervisor {
   }
 }
 
-// ── туннель ──────────────────────────────────────────────────────────────────
+// ── tunnel ───────────────────────────────────────────────────────────────────
 
 export interface TunnelOptions {
   spawn: () => ChildLike;
   log: GuardLog;
-  /** Адрес туннеля узнан (wss://…) или потерян (`undefined`). */
+  /** Tunnel address learned (wss://…) or lost (`undefined`). */
   onUrl: (url: string | undefined) => void;
-  /** Программы туннеля нет — повторов не будет. */
+  /** The tunnel program is missing: no retries. */
   onUnavailable?: () => void;
   baseMs?: number;
   maxMs?: number;
 }
 
-/** Cloudflare quick tunnel: временный https-адрес без аккаунта; пропал — поднимаем заново. */
+/** Cloudflare quick tunnel: a temporary https address without an account; if lost, raise anew. */
 export class TunnelKeeper {
   private readonly sleeper = new Sleeper();
   private child?: ChildLike;
@@ -192,7 +195,7 @@ export class TunnelKeeper {
     }
   }
 
-  /** Ждёт выхода туннеля; true — адрес успел появиться. */
+  /** Waits for the tunnel to exit; true: an address did appear. */
   private runOnce(): Promise<boolean> {
     return new Promise((resolve) => {
       let child: ChildLike;
@@ -231,7 +234,7 @@ export class TunnelKeeper {
     this.options.log('tunnel_error', {
       error: missing ? 'cloudflared is not installed (brew install cloudflared)' : String(error),
     });
-    // Нет самой программы — повтор бессмысленен; Hub остаётся доступным локально.
+    // The program itself is missing: retrying is pointless; the Hub stays reachable locally.
     if (missing) {
       this.gaveUp = true;
       this.options.onUnavailable?.();
@@ -244,18 +247,18 @@ export class TunnelKeeper {
   }
 }
 
-// ── запуск присмотра из командной строки ─────────────────────────────────────
+// ── starting supervision from the command line ───────────────────────────────
 
 export interface SuperviseCommand {
-  /** Имя в журнале и в списке процессов. */
+  /** Name in the log and the process list. */
   label: string;
-  /** Аргументы дочернего процесса после пути к скрипту. */
+  /** Child process arguments after the script path. */
   args: string[];
-  /** Поднять туннель cloudflared на этот порт и передавать адрес в DISHIVE_PUBLIC_URL. */
+  /** Raise a cloudflared tunnel on this port and pass the address in DISHIVE_PUBLIC_URL. */
   tunnelPort?: number;
 }
 
-/** Запускает себя же дочерним процессом (`node <скрипт> …args` с DISHIVE_SUPERVISED=1) и присматривает за ним. */
+/** Spawns itself as a child (`node <script> …args` with DISHIVE_SUPERVISED=1) and supervises it. */
 export async function superviseSelf(command: SuperviseCommand): Promise<never> {
   const log: GuardLog = (event, data) =>
     console.log(JSON.stringify({ at: new Date().toISOString(), event, ...data }));
@@ -281,7 +284,7 @@ export async function superviseSelf(command: SuperviseCommand): Promise<never> {
           stdio: ['ignore', 'pipe', 'pipe'],
         }),
       onUnavailable: () => urlSeen?.(),
-      // Адрес поменялся — Hub перезапускается, чтобы приглашения выдавали новый.
+      // The address changed: the Hub restarts so invites carry the new one.
       onUrl: (url) => {
         if (url) {
           supervisor.setEnv({ DISHIVE_PUBLIC_URL: url }, true);
@@ -300,7 +303,7 @@ export async function superviseSelf(command: SuperviseCommand): Promise<never> {
   });
   void guards;
   if (tunnel) {
-    // Адрес нужен Hub с первой секунды; не появился за 20 с — стартуем без него, подхватим позже.
+    // The Hub needs the address from the start; none in 20 s: start without it, pick it up later.
     const first = new Promise<void>((resolve) => {
       urlSeen = resolve;
       setTimeout(resolve, 20_000);

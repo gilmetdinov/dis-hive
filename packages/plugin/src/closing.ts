@@ -24,21 +24,21 @@ import {
 import type { CloseReport, CloseRequest, KeptWorktree } from 'hive-server/wire';
 
 /**
- * Закрытие отдела на компьютере владельца (сервис запуска по приказу Hub): остановить сессии,
- * убрать записи реестра, прибрать worktree, которые доказуемо принадлежат отделу.
- * Повтор безопасен: кого уже нет в реестре — того и не трогаем.
+ * Closing a department on the owner's computer (host service, on Hub's order): stop sessions,
+ * remove registry records, clean up worktrees that provably belong to the department.
+ * Safe to repeat: whoever is no longer in the registry is left alone.
  */
 
 export interface CloseOptions {
   registry?: string;
   home?: string;
-  /** Остановить сессию (по умолчанию — убить её tmux-сессию). */
+  /** Stop a session (by default, kill its tmux session). */
   stop?: (dep: ManagedSession) => void;
-  /** Сколько ждать, пока процессы закрытых сессий уйдут из worktree, мс. */
+  /** How long to wait for the closed sessions' processes to leave a worktree, ms. */
   settleMs?: number;
 }
 
-/** Кого закрываем: сессии отдела (метка отдела, не лид); остальных из просьбы — не трогаем. */
+/** Who gets closed: the department's sessions (department label, not the lead); others stay. */
 export function closeTargets(
   list: ManagedSession[],
   project: string,
@@ -54,9 +54,9 @@ export function closeTargets(
 }
 
 /**
- * Где бывала сессия: папка запуска, заявленные worktree и журналы (сам разговор и субагенты).
- * `strong` — только где она работала или что создала: так считаются чужие сессии, чтобы лид,
- * прочитавший файлы отдела, не делал worktree отдела спорным.
+ * Where a session has been: launch folder, declared worktrees and logs (itself and subagents).
+ * `strong` is only where it worked or what it created: other sessions are judged by that, so a
+ * lead that read a department's files does not make the department's worktree disputed.
  */
 export function sessionTraces(
   dep: ManagedSession,
@@ -76,7 +76,7 @@ export function sessionTraces(
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Подождать, пока в папках не останется процессов (или выйдет время); `undefined` — не проверить. */
+/** Wait until no processes remain in the folders (or time runs out); `undefined`: can't check. */
 async function idle(dirs: string[], ms: number): Promise<Set<string> | undefined> {
   const until = Date.now() + ms;
   let busy = busyDirs(dirs);
@@ -101,7 +101,7 @@ export async function closeDepartment(
   const registry = options.registry ?? REGISTRY_FILE;
   const { targets, skipped } = closeTargets(readRegistry(registry), project, req);
 
-  // Следы и репозитории — до остановки: заявленные worktree лежат рядом с реестром.
+  // Traces and repositories before stopping: declared worktrees lie next to the registry.
   const repos = new Map<string, RepoGroup>();
   for (const dep of targets) {
     const repo = listWorktrees(dep.cwd)?.[0]?.path;
@@ -133,7 +133,7 @@ export async function closeDepartment(
   for (const group of repos.values()) {
     const worktrees = listWorktrees(group.repo);
     if (!worktrees) continue;
-    // Отдел жил с запуска самого раннего сотрудника, у которого есть снимок.
+    // The department has lived since the launch of its earliest member that has a snapshot.
     const baseline = [...group.members]
       .filter((d) => d.worktreeBase)
       .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))[0]?.worktreeBase;

@@ -22,7 +22,7 @@ const git = (cwd: string, ...args: string[]) =>
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
-/** Стенд: репозиторий, свой реестр и свой «дом» с журналами Claude. */
+/** Fixture: a repository, its own registry and its own "home" with Claude logs. */
 function bench() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dh-close-')));
   const main = join(root, 'repo');
@@ -39,7 +39,7 @@ function bench() {
     ...newSession({ project: 'p', name, cwd: main, env: {} }),
     ...extra,
   });
-  /** Журнал сессии: записи с рабочими папками и вызовами инструментов. */
+  /** Session log: entries with working directories and tool calls. */
   const journal = (dep: ManagedSession, entries: unknown[]) => {
     const dir = claudeProjectDir(dep.cwd, home);
     mkdirSync(dir, { recursive: true });
@@ -56,8 +56,8 @@ function bench() {
   return { root, main, home, registry, session, journal, add };
 }
 
-describe('кого закрывает сервис запуска', () => {
-  it('только сессии отдела: лид и ручные агенты — пропущены, чужой проект не тронут', () => {
+describe('whom the host service closes', () => {
+  it('only department sessions: lead and manual agents skipped, other project untouched', () => {
     const list = [
       newSession({ project: 'p', name: 'art-1', dept: 'art', cwd: '/r', env: {} }),
       newSession({ project: 'p', name: 'art-2', dept: 'art', cwd: '/r', env: {} }),
@@ -83,8 +83,8 @@ describe('кого закрывает сервис запуска', () => {
   });
 });
 
-describe('закрытие отдела и его worktree на настоящем git', () => {
-  it('чистые влитые — удаляет; с работой — оставляет человеку; чужое не трогает', async () => {
+describe('closing a department and its worktrees on real git', () => {
+  it('removes clean merged ones; leaves ones with work to the person; ignores foreign ones', async () => {
     const b = bench();
     const pre = b.add('pre', 'pre');
     const base = [b.main, pre];
@@ -143,7 +143,7 @@ describe('закрытие отдела и его worktree на настояще
       },
     ]);
     b.journal(art2, [{ cwd: join(deep, 'src', 'deep') }, { cwd: shared }]);
-    // Ручной агент работал в shared — спорный; лид только читал файлы deep — это не спор.
+    // A manual agent worked in shared: disputed; the lead only read files of deep: not a dispute.
     b.journal(manual, [{ cwd: shared }]);
     b.journal(lead, [
       {
@@ -201,7 +201,7 @@ describe('закрытие отдела и его worktree на настояще
       'art/ahead',
     );
 
-    // Повтор того же закрытия безопасен: в реестре их уже нет — ничего не делает.
+    // Repeating the same close is safe: they are gone from the registry, so nothing happens.
     const again = await closeDepartment(
       'p',
       { dept: 'art', members: [], whole: true, reason: 'goal_done' },
@@ -211,7 +211,7 @@ describe('закрытие отдела и его worktree на настояще
     expect(listWorktrees(b.main)).toHaveLength(8);
   });
 
-  it('в worktree ещё работает процесс — не удаляет, а оставляет с пометкой', async () => {
+  it('a process still runs in the worktree: keeps it with a note instead of deleting', async () => {
     const b = bench();
     const art = b.session('art-1', { dept: 'art', worktreeBase: [b.main] });
     const clean = b.add('clean', 'art/clean');
@@ -233,7 +233,7 @@ describe('закрытие отдела и его worktree на настояще
     }
   });
 
-  it('проект без git: сессии закрываются, про worktree ничего', async () => {
+  it('project without git: sessions close, nothing about worktrees', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dh-nogit-')));
     const registry = join(dir, 'reg', 'departments.json');
     const dep = newSession({ project: 'p', name: 'art-1', dept: 'art', cwd: dir, env: {} });
@@ -247,15 +247,15 @@ describe('закрытие отдела и его worktree на настояще
   });
 });
 
-/** Живая проверка на tmux: безобидный `sleep`, отдельный реестр, свои имена сессий. */
-describe.skipIf(!hasTmux())('живое закрытие на tmux', () => {
+/** Live check on tmux: a harmless `sleep`, a separate registry, own session names. */
+describe.skipIf(!hasTmux())('live closing on tmux', () => {
   const project = `closetest${process.pid}`;
   const started: string[] = [];
   afterAll(() => {
     for (const name of started) spawnSync('tmux', ['kill-session', '-t', `=${name}`]);
   });
 
-  it('сессии отдела остановлены и убраны из реестра; лид и ручной агент живы', async () => {
+  it('department sessions stopped and removed from registry; lead and manual agent alive', async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), 'dh-live-')));
     const registry = join(dir, 'dis-hive', 'departments.json');
     const make = (name: string, extra: Partial<ManagedSession> = {}) => {

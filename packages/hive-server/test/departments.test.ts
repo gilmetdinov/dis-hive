@@ -69,7 +69,7 @@ const s = (name: string, extra: Partial<SessionView> = {}): SessionView => ({
   ...extra,
 });
 
-/** Сверка проекта с разумными умолчаниями: Hub и сервис давно на связи. */
+/** Sweep a project with sensible defaults: Hub and the host service have long been connected. */
 function run(over: Partial<SweepInput> & { now: number }) {
   return sweep({
     hubSince: T0 - 60 * MIN,
@@ -89,7 +89,7 @@ const host = (sessions: SessionView[], since = T0 - 60 * MIN): HostView => ({
   sessions,
 });
 
-/** Прогнать сверку раз в SWEEP_MS от `from` до `to` включительно; вернуть все приказы. */
+/** Run the sweep every SWEEP_MS from `from` to `to` inclusive; return all orders. */
 function sweepsOver(from: number, to: number, input: (now: number) => Partial<SweepInput>) {
   let watch: Record<string, DeptWatch> = {};
   const orders: Array<{ at: number; order: ReturnType<typeof run>['orders'][number] }> = [];
@@ -101,15 +101,15 @@ function sweepsOver(from: number, to: number, input: (now: number) => Partial<Sw
   return { orders, watch };
 }
 
-describe('кто считается сессией отдела', () => {
-  it('метка отдела и не лид; лид по флагу или по имени; ручной агент без метки', () => {
+describe('who counts as a department session', () => {
+  it('department label and not the lead; lead by flag or name; a manual agent has no label', () => {
     expect(isDeptSession(s('art-1', { dept: 'art' }), 'lead')).toBe(true);
     expect(isDeptSession(s('lead', { dept: 'art' }), 'lead')).toBe(false);
     expect(isDeptSession(s('boss', { dept: 'art', lead: true }), 'lead')).toBe(false);
     expect(isDeptSession(s('manual'), 'lead')).toBe(false);
   });
 
-  it('сессию держит активный или ждущий одобрения грант открытой задачи', () => {
+  it('a session is held by an active or pending-approval grant of an open goal', () => {
     const goals = [goalWith([grant('art'), grant('qa', { status: 'pending' })])];
     expect(coveredByGrant(goals, 'u1', 'art-1')).toBe(true);
     expect(coveredByGrant(goals, 'u1', 'qa-2')).toBe(true);
@@ -123,10 +123,10 @@ describe('кто считается сессией отдела', () => {
   });
 });
 
-describe('грант исчерпан и не продлён', () => {
+describe('grant exhausted and not extended', () => {
   const stopped = (at: number) => goalWith([grant('art', { stopped: true, stoppedAt: at })]);
 
-  it('checkGoal отмечает время остановки, продление его снимает', () => {
+  it('checkGoal marks the stop time, an extension clears it', () => {
     const g = goalWith([grant('art', { pct: 1 })]);
     g.usdPerPct = 1;
     g.costs = { 'art-1': { base: 0, now: 2 } };
@@ -138,7 +138,7 @@ describe('грант исчерпан и не продлён', () => {
     expect(g.grants[0]?.stopped).toBe(false);
   });
 
-  it('заявка на продление ждёт человека — не закрываем', () => {
+  it('an extension request waits for a person: do not close', () => {
     const g = stopped(T0);
     const grant = g.grants[0];
     if (!grant) throw new Error('нет гранта');
@@ -148,7 +148,7 @@ describe('грант исчерпан и не продлён', () => {
     expect(run({ now: T0 + GRANT_OVER_MS * 4, goals: [g] }).orders).toHaveLength(1);
   });
 
-  it('через 30 минут — закрыть весь отдел; раньше — нет', () => {
+  it('after 30 minutes close the whole department; not earlier', () => {
     expect(run({ now: T0 + GRANT_OVER_MS - 1, goals: [stopped(T0)] }).orders).toEqual([]);
     expect(run({ now: T0 + GRANT_OVER_MS, goals: [stopped(T0)] }).orders).toEqual([
       {
@@ -161,7 +161,7 @@ describe('грант исчерпан и не продлён', () => {
     ]);
   });
 
-  it('продлили — не закрывать; работа на приёмке — отложить; уже закрывается — не повторять', () => {
+  it('extended: do not close; work in review: postpone; already closing: do not repeat', () => {
     const extended = stopped(T0);
     extended.grants[0]!.requestPct = 2;
     approveGrant(extended, 'art');
@@ -175,7 +175,7 @@ describe('грант исчерпан и не продлён', () => {
     ).toEqual([]);
   });
 
-  it('лид в команде отдела не попадает в закрытие', () => {
+  it('a lead in the department team is not included in the closing', () => {
     const g = goalWith([
       grant('art', { members: ['lead', 'art-1'], stopped: true, stoppedAt: T0 }),
     ]);
@@ -183,14 +183,14 @@ describe('грант исчерпан и не продлён', () => {
   });
 });
 
-describe('все сессии отдела лежат', () => {
+describe('all department sessions are down', () => {
   const goals = [goalWith([grant('art')])];
   const down = [
     s('art-1', { dept: 'art', running: false }),
     s('art-2', { dept: 'art', running: false }),
   ];
 
-  it('дольше 15 минут подряд — закрыть весь отдел', () => {
+  it('longer than 15 minutes in a row: close the whole department', () => {
     const { orders } = sweepsOver(T0, T0 + DEAD_MS + SWEEP_MS, () => ({
       goals,
       hosts: [host(down)],
@@ -200,7 +200,7 @@ describe('все сессии отдела лежат', () => {
     expect(orders[0]!.at - T0).toBeGreaterThanOrEqual(DEAD_MS);
   });
 
-  it('хоть одна жива — не трогать; ожила — отсчёт заново', () => {
+  it('at least one alive: leave it; one came back: restart the countdown', () => {
     const one = [s('art-1', { dept: 'art', running: false }), s('art-2', { dept: 'art' })];
     expect(sweepsOver(T0, T0 + 3 * DEAD_MS, () => ({ goals, hosts: [host(one)] })).orders).toEqual(
       [],
@@ -212,14 +212,14 @@ describe('все сессии отдела лежат', () => {
     expect(flapping.orders).toEqual([]);
   });
 
-  it('связи не было дольше STALE_MS — отсчёт заново', () => {
+  it('no connection for longer than STALE_MS: restart the countdown', () => {
     const first = run({ now: T0, goals, hosts: [host(down)] });
     const later = run({ now: T0 + STALE_MS + MIN, goals, hosts: [host(down)], watch: first.watch });
     expect(later.watch['u1/art']?.dead).toMatchObject({ since: T0 + STALE_MS + MIN, seen: 1 });
     expect(later.orders).toEqual([]);
   });
 
-  it('работа на приёмке откладывает', () => {
+  it('work in review postpones it', () => {
     const { orders } = sweepsOver(T0, T0 + 2 * DEAD_MS, () => ({
       goals,
       hosts: [host(down)],
@@ -228,7 +228,7 @@ describe('все сессии отдела лежат', () => {
     expect(orders).toEqual([]);
   });
 
-  it('лид и ручные агенты не закрываются, даже лежащие', () => {
+  it('the lead and manual agents are not closed, even when down', () => {
     const sessions = [
       s('lead', { dept: 'art', running: false }),
       s('boss', { dept: 'ops', lead: true, running: false }),
@@ -240,10 +240,10 @@ describe('все сессии отдела лежат', () => {
   });
 });
 
-describe('сирота: сессия отдела без задачи или гранта', () => {
+describe('orphan: a department session without a goal or grant', () => {
   const orphan = [s('art-1', { dept: 'art' }), s('art-2', { dept: 'art' })];
 
-  it('замечена дважды с интервалом не меньше ORPHAN_MS — закрыть', () => {
+  it('seen twice at least ORPHAN_MS apart: close', () => {
     const { orders } = sweepsOver(T0, T0 + ORPHAN_MS + SWEEP_MS, () => ({ hosts: [host(orphan)] }));
     expect(orders).toHaveLength(1);
     expect(orders[0]?.order).toMatchObject({
@@ -255,7 +255,7 @@ describe('сирота: сессия отдела без задачи или г�
     expect(orders[0]!.at - T0).toBeGreaterThanOrEqual(ORPHAN_MS);
   });
 
-  it('одна сирота в отделе с грантом — закрыть только её', () => {
+  it('one orphan in a department with a grant: close only that one', () => {
     const goals = [goalWith([grant('art', { members: ['art-1'] })])];
     const { orders } = sweepsOver(T0, T0 + ORPHAN_MS + SWEEP_MS, () => ({
       goals,
@@ -264,7 +264,7 @@ describe('сирота: сессия отдела без задачи или г�
     expect(orders[0]?.order).toMatchObject({ members: ['art-2'], whole: false, reason: 'orphan' });
   });
 
-  it('грант есть или ждёт одобрения — не сирота', () => {
+  it('a grant exists or awaits approval: not an orphan', () => {
     for (const status of ['active', 'pending'] as const) {
       const goals = [goalWith([grant('art', { status })])];
       expect(
@@ -273,13 +273,13 @@ describe('сирота: сессия отдела без задачи или г�
     }
   });
 
-  it('гонка запуска: свежая сессия не сирота', () => {
+  it('launch race: a fresh session is not an orphan', () => {
     const fresh = [s('art-1', { dept: 'art', startedAt: T0 })];
     const { orders } = sweepsOver(T0, T0 + ORPHAN_MS - 1, () => ({ hosts: [host(fresh)] }));
     expect(orders).toEqual([]);
   });
 
-  it('Hub только что перезапущен или сервис только что подключился — не судим', () => {
+  it('Hub just restarted or the host service just connected: no judgement', () => {
     expect(
       sweepsOver(T0, T0 + 3 * ORPHAN_MS, () => ({
         hubSince: T0 + 3 * ORPHAN_MS,
@@ -293,7 +293,7 @@ describe('сирота: сессия отдела без задачи или г�
     expect(reconnecting.watch).toEqual({});
   });
 
-  it('одно наблюдение, даже старое, — мало: нужно повторное подтверждение', () => {
+  it('a single observation, even an old one, is not enough: a second confirmation is needed', () => {
     const watch: Record<string, DeptWatch> = {
       'u1/art': { orphans: { 'art-1': { since: T0 - 60 * MIN, last: T0 - 60 * MIN, seen: 1 } } },
     };
@@ -302,14 +302,14 @@ describe('сирота: сессия отдела без задачи или г�
     expect(result.watch['u1/art']?.orphans?.['art-1']).toMatchObject({ since: T0, seen: 1 });
   });
 
-  it('отдел пропал у сервиса — наблюдения о нём забываются', () => {
+  it('a department gone from the host service: its observations are forgotten', () => {
     const first = run({ now: T0, hosts: [host(orphan)] });
     expect(first.watch['u1/art']).toBeDefined();
     expect(run({ now: T0 + SWEEP_MS, hosts: [host([])], watch: first.watch }).watch).toEqual({});
   });
 });
 
-/** Стенд для DeptCloser: часы, «сервис запуска», записи вызовов. */
+/** Test rig for DeptCloser: clock, host service, call records. */
 function bench(file = join(mkdtempSync(join(tmpdir(), 'dh-depts-')), 'hub.json')) {
   const state = {
     now: T0,
@@ -351,8 +351,8 @@ const order = {
   reason: 'goal_done' as const,
 };
 
-describe('закрытие отдела', () => {
-  it('живым — 2 минуты на сохранение, потом исполнение и итог', async () => {
+describe('closing a department', () => {
+  it('live ones get 2 minutes to save, then execution and a result', async () => {
     const { state, closer } = bench();
     const closure = closer.request(order);
     expect(state.warned).toEqual([['art-1']]);
@@ -366,7 +366,7 @@ describe('закрытие отдела', () => {
     expect(closer.open()).toEqual([]);
   });
 
-  it('живых нет — закрывается сразу', async () => {
+  it('no live ones: closes at once', async () => {
     const { state, closer } = bench();
     state.live = [];
     closer.request(order);
@@ -375,14 +375,14 @@ describe('закрытие отдела', () => {
     expect(state.finished).toHaveLength(1);
   });
 
-  it('идемпотентно: повторный запрос того же отдела — то же закрытие', async () => {
+  it('idempotent: a repeated request for the same department is the same closing', async () => {
     const { state, closer } = bench();
     const first = closer.request(order);
     const again = closer.request({ ...order, reason: 'lead', members: ['art-2'], whole: false });
     expect(again.id).toBe(first.id);
     expect(closer.open()).toHaveLength(1);
     expect(state.warned).toHaveLength(1);
-    // часть сотрудников, потом весь отдел — растёт до целого
+    // some members, then the whole department: grows to the whole
     const { state: s2, closer: c2 } = bench();
     s2.live = [];
     s2.online = false;
@@ -392,14 +392,14 @@ describe('закрытие отдела', () => {
     expect(whole).toMatchObject({ whole: true, reason: 'human', members: ['art-1', 'art-2'] });
   });
 
-  it('сервис запуска не на связи — ждёт; после рестарта Hub доводится из Store', async () => {
+  it('host service offline: waits; after a Hub restart it is finished from the Store', async () => {
     const { state, file, closer } = bench();
     state.online = false;
     state.live = [];
     closer.request(order);
     await closer.tick();
     expect(state.executed).toEqual([]);
-    // «рестарт Hub»: новый объект на том же файле состояния
+    // "Hub restart": a new object on the same state file
     const after = bench(file);
     after.state.now = T0 + 10 * MIN;
     await after.closer.tick();
@@ -409,7 +409,7 @@ describe('закрытие отдела', () => {
     expect(new Store(file).closures()[0]?.doneAt).toBe(T0 + 10 * MIN);
   });
 
-  it('сервис не смог — повтор с паузой, итог один раз', async () => {
+  it('host service failed: retry with a pause, the result is reported once', async () => {
     const { state, closer } = bench();
     state.live = [];
     state.outcome = { ok: false, text: 'tmux failed' };
@@ -427,7 +427,7 @@ describe('закрытие отдела', () => {
     expect(state.finished).toHaveLength(1);
   });
 
-  it('isClosing: весь отдел и отдельные сотрудники', () => {
+  it('isClosing: the whole department and individual members', () => {
     const { state, closer } = bench();
     state.online = false;
     closer.request({ ...order, members: ['art-1'], whole: false });
@@ -438,7 +438,7 @@ describe('закрытие отдела', () => {
     expect(closer.closing('p')).toEqual(new Set(['u1/art']));
   });
 
-  it('исполненные закрытия забываются через сутки', async () => {
+  it('executed closings are forgotten after a day', async () => {
     const { state, closer, store } = bench();
     state.live = [];
     closer.request(order);
@@ -450,7 +450,7 @@ describe('закрытие отдела', () => {
   });
 });
 
-describe('тексты для агентов', () => {
+describe('texts for agents', () => {
   const closure: DeptClosure = {
     id: 'x',
     project: 'p',
@@ -464,14 +464,14 @@ describe('тексты для агентов', () => {
     attempts: 0,
   };
 
-  it('просьба сохранить работу: закоммитить, отчитаться лиду, назвать ветку', () => {
+  it('request to save work: commit, report to the lead, name the branch', () => {
     const text = closingNotice(closure, 'lead');
     expect(text).toContain('commit');
     expect(text).toContain('to="lead"');
     expect(text).toContain('branch');
   });
 
-  it('сводка лиду: остановленные, удалённые и оставленные worktree', () => {
+  it('summary for the lead: stopped sessions, removed and kept worktrees', () => {
     const text = leadReport(closure, {
       stopped: ['art-1'],
       skipped: ['manual'],
@@ -495,7 +495,7 @@ describe('тексты для агентов', () => {
     expect(text).toContain('manual');
   });
 
-  it('вводная отдела: коммитить в ветку, worktree в предсказуемом месте, ветку — лиду', () => {
+  it('department brief: commit to a branch, worktree in a predictable place, branch to the lead', () => {
     const text = teamBrief(grant('art'), 'art-2', 'lead', 'HUD');
     expect(text).toContain('art/art-2');
     expect(text).toContain('.claude/worktrees/art-2');

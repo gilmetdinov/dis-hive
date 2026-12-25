@@ -16,7 +16,7 @@ import { CHANNEL_KEYS } from 'discord';
 
 const CYRILLIC = /[А-Яа-яЁё]/;
 
-/** Аргументы, которыми вызываем функции словаря: строки, числа, флаги, объект с любыми полями. */
+/** Arguments for dictionary functions: strings, numbers, flags, an object with any fields. */
 function argumentSets(arity: number): unknown[][] {
   const any = new Proxy({}, { get: () => 'x' });
   const sets: unknown[][] = [
@@ -29,7 +29,7 @@ function argumentSets(arity: number): unknown[][] {
   return arity === 0 ? [[]] : sets;
 }
 
-/** Все тексты словаря: строки как есть, функции — результатами на наборах аргументов. */
+/** All dictionary texts: strings as is, functions as their results on argument sets. */
 function texts(
   value: unknown,
   path: string,
@@ -42,7 +42,7 @@ function texts(
       try {
         result = (value as (...a: unknown[]) => unknown)(...args);
       } catch {
-        continue; // набор аргументов не подошёл этой функции
+        continue; // this argument set did not suit the function
       }
       texts(result, `${path}()`, out);
     }
@@ -52,7 +52,7 @@ function texts(
   return out;
 }
 
-/** Форма словаря: те же ключи, у функций то же число параметров. */
+/** Dictionary shape: the same keys, functions with the same parameter count. */
 function shape(value: unknown): unknown {
   if (typeof value === 'function') return `fn/${value.length}`;
   if (Array.isArray(value)) return value.map(shape);
@@ -61,26 +61,26 @@ function shape(value: unknown): unknown {
   return typeof value;
 }
 
-describe('словари ru и en', () => {
+describe('ru and en dictionaries', () => {
   const en = messages('en');
   const ru = messages('ru');
 
-  it('в английском нет кириллицы: ни в значениях, ни в результатах функций', () => {
+  it('English has no Cyrillic: neither in values nor in function results', () => {
     const found = texts(en, 'en').filter(([, text]) => CYRILLIC.test(text));
     expect(found).toEqual([]);
     expect(texts(en, 'en').length).toBeGreaterThan(300);
   });
 
-  it('у русского есть кириллица там, где у английского слова (словарь не пустышка)', () => {
+  it('Russian has Cyrillic where English has a word (the dictionary is not a stub)', () => {
     const russian = texts(ru, 'ru').filter(([, text]) => CYRILLIC.test(text));
     expect(russian.length).toBeGreaterThan(300);
   });
 
-  it('ключи и число параметров совпадают в обоих языках', () => {
+  it('keys and parameter counts match in both languages', () => {
     expect(shape(en)).toEqual(shape(ru));
   });
 
-  it('тексты по кодам: каждый код есть в обоих языках и не пуст', () => {
+  it('texts by code: every code exists in both languages and is not empty', () => {
     for (const language of LANGUAGES) {
       const codes = messages(language).codes;
       for (const code of Object.keys(codes)) {
@@ -91,7 +91,7 @@ describe('словари ru и en', () => {
     expect(renderCode(en.codes, 'no.such.code', {})).toBeUndefined();
   });
 
-  it('имена каналов: английские без кириллицы, оба языка различимы и нормальны для Discord', () => {
+  it('channel names: English without Cyrillic, both languages distinct and valid for Discord', () => {
     for (const key of CHANNEL_KEYS) {
       expect(en.channels[key]).toMatch(/^[a-z][a-z0-9-]*$/);
       expect(ru.channels[key]).toMatch(/^[а-яё][а-яё0-9-]*$/);
@@ -108,14 +108,14 @@ describe('словари ru и en', () => {
     });
   });
 
-  it('имена каналов разных ключей не совпадают между собой, в том числе между языками', () => {
+  it('channel names of different keys do not collide, including across languages', () => {
     const all = LANGUAGES.flatMap((language) => Object.values(messages(language).channels));
     expect(new Set(all).size).toBe(all.length);
   });
 });
 
-describe('slash-команды', () => {
-  /** Все описания, имена и подписи выбора из JSON регистрации команд. */
+describe('slash commands', () => {
+  /** All descriptions, names and choice labels from the command registration JSON. */
   function strings(value: unknown, out: string[] = []): string[] {
     if (typeof value === 'string') out.push(value);
     else if (Array.isArray(value)) value.forEach((item) => strings(item, out));
@@ -135,13 +135,13 @@ describe('slash-команды', () => {
     Object.values(value).forEach(limits);
   };
 
-  it('на английском в регистрации нет кириллицы', () => {
+  it('no Cyrillic in the English registration', () => {
     const json = commandDefinitions(messages('en'));
     expect(strings(json).filter((text) => CYRILLIC.test(text))).toEqual([]);
   });
 
-  it('имена команд и ключи не зависят от языка; описания в пределах Discord', () => {
-    // Подписи и описания — по-своему, а имена команд, опции и значения выбора — общие.
+  it('command names and keys do not depend on language; descriptions within Discord limits', () => {
+    // Labels and descriptions differ, but command names, options and choice values are shared.
     const skeleton = (language: Language) =>
       JSON.stringify(commandDefinitions(messages(language)), (key, value: unknown) =>
         key === 'description' || key === 'name_localizations'
@@ -154,7 +154,7 @@ describe('slash-команды', () => {
     for (const language of LANGUAGES) limits(commandDefinitions(messages(language)));
   });
 
-  it('есть команда /language с выбором из двух языков', () => {
+  it('there is a /language command with a choice of two languages', () => {
     const json = commandDefinitions(messages('en')) as Array<{
       name: string;
       options?: Array<{ name: string; choices?: Array<{ name: string; value: string }> }>;
@@ -164,47 +164,17 @@ describe('slash-команды', () => {
   });
 });
 
-/** Что исходники пакетов оставляют на русском вне словаря ru — и почему это нормально. */
+/** What package sources keep in Russian outside the ru dictionary, and why that is fine. */
 const EXCEPTIONS: Array<{ file: string; call?: string; reason: string }> = [
-  {
-    file: 'plugin/src/host.ts',
-    call: 'log',
-    reason: 'журнал сервиса запуска для разработчика (stderr), людям в Discord не показывается',
-  },
-  {
-    file: 'plugin/src/departments.ts',
-    call: 'log',
-    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
-  },
-  {
-    file: 'plugin/src/hub-link.ts',
-    call: 'log',
-    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
-  },
-  {
-    file: 'plugin/src/rpc.ts',
-    call: 'log',
-    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
-  },
-  {
-    file: 'plugin/src/status.ts',
-    call: 'log',
-    reason: 'журнал плагина для разработчика (stderr), людям в Discord не показывается',
-  },
-  {
-    file: 'rig-adapter/src/cli.ts',
-    call: 'log',
-    reason: 'журнал адаптера рига для разработчика, людям в Discord не показывается',
-  },
   {
     file: 'hive-server/src/routing.ts',
     reason:
-      'русские слова, которые люди говорят и пишут: «все/совещание…» и «лид…» — адресация понимает оба языка на любом языке сервера',
+      'Russian words people say and write ("все/совещание…", "лид…"): routing understands both languages',
   },
   {
     file: 'hive-server/src/voice.ts',
     reason:
-      'то, что Whisper слышит и выдаёт по-русски: «галлюцинации» на тишине и благодарности в конце реплики',
+      'what Whisper hears and outputs in Russian: silence "hallucinations" and trailing thanks',
   },
 ];
 
@@ -219,8 +189,8 @@ function sources(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-describe('русский текст вне словаря', () => {
-  it('в коде нет русских строк, кроме явного списка исключений', () => {
+describe('Russian text outside the dictionary', () => {
+  it('no Russian strings in code except the explicit exception list', () => {
     const literals = new Set([
       ts.SyntaxKind.StringLiteral,
       ts.SyntaxKind.NoSubstitutionTemplateLiteral,
@@ -267,32 +237,32 @@ describe('русский текст вне словаря', () => {
       visit(source);
     }
     expect(stray).toEqual([]);
-    // Исключение, которое ничего не покрывает, — мусор в списке.
+    // An exception that covers nothing is clutter in the list.
     expect([...used].sort()).toEqual(EXCEPTIONS.map((e) => e.file + (e.call ?? '')).sort());
   });
 
-  it('у каждого исключения есть причина', () => {
+  it('every exception has a reason', () => {
     for (const exception of EXCEPTIONS) expect(exception.reason.length).toBeGreaterThan(20);
   });
 });
 
-describe('типы сообщений', () => {
-  it('Messages — один и тот же тип для обоих языков', () => {
+describe('message types', () => {
+  it('Messages is the same type for both languages', () => {
     const check = (m: Messages): Messages => m;
     expect(check(messages('en'))).toBe(messages('en'));
     expect(check(messages('ru'))).toBe(messages('ru'));
   });
 });
 
-describe('длины в пределах Discord (оба языка)', () => {
-  // Длинные, но реальные значения подстановок: id проекта до 31 символа, имена агентов и команд.
+describe('lengths within Discord limits (both languages)', () => {
+  // Long but realistic values: project id up to 31 characters, agent and command names.
   const project = 'a-very-long-project-name-123456';
   const agent = 'graphics-department-lead';
   const rigName = 'studio-rig-production';
 
-  /** Что и куда идёт: подпись кнопки 80, заголовок модалки 45, подпись поля 45 и т.д. */
+  /** What goes where: button label 80, modal title 45, field label 45, etc. */
   const limited = (m: Messages): Array<[string, string, number]> => [
-    // Кнопки (80)
+    // Buttons (80)
     ...Object.entries(m.ctl.button).map(
       ([k, v]) => [`ctl.button.${k}`, v, 80] as [string, string, number],
     ),
@@ -329,14 +299,14 @@ describe('длины в пределах Discord (оба языка)', () => {
     ['limits.hide', m.limits.hide, 80],
     ['permission.allow', m.permission.allow, 80],
     ['permission.deny', m.permission.deny, 80],
-    // Заголовки модалок (45)
+    // Modal titles (45)
     ['goal.formTitle', m.goal.formTitle, 45],
     ['goal.modalEdit', m.goal.modalEdit, 45],
     ['goal.modalNo', m.goal.modalNo, 45],
     ['review.modalRedo', m.review.modalRedo, 45],
     ['review.modalNo', m.review.modalNo, 45],
     ['launch.formTitle', m.launch.formTitle, 45],
-    // Подписи полей модалок (45) и их пояснения (100)
+    // Modal field labels (45) and their descriptions (100)
     ['goal.formTitleField', m.goal.formTitleField, 45],
     ['goal.formBrief', m.goal.formBrief, 45],
     ['goal.budgetLabel', m.goal.budgetLabel, 45],
@@ -349,7 +319,7 @@ describe('длины в пределах Discord (оба языка)', () => {
     ['effort.formLabel', m.effort.formLabel, 45],
     ['goal.budgetHint', m.goal.budgetHint, 100],
     ['effort.formHint', m.effort.formHint, 100],
-    // Меню выбора: подсказка (150), пункты и их описания (100)
+    // Select menus: placeholder (150), options and their descriptions (100)
     ['effort.placeholder', m.effort.placeholder('xhigh', m.effort.restartNote), 150],
     ['office.peekPlaceholder', m.office.peekPlaceholder, 150],
     ['launch.placeholder', m.launch.placeholder, 150],
@@ -363,7 +333,7 @@ describe('длины в пределах Discord (оба языка)', () => {
     ['launch.options.codex', m.launch.options.codex, 100],
     ['launch.options.again', m.launch.options.again(agent), 100],
     ['launch.options.againHint', m.launch.options.againHint, 100],
-    // Названия тредов (100) и заголовок доски (256)
+    // Thread names (100) and board title (256)
     ['voice.threadName', m.voice.threadName('2026-12-16 18:45'), 100],
     ['docs.teamThreadName', m.docs.teamThreadName(agent), 100],
     ['office.title', m.office.title(project), 256],
@@ -371,14 +341,14 @@ describe('длины в пределах Discord (оба языка)', () => {
   ];
 
   for (const language of LANGUAGES)
-    it(`${language}: кнопки, модалки, поля и меню влезают`, () => {
+    it(`${language}: buttons, modals, fields and menus fit`, () => {
       const over = limited(messages(language))
         .filter(([, text, max]) => text.length > max || text.length === 0)
         .map(([path, text, max]) => `${path} (${text.length}/${max}): ${text}`);
       expect(over).toEqual([]);
     });
 
-  it('доски находятся по своему началу на любом языке (иначе после перезапуска появится вторая)', () => {
+  it('boards are found by their prefix in any language (else a second one appears after a restart)', () => {
     for (const language of LANGUAGES) {
       const m = messages(language);
       expect(m.office.title('demo').startsWith(m.office.titlePrefix)).toBe(true);

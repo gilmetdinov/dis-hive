@@ -1,4 +1,4 @@
-/** Карточки в «решениях»: агент ждёт ответа в терминале или упал; вопросы сессий, которые ещё не подключились. */
+/** Cards in "decisions": agent waiting or crashed; questions of not yet connected sessions. */
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { reasonText } from './office.js';
 import { CARD_GRACE_MS, cardStep, cardText, type CardWanted } from './cards.js';
@@ -9,7 +9,7 @@ import { agentChanged } from './volatile.js';
 import type { AgentEntry, Connection, Project } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Что агент сейчас просит у человека: вопрос в терминале или сбой. Нет просьбы — `undefined`. */
+/** What the agent asks of a human now: terminal question or failure. No request: `undefined`. */
 function wantedCard(agent: AgentEntry): CardWanted | undefined {
   const status = agent.status;
   if (status?.state === 'error') return { kind: 'error', key: 'error' };
@@ -19,10 +19,10 @@ function wantedCard(agent: AgentEntry): CardWanted | undefined {
 }
 
 /**
- * Карточка в «решениях»: агент ждёт ответа в терминале или упал. Один вопрос — одна карточка
- * (сравниваем ключ вопроса, не текст: на экране тикает отсчёт), новый вопрос закрывает старую
- * карточку и показывает новую, пропавший — закрывает карточку после паузы (мигание экрана
- * не создаёт карточку заново). Вызовы по одному агенту идут по очереди.
+ * Card in "decisions": the agent waits for a reply at the terminal or has crashed. One question
+ * is one card (we compare the question key, not the text: a countdown ticks on screen), a new
+ * question closes the old card and shows a new one, a vanished one closes the card after a pause
+ * (screen flicker does not recreate the card). Calls for one agent run one at a time.
  */
 export function syncAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Promise<void> {
   const run = (agent.alertChain ?? Promise.resolve())
@@ -61,7 +61,7 @@ async function applyAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Pro
     await sendAlert(ctx, project, agent, wanted);
 }
 
-/** Снять карточку: кнопки убрать, сообщение зачеркнуть («продолжил работу»). */
+/** Take down the card: remove buttons, strike through the message ("resumed work"). */
 async function closeAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Promise<void> {
   clearTimeout(agent.alertTimer);
   delete agent.alertTimer;
@@ -69,7 +69,7 @@ async function closeAlert(ctx: HubCtx, project: Project, agent: AgentEntry): Pro
   if (!alert) return;
   delete agent.alert;
   agentChanged(ctx, true);
-  // Человек уже ответил кнопкой: сообщение обновлено, второй раз его не трогаем.
+  // The human already answered by button: the message is updated, don't touch it again.
   if (alert.done) return;
   const channel = project.channels.decisions ?? project.channels.work;
   const message = await channel?.messages.fetch(alert.id).catch(() => null);
@@ -105,7 +105,7 @@ async function sendAlert(
   void audit(ctx, ctx.t.alert.audit(wanted.kind === 'waiting', agent.name, project.id));
 }
 
-/** Человек ответил на карточку вопроса сессии кнопкой: сообщение уже обновлено. */
+/** A human answered a session's question card by button: the message is already updated. */
 export function markHostAlertDone(ctx: HubCtx, projectId: string, name: string): void {
   const asked = ctx.hostAlerts.get(`${projectId}/${name}`);
   if (!asked) return;
@@ -114,8 +114,8 @@ export function markHostAlertDone(ctx: HubCtx, projectId: string, name: string):
 }
 
 /**
- * Вопросы сессий сервиса запуска, пока агент не подключился: те же правила, что у карточек
- * агентов. Сессию читаем из состояния проекта в момент вызова — так же срабатывает и таймер.
+ * Questions of host service sessions while the agent is not connected: same rules as for agent
+ * cards. The session is read from project state at call time, so the timer also fires that way.
  */
 export async function hostDialogs(ctx: HubCtx, project: Project, conn: Connection): Promise<void> {
   const channel = project.channels.decisions ?? project.channels.work;

@@ -2,8 +2,8 @@ import type { Messages } from './i18n/index.js';
 import type { UsageAccount } from './wire.js';
 
 /**
- * Канал «лимиты»: сколько осталось по подпискам у людей сервера (Claude — сессия 5 ч и
- * неделя, Codex/ChatGPT — его окна). Только у тех, кто разрешил показывать свои.
+ * "limits" channel: how much of their subscriptions the server's people have left (Claude: 5 h
+ * session and week, Codex/ChatGPT: its windows). Only those who allowed theirs to be shown.
  */
 
 export interface PersonUsage {
@@ -45,7 +45,7 @@ export function limitsLines(person: PersonUsage, nowSec: number, m: Messages): s
   return lines;
 }
 
-/** Текст сообщения-панели целиком. */
+/** Full text of the panel message. */
 export function renderLimits(
   people: PersonUsage[],
   hiddenCount: number,

@@ -3,8 +3,8 @@ import { Receipts, type Harness, type ServerMessage } from 'hive-server/wire';
 import { type Language } from 'hive-server/i18n';
 
 /**
- * Состояние процесса MCP — одним объектом: модули читают и меняют его через `state`, а не держат
- * свои переменные верхнего уровня.
+ * MCP process state as one object: modules read and change it through `state` instead of keeping
+ * their own top-level variables.
  */
 export const state = {
   harness: 'other' as Harness,
@@ -14,50 +14,52 @@ export const state = {
   connected: false,
   welcome: undefined as Extract<ServerMessage, { t: 'welcome' }> | undefined,
   lastError: '',
-  /** Язык сервера: Hub сообщает его при подключении и при смене; на нём агент пишет людям. */
+  /** Server language: Hub reports it on connect and on change; the agent writes to people in it. */
   serverLanguage: undefined as Language | undefined,
   backoff: 1000,
-  /** Входящие; `live` — уже показано в сессии каналом (в check/wait — одной строкой, без текста). */
+  /** Inbox; `live`: already shown in the session by the channel (check/wait: one line, no text). */
   inbox: [] as Array<{ text: string; live: boolean }>,
   waiters: [] as Array<() => void>,
-  /** Ответы Hub на запросы с reqId: list, history, threads. */
+  /** Hub replies to requests with reqId: list, history, threads. */
   pendingReqs: new Map<
     string,
     { resolve: (msg: ServerMessage) => void; reject: (error: Error) => void }
   >(),
   /**
-   * Ждут квитанции Hub. Hub с поддержкой `ackId` отвечает с id — квитанцию получает тот, кто
-   * спрашивал; старый Hub отвечает без id — тогда по порядку очереди.
+   * Waiting for Hub acks. A Hub with `ackId` support replies with the id, so the ack goes to
+   * whoever asked; an old Hub replies without one, so queue order applies.
    */
   pendingAcks: [] as Array<{
     id: string;
     resolve: (ack: Extract<ServerMessage, { t: 'ack' }>) => void;
     reject: (error: Error) => void;
   }>,
-  /** Счётчик для `ackId`. */
+  /** Counter for `ackId`. */
   ackSeq: 0,
-  /** Метка этого процесса: по ней Hub узнаёт, что вопрос задавала именно эта сессия. */
+  /** This process's tag: Hub uses it to know this very session asked the question. */
   session: randomUUID(),
-  /** Hub подтверждает квитанции (объявил в `welcome`): шлём `got` на письма, ответы и вердикты. */
+  /**
+   * Hub confirms acks (announced in `welcome`): we send `got` for messages, answers and verdicts.
+   */
   hubReceipts: false,
-  /** Что уже получено: повтор после обрыва агенту не показываем. */
+  /** What was already received: a repeat after a drop is not shown to the agent. */
   receipts: new Receipts(),
   /**
-   * Запросы разрешения, на которые ещё нет вердикта: после переподключения (в том числе к
-   * перезапущенному Hub) отправляются снова — Hub узнаёт их по id и новую карточку не плодит.
+   * Permission requests with no verdict yet: sent again after reconnecting (including to a
+   * restarted Hub). Hub recognizes them by id and does not create a new card.
    */
   pendingPermissions: new Map<string, { payload: Record<string, unknown>; at: number }>(),
-  /** Место OpenRig, в котором мы живём (если живём). */
+  /** The OpenRig seat we live in (if any). */
   rigSeat: undefined as string | undefined,
   mode: 'off' as 'studio' | 'member' | 'off',
   /**
-   * Codex сам сообщения не получает — только внутри wait_for_messages. Сессию, которую
-   * запустил dis-hive (DISHIVE_WAKE, своя плитка tmux), будим строкой в её терминал.
+   * Codex does not receive messages by itself, only inside wait_for_messages. A session started
+   * by dis-hive (DISHIVE_WAKE, its own tmux pane) is woken by a line typed into its terminal.
    */
   wakeTimer: undefined as NodeJS.Timeout | undefined,
   /**
-   * Лимиты Codex — из журнала сессий Codex на этой машине. Шлёт плагин внутри Codex: на Windows
-   * сервиса запуска нет, а показывать ли их, человек решает кнопкой в канале «лимиты».
+   * Codex limits come from the Codex session log on this machine. The plugin inside Codex sends
+   * them: Windows has no host service, and the person chooses whether to show them in "limits".
    */
   usageKey: '',
   listeningSince: 0,

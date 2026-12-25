@@ -9,9 +9,9 @@ import { FakeMessage, customIds, type FakeChannel } from './support/fake-discord
 import { OPERATOR, OWNER, PROJECT, Peer, startHarness, type Harness } from './support/hub-harness';
 
 /**
- * Рестарт Hub незаметен: всё, что ждёт человека или агента, переживает остановку и падение.
- * Каждый сценарий — настоящий рестарт: старый Hub останавливается (или «умирает» без сброса на
- * диск), новый поднимается на том же каталоге данных и том же «Discord», агенты подключаются заново.
+ * A Hub restart goes unnoticed: everything waiting on a person or agent survives a stop or crash.
+ * Each scenario is a real restart: the old Hub stops (or "dies" without flushing to disk), a new
+ * one comes up on the same data directory and the same "Discord", agents reconnect.
  */
 
 const ru = messages('ru');
@@ -23,7 +23,7 @@ afterEach(async () => {
 
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 4000, interval: 15 });
 
-/** Подключить агента как плагин: с меткой сессии и (по умолчанию) с квитанциями. */
+/** Connect an agent as the plugin does: with a session label and (by default) acknowledgements */
 async function plugin(
   name: string,
   options: { token?: string; session?: string; receipts?: boolean } = {},
@@ -42,7 +42,7 @@ async function plugin(
   return peer;
 }
 
-/** Плагин подтверждает всё, что пришло с id (как настоящий). */
+/** The plugin acknowledges everything that arrived with an id (like the real one). */
 function ack(peer: Peer, msg: Record<string, unknown>): void {
   const id = msg.t === 'deliver' ? (msg.msg as { id: string }).id : (msg.id as string | undefined);
   if (id) peer.send({ t: 'got', agent: msg.agent, ids: [id] });
@@ -59,7 +59,7 @@ function buttonOf(channel: FakeChannel, prefix: string): [FakeMessage, string] {
 const cardsWith = (channel: FakeChannel, prefix: string) =>
   channel.sent.filter((m) => customIds(m).some((id) => id.startsWith(prefix)));
 
-/** Сообщение человека reply'ем на другое сообщение. */
+/** A message from a person as a reply to another message. */
 function replyTo(userId: string, channel: FakeChannel, to: FakeMessage, content: string) {
   const message = new FakeMessage(channel, {
     content,
@@ -74,7 +74,7 @@ function replyTo(userId: string, channel: FakeChannel, to: FakeMessage, content:
 
 const deliverText = (m: Record<string, unknown>) => (m.msg as { text: string }).text;
 
-/** Что сейчас записано в файле оперативного состояния. */
+/** What is currently written in the runtime state file. */
 const saved = (): string => {
   try {
     return readFileSync(runtimeFile(h.state()), 'utf8');
@@ -83,8 +83,8 @@ const saved = (): string => {
   }
 };
 
-describe('рестарт Hub: каждое состояние переживает остановку', () => {
-  it('письмо офлайн-агенту: в очереди до рестарта — доходит после', async () => {
+describe('Hub restart: every state survives a stop', () => {
+  it('a message to an offline agent: queued before the restart, delivered after', async () => {
     h = await startHarness();
     const first = await plugin('lead');
     first.close();
@@ -98,7 +98,7 @@ describe('рестарт Hub: каждое состояние переживае
     expect(deliverText(got)).toBe('@lead сделай отчёт');
   });
 
-  it('ask_user: кнопка старой карточки после рестарта, ответ доходит при подключении', async () => {
+  it('ask_user: an old card button after a restart, the answer arrives on reconnect', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { session: 's1' });
     lead.send({ t: 'ask', agent: 'lead', askId: 'a1', question: 'Какой?', options: ['А', 'Б'] });
@@ -106,7 +106,7 @@ describe('рестарт Hub: каждое состояние переживае
     const [card, first] = buttonOf(h.channels.decisions, 'ask:');
 
     await h.restart();
-    // Агент ещё не вернулся: ответ записан и ждёт его, человеку сказано об этом.
+    // The agent is not back yet: the answer is recorded and waits for it, the person is told so.
     const click = h.button(first, OWNER, card);
     await waitFor(() => expect(click.called('update')).toBe(true));
     expect(click.said).toContain(ru.ask.answered('А', `name-${OWNER}`));
@@ -121,14 +121,14 @@ describe('рестарт Hub: каждое состояние переживае
     await waitFor(() =>
       expect(readFileSync(runtimeFile(h.state()), 'utf8')).not.toContain('"askId":"a1"'),
     );
-    // Подтверждённое второй раз не приходит.
+    // An acknowledged one does not arrive a second time.
     back.close();
     const third = await plugin('lead', { session: 's1' });
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(third.inbox.filter((m) => m.t === 'answer')).toHaveLength(0);
   });
 
-  it('разрешение: плагин повторяет запрос после рестарта — карточка та же, вердикт доходит', async () => {
+  it('permission: the plugin repeats the request after a restart: same card, the verdict arrives', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { session: 's1' });
     const request = {
@@ -153,7 +153,7 @@ describe('рестарт Hub: каждое состояние переживае
     expect(await back.takeType('verdict')).toMatchObject({ requestId: 'p1', behavior: 'allow' });
   });
 
-  it('приёмка и документы: решение по старой карточке доходит, статус документа меняется', async () => {
+  it('review and documents: a decision on an old card arrives, the document status changes', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     lead.send({
@@ -179,7 +179,7 @@ describe('рестарт Hub: каждое состояние переживае
     await waitFor(() => expect(doc.content).toContain('✅'));
   });
 
-  it('версии документов: новая версия после рестарта помечает старую устаревшей', async () => {
+  it('document versions: a new version after a restart marks the old one outdated', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     lead.send({ t: 'doc', reqId: 'd1', agent: 'lead', title: 'План', summary: 'v1', markdown: '' });
@@ -193,7 +193,7 @@ describe('рестарт Hub: каждое состояние переживае
     await waitFor(() => expect(first.content).toContain('🗄'));
   });
 
-  it('предложение задачи: утверждение по старой карточке после рестарта', async () => {
+  it('goal proposal: approval on an old card after a restart', async () => {
     h = await startHarness();
     h.store.setLead(PROJECT, 'lead');
     const lead = await plugin('lead');
@@ -219,7 +219,7 @@ describe('рестарт Hub: каждое состояние переживае
     expect(h.store.goals(PROJECT)[0]).toMatchObject({ title: 'HUD', budgetPct: 30 });
   });
 
-  it('реплика, ждущая ответа, и связи сообщений и тредов переживают рестарт', async () => {
+  it('a message awaiting a reply and message-thread links survive a restart', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     const question = h.human(OWNER, h.channels.work, '@lead как сборка?');
@@ -230,7 +230,7 @@ describe('рестарт Hub: каждое состояние переживае
     await lead.takeType('ack', (m) => m.of === 'post');
     const thread = h.channels.work.threadList.find((t) => t.id === delivered.threadId)!;
     expect(thread.sent.map((m) => m.content)).toContain('смотрю');
-    // Ещё одна реплика: агент ответит после рестарта без reply_to.
+    // Another message: the agent will answer after the restart without reply_to.
     h.human(OWNER, thread, 'а тесты?');
     ack(lead, await lead.takeType('deliver'));
     lead.send({ t: 'post', agent: 'lead', text: 'в общий чат', channel: 'work' });
@@ -239,18 +239,18 @@ describe('рестарт Hub: каждое состояние переживае
 
     await h.restart();
     const back = await plugin('lead');
-    // Ожидающая реплика: ответ без reply_to уходит в её тред.
+    // A pending message: a reply without reply_to goes to its thread.
     back.send({ t: 'post', agent: 'lead', text: 'тесты зелёные' });
     await back.takeType('ack', (m) => m.of === 'post');
     expect(thread.sent.map((m) => m.content)).toContain('тесты зелёные');
-    // reply_to на сообщение человека до рестарта — в его тред.
+    // reply_to to a person's message from before the restart goes to its thread.
     back.send({ t: 'post', agent: 'lead', text: 'и ещё', replyTo: question.id });
     await back.takeType('ack', (m) => m.of === 'post');
     expect(thread.sent.map((m) => m.content)).toContain('и ещё');
-    // Тред закреплён за агентом: сообщение в нём доходит без упоминания.
+    // The thread is pinned to the agent: a message in it arrives without a mention.
     h.human(OWNER, thread, 'спасибо');
     expect(deliverText(await back.takeType('deliver'))).toBe('спасибо');
-    // Reply на сообщение агента до рестарта — ему.
+    // A reply to an agent message from before the restart goes to that agent.
     replyTo(OWNER, h.channels.work, agentMessage, 'подробнее?');
     expect(deliverText(await back.takeType('deliver'))).toBe('подробнее?');
   });
@@ -274,7 +274,7 @@ describe('рестарт Hub: каждое состояние переживае
     ],
   });
 
-  it('карточка «ждёт ответа»: тот же вопрос после рестарта — старая карточка, и она работает', async () => {
+  it('"waiting for an answer" card: same question after a restart reuses the old card, and it works', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     lead.send(waiting('Trust this folder?'));
@@ -295,7 +295,7 @@ describe('рестарт Hub: каждое состояние переживае
     expect(click.said).toContain('~~');
   });
 
-  it('карточка «ждёт ответа»: другой вопрос после рестарта — старая закрыта, не висит рядом с новой', async () => {
+  it('"waiting for an answer" card: another question after a restart closes the old one', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     lead.send(waiting('Run the migration?'));
@@ -313,7 +313,7 @@ describe('рестарт Hub: каждое состояние переживае
     expect(cardsWith(h.channels.decisions, 'ctl:')).toHaveLength(1);
   });
 
-  it('вопрос сессии сервиса запуска: карточка после рестарта не задваивается', async () => {
+  it('a host service session question: the card is not duplicated after a restart', async () => {
     h = await startHarness();
     const hostInfo = { platform: 'darwin', canLaunch: true, harnesses: ['claude'] };
     const dialog = {
@@ -338,7 +338,7 @@ describe('рестарт Hub: каждое состояние переживае
     back.send(sessions);
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(cardsWith(h.channels.decisions, 'ctl:')).toHaveLength(1);
-    // Вопрос сменился — старая карточка закрыта, новая одна.
+    // The question changed: the old card is closed, one new one.
     back.send({
       t: 'sessions',
       sessions: [
@@ -355,8 +355,8 @@ describe('рестарт Hub: каждое состояние переживае
   });
 });
 
-describe('рестарт Hub: падение, доставка, чужие и ушедшие сессии', () => {
-  it('аварийный рестарт без stop(): письмо в очереди и вопрос не теряются', async () => {
+describe('Hub restart: crash, delivery, foreign and departed sessions', () => {
+  it('crash restart without stop(): the queued message and the question are not lost', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { session: 's1' });
     lead.send({ t: 'ask', agent: 'lead', askId: 'a1', question: 'Да?', options: ['Да', 'Нет'] });
@@ -365,7 +365,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     lead.close();
     await waitFor(() => expect(h.events.some((e) => e.event === 'agent_offline')).toBe(true));
     h.human(OWNER, h.channels.work, '@lead отчёт');
-    // Письмо в ящике уже на диске (записано сразу, а не отложенно).
+    // The mailbox message is already on disk (written at once, not deferred).
     await waitFor(() => expect(saved()).toContain('@lead отчёт'));
 
     await h.restart({ crash: true });
@@ -377,24 +377,24 @@ describe('рестарт Hub: падение, доставка, чужие и у
     expect(await back.takeType('answer')).toMatchObject({ askId: 'a1', answer: 'Да' });
   });
 
-  it('письмо не задваивается при обрыве в момент доставки', async () => {
+  it('a message is not duplicated on a disconnect during delivery', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     const sent = h.human(OWNER, h.channels.work, '@lead один раз');
     const first = await lead.takeType('deliver');
-    // Обрыв до квитанции: Hub не знает, дошло ли, — пришлёт снова тем же id.
+    // Disconnect before the ack: Hub cannot know if it arrived, so it resends with the same id.
     lead.close();
     await waitFor(() => expect(h.events.some((e) => e.event === 'agent_offline')).toBe(true));
     const again = await plugin('lead');
     const second = await again.takeType('deliver');
     expect((second.msg as { id: string }).id).toBe(sent.id);
     expect((second.msg as { id: string }).id).toBe((first.msg as { id: string }).id);
-    // Клиент узнаёт повтор по id: агенту письмо показывается один раз.
+    // The client recognizes a repeat by id: the agent is shown the message once.
     const seen = new Receipts();
     expect(seen.fresh('lead', sent.id)).toBe(true);
     expect(seen.fresh('lead', sent.id)).toBe(false);
     ack(again, second);
-    // Подтверждённое не приходит ни после переподключения, ни после рестарта.
+    // An acknowledged one arrives neither after reconnecting nor after a restart.
     await waitFor(() =>
       expect(readFileSync(runtimeFile(h.state()), 'utf8')).not.toContain('один раз'),
     );
@@ -404,7 +404,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     expect(third.inbox.filter((m) => m.t === 'deliver')).toHaveLength(0);
   });
 
-  it('старый клиент без квитанций: письмо как раньше, один раз', async () => {
+  it('an old client without acknowledgements: the message as before, once', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { receipts: false });
     h.human(OWNER, h.channels.work, '@lead привет');
@@ -416,7 +416,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     expect(again.inbox.filter((m) => m.t === 'deliver')).toHaveLength(0);
   });
 
-  it('спросили заново: старая карточка закрыта со ссылкой, нажатие объясняет', async () => {
+  it('asked again: the old card is closed with a link, pressing it explains', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { session: 's1' });
     const ask = { t: 'ask', agent: 'lead', question: 'Какой?', options: ['А', 'Б'] };
@@ -435,7 +435,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     expect(lead.inbox.filter((m) => m.t === 'answer')).toHaveLength(0);
   });
 
-  it('спросившей сессии больше нет (перезапущена): карточка закрыта с объяснением', async () => {
+  it('the asking session is gone (restarted): the card is closed with an explanation', async () => {
     h = await startHarness();
     const lead = await plugin('lead', { session: 's1' });
     lead.send({ t: 'ask', agent: 'lead', askId: 'a1', question: 'Да?', options: ['Да'] });
@@ -443,7 +443,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     const [card, yes] = buttonOf(h.channels.decisions, 'ask:');
 
     await h.restart();
-    // Подключился другой процесс сессии: на старый вопрос ему отвечать некому.
+    // Another session process connected: there is nobody for it to answer the old question for.
     const fresh = await plugin('lead', { session: 's2' });
     await waitFor(() => expect(card.components).toEqual([]));
     expect(card.content).toContain(ru.restore.sessionGoneLine);
@@ -454,7 +454,7 @@ describe('рестарт Hub: падение, доставка, чужие и у
     expect(fresh.inbox.filter((m) => m.t === 'answer')).toHaveLength(0);
   });
 
-  it('имя занял агент другого человека: ответы и reply ему не попадают', async () => {
+  it("the name was taken by another person's agent: answers and replies do not reach it", async () => {
     h = await startHarness();
     const helper = await plugin('helper', { session: 's1' });
     helper.send({ t: 'ask', agent: 'helper', askId: 'a1', question: 'Да?', options: ['Да'] });
@@ -467,26 +467,26 @@ describe('рестарт Hub: падение, доставка, чужие и у
     await waitFor(() => expect(h.events.some((e) => e.event === 'agent_offline')).toBe(true));
 
     await h.restart();
-    // Владелец убирает выключенного из офиса — имя свободно, его берёт оператор.
+    // The owner removes the offline one from the office: the name is free, an operator takes it.
     const board = await h.channels.office.send({ content: 'board' });
     const prune = h.button(`office:pruneyes:${PROJECT}`, OWNER, board);
     await waitFor(() => expect(prune.called('editReply')).toBe(true));
     const stranger = await plugin('helper', { token: h.tokens.operator, session: 'x1' });
 
-    // Вопрос прежнего helper закрыт: сессия завершена.
+    // The previous helper's question is closed: the session ended.
     await waitFor(() => expect(card.components).toEqual([]));
     const click = h.button(yes, OWNER, card);
     await waitFor(() => expect(click.called('reply')).toBe(true));
     expect(click.said).toContain(ru.restore.sessionGone('helper'));
-    // Reply на сообщение прежнего helper не уходит новому — чужому — агенту.
+    // A reply to the previous helper's message does not go to the new, foreign agent.
     replyTo(OPERATOR, h.channels.work, helperMessage, 'это тебе?');
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(stranger.inbox.filter((m) => m.t === 'deliver' || m.t === 'answer')).toHaveLength(0);
   });
 });
 
-describe('файл оперативного состояния', () => {
-  it('права 0600, повреждённый — откладывается в сторону, Hub работает с пустым', async () => {
+describe('runtime state file', () => {
+  it('mode 0600; a corrupted one is set aside, Hub runs with an empty one', async () => {
     h = await startHarness();
     const lead = await plugin('lead');
     lead.close();
@@ -500,7 +500,7 @@ describe('файл оперативного состояния', () => {
     const copies = readdirSync(dirname(file)).filter((f) => f.includes('.runtime.json.corrupt-'));
     expect(copies).toHaveLength(1);
     expect(readFileSync(`${dirname(file)}/${copies[0]}`, 'utf8')).toBe('{"v":1,"agents":[');
-    // Hub жив и работает.
+    // Hub is alive and working.
     const back = await plugin('lead');
     h.human(OWNER, h.channels.work, '@lead ты тут?');
     expect(deliverText(await back.takeType('deliver'))).toBe('@lead ты тут?');

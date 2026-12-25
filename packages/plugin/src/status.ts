@@ -17,7 +17,9 @@ import { state } from './state.js';
 import { children, findDepartment, leadSessionId, restartDepartment } from './departments.js';
 import { type Json, STARTED_AT, log } from './config.js';
 
-/** Транскрипт этой сессии Claude: отдел знает свой id, лид — по метке канала или свежести. */
+/**
+ * This Claude session's transcript: a department knows its id, the lead by channel tag or recency.
+ */
 function transcriptPath(): string | undefined {
   if (state.harness !== 'claude' || state.rigSeat) return undefined;
   const dir = claudeProjectDir(process.cwd());
@@ -29,7 +31,7 @@ function transcriptPath(): string | undefined {
     const id = leadSessionId();
     if (id) return (state.ownTranscript = join(dir, `${id}.jsonl`));
   }
-  // До первого сообщения канала метки нет — берём самый свежий транскрипт после старта плагина.
+  // No tag until the first channel message: take the newest transcript since plugin start.
   if (!existsSync(dir)) return undefined;
   const skip = new Set(children());
   const fresh = readdirSync(dir)
@@ -50,7 +52,7 @@ function computeStatus(): Json {
   if (path && existsSync(path)) {
     const activity = activityOf(path);
     Object.assign(status, activity);
-    // По журналу фоновых субагентов не видно — считаем по их файлам.
+    // Background subagents don't show in the log: count them by their files.
     const subs = readSubagents(path.replace(/\.jsonl$/, ''), STARTED_AT).running.length;
     if (subs > 0) status['subagents'] = subs;
     else delete status['subagents'];
@@ -74,7 +76,7 @@ function computeStatus(): Json {
         status['state'] = 'compacting';
       }
     } catch {
-      // экран не прочитался — статус по транскрипту
+      // screen unreadable: status from the transcript
     }
   }
   return status;
@@ -86,7 +88,7 @@ export function reportStatus(): void {
   try {
     status = computeStatus();
   } catch (error) {
-    log(`статус: ${String(error)}`);
+    log(`status: ${String(error)}`);
     return;
   }
   const key = JSON.stringify(status);
@@ -96,7 +98,7 @@ export function reportStatus(): void {
   state.ws.send(JSON.stringify({ t: 'status', agents: [status] }));
 }
 
-/** Экран агента для «заглянуть»: текст и пометка над ним (откуда он взят), если это не сам терминал. */
+/** Agent screen for "peek": text and a note above it (its source) if not the terminal itself. */
 function peekText(): { text: string; note?: Said; result?: Said } {
   const term = ownTerminal();
   if (term) return { text: readScreen(term, 45) };
@@ -152,7 +154,7 @@ export async function onControl(msg: Extract<ServerMessage, { t: 'control' }>): 
         const target = msg.target ?? state.agentName;
         if (target === state.agentName && !findDepartment(state.agentName))
           throw new CodedError('seat.startedByHuman', {});
-        // Себя перезапускаем после ответа: respawn-pane убьёт и этот процесс.
+        // We restart ourselves after replying: respawn-pane will kill this process too.
         if (target === state.agentName) {
           result = said('seat.restartingSelf', { name: state.agentName });
           after = () => restartDepartment(target);

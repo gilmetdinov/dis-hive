@@ -17,8 +17,8 @@ import { STORE_VERSION, Store, StoreError } from '../src/store';
 const file = () => join(mkdtempSync(join(tmpdir(), 'dis-hive-store-')), 'hub.json');
 const saved = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as { language?: string };
 
-describe('язык сервера по умолчанию', () => {
-  it('новая установка (нет hub.json) — английский, и он запоминается', () => {
+describe('default server language', () => {
+  it('new install (no hub.json): English, and it is remembered', () => {
     const path = file();
     const store = new Store(path);
     expect(store.language()).toBe('en');
@@ -26,13 +26,13 @@ describe('язык сервера по умолчанию', () => {
     expect(saved(path).language).toBe('en');
   });
 
-  it('hub.json без проектов — английский', () => {
+  it('hub.json without projects: English', () => {
     const path = file();
     writeFileSync(path, JSON.stringify({ invites: [] }));
     expect(new Store(path).language()).toBe('en');
   });
 
-  it('старая установка: в файле есть проекты, поля языка нет — русский', () => {
+  it('old install: the file has projects but no language field: Russian', () => {
     const path = file();
     writeFileSync(path, JSON.stringify({ invites: [], projects: ['demo'] }));
     const store = new Store(path);
@@ -41,7 +41,7 @@ describe('язык сервера по умолчанию', () => {
     expect(saved(path).language).toBe('ru');
   });
 
-  it('старая установка, проекты которой шли аргументами: есть приглашения — тоже русский', () => {
+  it('old install with projects passed as arguments: invites exist, so also Russian', () => {
     const path = file();
     const store = new Store(path);
     writeFileSync(
@@ -62,7 +62,7 @@ describe('язык сервера по умолчанию', () => {
     expect(store.language()).toBe('ru');
   });
 
-  it('первый проект и первое приглашение не превращают новую установку в старую', () => {
+  it('the first project and first invite do not turn a new install into an old one', () => {
     const path = file();
     const store = new Store(path);
     store.addProject('first');
@@ -72,7 +72,7 @@ describe('язык сервера по умолчанию', () => {
     expect(other.language()).toBe('en');
   });
 
-  it('выбранный язык сохраняется и переживает перезапуск; поле важнее догадки', () => {
+  it('the chosen language is saved and survives a restart; the field beats the guess', () => {
     const path = file();
     writeFileSync(path, JSON.stringify({ invites: [], projects: ['demo'] }));
     new Store(path).setLanguage('en');
@@ -81,21 +81,21 @@ describe('язык сервера по умолчанию', () => {
     expect(new Store(path).language()).toBe('ru');
   });
 
-  it('пустой файл, но Hub запущен с проектами в аргументах — прежняя установка, русский', () => {
+  it('empty file but Hub started with projects in arguments: an existing install, Russian', () => {
     const path = file();
     writeFileSync(path, JSON.stringify({ invites: [] }));
     expect(new Store(path).initLanguage(true)).toBe('ru');
     expect(new Store(path).language()).toBe('ru');
   });
 
-  it('неизвестное значение в файле не ломает: считается как отсутствующее', () => {
+  it('an unknown value in the file breaks nothing: treated as missing', () => {
     const path = file();
     writeFileSync(path, JSON.stringify({ invites: [], projects: ['demo'], language: 'de' }));
     expect(new Store(path).language()).toBe('ru');
   });
 });
 
-describe('файл hub.json: блокировка, повреждение, версия', () => {
+describe('hub.json file: locking, corruption, version', () => {
   const writer = fileURLToPath(new URL('./support/store-writer.ts', import.meta.url));
   const run = (path: string, label: string, count: number) =>
     new Promise<number>((resolve, reject) => {
@@ -112,7 +112,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
       child.on('exit', (code) => (code === 0 ? resolve(code) : reject(new Error(errors))));
     });
 
-  it('два процесса одновременно пишут — ничего не теряется', async () => {
+  it('two processes write at once: nothing is lost', async () => {
     const path = file();
     const hub = new Store(path);
     hub.setLanguage('ru');
@@ -125,7 +125,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     expect(readdirSync(dirname(path)).sort()).toEqual(['hub.json']);
   }, 60_000);
 
-  it('блокировка умершего процесса снимается, живую чужую — ждём и сдаёмся с понятной ошибкой', async () => {
+  it("a dead process's lock is removed; a live foreign one is waited on, then a clear error", async () => {
     const path = file();
     const dead = spawn(process.execPath, ['-e', '']);
     const pid = dead.pid!;
@@ -141,7 +141,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     expect(events).toContain('state_lock_broken');
     expect(existsSync(`${path}.lock`)).toBe(false);
 
-    // Слишком старая блокировка с чужого хоста — брошена.
+    // A too-old lock from another host is abandoned.
     writeFileSync(
       `${path}.lock`,
       JSON.stringify({ pid: 1, host: 'elsewhere', at: Date.now() - 120_000, token: 'x' }),
@@ -149,7 +149,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     store.addProject('demo');
     expect(store.projects()).toEqual(['demo']);
 
-    // Живая свежая блокировка (наш же процесс) — не снимается, по сроку ожидания — ошибка.
+    // A live fresh lock (our own process) is not removed; after the wait timeout, an error.
     writeFileSync(
       `${path}.lock`,
       JSON.stringify({ pid: process.pid, host: hostname(), at: Date.now(), token: 'live' }),
@@ -158,7 +158,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     expect(existsSync(`${path}.lock`)).toBe(true);
   });
 
-  it('повреждённый файл: не затирается, копия рядом, громкая ошибка', () => {
+  it('a corrupted file is not overwritten: a copy next to it, a loud error', () => {
     const path = file();
     writeFileSync(path, '{"invites": [');
     const events: string[] = [];
@@ -171,7 +171,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
       expect(readFileSync(join(dirname(path), copies[0]!), 'utf8')).toBe('{"invites": [');
       expect(events).toContain('state_corrupt');
       expect(errors).toHaveBeenCalled();
-      // Не тот тип у известного поля — тоже повреждение.
+      // A wrong type in a known field is also corruption.
       writeFileSync(path, JSON.stringify({ invites: {} }));
       expect(() => new Store(path)).toThrow(StoreError);
     } finally {
@@ -179,7 +179,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     }
   });
 
-  it('старый hub.json (без версии) читается без потерь, при записи получает версию', () => {
+  it('an old hub.json (no version) is read without loss and gets a version on write', () => {
     const path = file();
     const legacy = {
       invites: [
@@ -212,7 +212,7 @@ describe('файл hub.json: блокировка, повреждение, ве�
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it('файл более новой версии: понятная ошибка, файл не тронут', () => {
+  it('a file from a newer version: a clear error, the file is left untouched', () => {
     const path = file();
     const text = JSON.stringify({ v: STORE_VERSION + 1, invites: [] });
     writeFileSync(path, text);

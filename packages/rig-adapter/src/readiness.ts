@@ -5,18 +5,18 @@ export type SeatState = 'free' | 'busy' | 'compacting' | 'prompt' | 'dead';
 
 export interface Readiness {
   state: SeatState;
-  /** Можно ли печатать в панель места сейчас. */
+  /** Whether it is safe to type into the seat's pane now. */
   ready: boolean;
-  /** Почему нельзя (для лога/уведомления). */
+  /** Why not (for the log/notification). */
   reason?: string;
 }
 
-/** Строка спиннера компакции в нижних строках экрана (как в `rig-seat-state`). */
+/** Compaction spinner line in the bottom screen lines (as in `rig-seat-state`). */
 export const screenShowsCompacting = screenCompacting;
 
 /**
- * Состояние места, порт логики `rig-seat-state`: dead → compacting → prompt → busy/free.
- * Слать нельзя в dead, compacting и prompt; busy допустим (rig send сам добавит advisory).
+ * Seat state, a port of `rig-seat-state` logic: dead → compacting → prompt → busy/free.
+ * No sending in dead, compacting and prompt; busy is fine (rig send adds an advisory itself).
  */
 export function decideReadiness(seat: Seat | undefined, compacting: boolean): Readiness {
   if (!seat || seat.lifecycleState !== 'running') {

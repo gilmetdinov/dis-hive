@@ -1,7 +1,7 @@
 /* global console, process, setTimeout, URL */
-// Стенд сервиса запуска: поддельный Hub на 8797, настоящий `dis-hive-mcp.mjs --host` и
-// настоящий Claude (haiku) в tmux. Проверяет: hello с host, sessions, launch → агент
-// подключился, shutdown, forget. Запуск: node scripts/host-selftest.mjs
+// Host service test stand: a fake Hub on 8797, the real `dis-hive-mcp.mjs --host` and a real
+// Claude (haiku) in tmux. Checks: hello with host, sessions, launch → agent connected,
+// shutdown, forget. Run: node scripts/host-selftest.mjs
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -72,7 +72,7 @@ const fail = (why) => {
   process.exit(1);
 };
 await wait(3000);
-if (!host) fail('host не подключился');
+if (!host) fail('host did not connect');
 const r1 = await control(
   'launch',
   'probe-host',
@@ -81,7 +81,7 @@ const r1 = await control(
     harness: 'claude',
     model: 'haiku',
     cwd,
-    task: 'Ничего не делай, просто жди.',
+    task: 'Do nothing, just wait.',
   }),
 );
 log('launch →', JSON.stringify(r1));
@@ -93,8 +93,8 @@ for (let i = 0; i < 50 && !(seen.agentHello && seen.status); i += 1) {
   const yes = dialog?.options.find((o) => /trust/i.test(o.label) && !/no/i.test(o.label));
   if (dialog && yes && !answered) {
     answered = true;
-    log('диалог:', JSON.stringify(dialog).slice(0, 300));
-    log('ответ', yes.key, '→', JSON.stringify(await control('key', 'probe-host', yes.key)));
+    log('dialog:', JSON.stringify(dialog).slice(0, 300));
+    log('answer', yes.key, '→', JSON.stringify(await control('key', 'probe-host', yes.key)));
   }
 }
 log('agent online:', seen.agentHello, 'status:', JSON.stringify(seen.status ?? null).slice(0, 200));
@@ -105,7 +105,7 @@ try {
     encoding: 'utf8',
   });
 } catch {
-  // сессии уже нет
+  // the session is already gone
 }
 log(
   'screen tail:\n' +

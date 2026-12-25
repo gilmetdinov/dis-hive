@@ -1,7 +1,7 @@
 /**
- * Защита WebSocket Hub от посторонних: пределы до входа (размер, число соединений, неудачные
- * попытки по адресу), пределы после входа (размер, частота сообщений) и сравнение токенов.
- * Сокет открыт в интернет через туннель, поэтому до `hello` никому не верим.
+ * Protecting the Hub's WebSocket from strangers: limits before login (size, connection count,
+ * failed attempts per address), limits after login (size, message rate) and token comparison.
+ * The socket is open to the internet through a tunnel, so nobody is trusted before `hello`.
  */
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
@@ -10,39 +10,43 @@ import type { WebSocket } from 'ws';
 import { hashToken, type Invite } from './store.js';
 
 export interface WsLimits {
-  /** Сообщение до входа — только `hello` (до 50 агентов по ~0,5 КБ и описание сервиса запуска). */
+  /**
+   * Before login only `hello` is allowed (up to 50 agents of ~0.5 KB and the host service info).
+   */
   preAuthMaxBytes: number;
-  /** Сколько ждать `hello` после открытия соединения. */
+  /** How long to wait for `hello` after a connection opens. */
   helloTimeoutMs: number;
-  /** Сколько ждать Discord при входе (ник человека) — и не дольше. */
+  /** How long to wait for Discord during login (the person's nickname), and no longer. */
   authLookupMs: number;
-  /** Одновременно не вошедших соединений извне (через туннель) и локальных — отдельно. */
+  /**
+   * Concurrent not-yet-logged-in connections from outside (via the tunnel) and local, separately.
+   */
   maxPreAuthRemote: number;
   maxPreAuthLocal: number;
-  /** …и с одного адреса. */
+  /** …and from one address. */
   maxPreAuthPerAddress: number;
-  /** Неудачных входов с адреса за окно — и адрес на паузу. */
+  /** Failed logins from an address per window, after which the address is paused. */
   failuresBeforeBan: number;
   failureWindowMs: number;
-  /** Пауза: banBaseMs при первой блокировке, дальше вдвое дольше, не больше banMaxMs. */
+  /** Pause: banBaseMs on the first block, then twice as long each time, at most banMaxMs. */
   banBaseMs: number;
   banMaxMs: number;
-  /** Сколько помнить предыдущие блокировки (для удлинения паузы). */
+  /** How long to remember earlier blocks (to lengthen the pause). */
   strikeMemoryMs: number;
-  /** Сколько адресов помнить одновременно. */
+  /** How many addresses to remember at once. */
   maxTrackedAddresses: number;
-  /** Сообщение после входа: файлы агента (до 5 × 8 МБ в base64) и запас. */
+  /** Message after login: agent files (up to 5 × 8 MB in base64) and headroom. */
   postAuthMaxBytes: number;
-  /** Частота сообщений от одного клиента: установившаяся и всплеск. */
+  /** Message rate from one client: sustained and burst. */
   messagesPerSecond: number;
   burst: number;
-  /** Байтов от одного клиента в минуту. */
+  /** Bytes from one client per minute. */
   bytesPerMinute: number;
-  /** Столько отброшенных за 10 с — соединение закрывается. */
+  /** This many dropped within 10 s: the connection is closed. */
   dropsBeforeClose: number;
 }
 
-/** 5 файлов по 8 МБ в base64 (11,2 млн знаков каждый, `wire.ts`) и 256 КБ на остальное сообщение. */
+/** 5 files of 8 MB in base64 (11.2M chars each, `wire.ts`) and 256 KB for the rest. */
 const ATTACHMENT_BYTES = 5 * 11_200_000;
 
 export const DEFAULT_WS_LIMITS: WsLimits = {
@@ -65,9 +69,9 @@ export const DEFAULT_WS_LIMITS: WsLimits = {
   dropsBeforeClose: 100,
 };
 
-// ── токены ───────────────────────────────────────────────────────────────────
+// ── tokens ───────────────────────────────────────────────────────────────────
 
-/** Приглашение по токену: сравнение хэшей в постоянное время, без раннего выхода. */
+/** Invite by token: constant-time hash comparison, no early exit. */
 export function matchInvite(invites: Invite[], token: string): Invite | undefined {
   const wanted = Buffer.from(hashToken(token), 'hex');
   let found: Invite | undefined;
@@ -78,12 +82,12 @@ export function matchInvite(invites: Invite[], token: string): Invite | undefine
   return found;
 }
 
-// ── адрес клиента ────────────────────────────────────────────────────────────
+// ── client address ───────────────────────────────────────────────────────────
 
 export interface ClientAddress {
-  /** Ключ для счётчиков: IPv4 как есть, IPv6 — по подсети /64. */
+  /** Counter key: IPv4 as is, IPv6 by /64 subnet. */
   key: string;
-  /** Локальный клиент без заголовка туннеля: плагин, сервис запуска, адаптер рига на этой машине. */
+  /** Local client without a tunnel header: plugin, host service, rig adapter on this machine. */
   local: boolean;
 }
 
@@ -95,7 +99,7 @@ function isLoopback(ip: string): boolean {
   return ip === '::1' || /^127\./.test(ip);
 }
 
-/** IPv6 → первые 4 группы (/64): у одного клиента подсеть целиком, менять адрес внутри неё бесполезно. */
+/** IPv6 → first 4 groups (/64): one client owns the subnet, changing address inside is useless. */
 function subnetKey(ip: string): string {
   if (isIP(ip) !== 6) return ip;
   const [head = '', tail = ''] = ip.toLowerCase().split('::');
@@ -111,9 +115,9 @@ function subnetKey(ip: string): string {
 }
 
 /**
- * Адрес клиента. За туннелем cloudflared все приходят с 127.0.0.1, настоящий адрес — в заголовке
- * CF-Connecting-IP: ему верим только при соединении с loopback (иначе заголовок подделывает кто угодно).
- * Loopback без заголовка — свои локальные клиенты.
+ * Client address. Behind a cloudflared tunnel everyone comes from 127.0.0.1, the real address is
+ * in the CF-Connecting-IP header: trusted only on a loopback connection (else anyone forges it).
+ * Loopback without the header is our own local clients.
  */
 export function clientAddress(req: Pick<IncomingMessage, 'headers' | 'socket'>): ClientAddress {
   const remote = stripMapped(req.socket.remoteAddress ?? '');
@@ -124,7 +128,7 @@ export function clientAddress(req: Pick<IncomingMessage, 'headers' | 'socket'>):
   return { key: isIP(value) ? subnetKey(value) : 'tunnel:invalid', local: false };
 }
 
-// ── соединения до входа ──────────────────────────────────────────────────────
+// ── connections before login ─────────────────────────────────────────────────
 
 interface AddressRecord {
   failures: number[];
@@ -161,7 +165,7 @@ export class ConnectionGate {
     return record;
   }
 
-  /** Забыть адреса без соединений, блокировки и свежих неудач; если всё занято — самые давние. */
+  /** Forget addresses with no connections, block or recent failures; if all busy, the oldest. */
   private purge(): void {
     const now = this.now();
     for (const [key, record] of this.records) {
@@ -179,7 +183,7 @@ export class ConnectionGate {
     for (const [key] of oldest) this.records.delete(key);
   }
 
-  /** Можно ли сейчас принять соединение с адреса (ничего не занимая). */
+  /** Whether a connection from the address can be accepted now (without occupying anything). */
   check(address: ClientAddress): Refusal | undefined {
     const now = this.now();
     const record = this.records.get(address.key);
@@ -193,7 +197,7 @@ export class ConnectionGate {
     return undefined;
   }
 
-  /** Занять место не вошедшего соединения; `release` — когда оно вошло или закрылось. */
+  /** Take a slot for a not-yet-logged-in connection; `release` when it logs in or closes. */
   admit(address: ClientAddress): ({ ok: true } & Admission) | ({ ok: false } & Refusal) {
     const refusal = this.check(address);
     if (refusal) return { ok: false, ...refusal };
@@ -213,7 +217,7 @@ export class ConnectionGate {
     };
   }
 
-  /** Неудачный вход (плохой токен, не `hello`, мусор): за серию — пауза, при повторах всё длиннее. */
+  /** Failed login (bad token, not `hello`, garbage): after a run, a pause that grows on repeats. */
   recordFailure(address: ClientAddress): void {
     if (address.local) return;
     const now = this.now();
@@ -235,9 +239,9 @@ export class ConnectionGate {
   }
 }
 
-// ── после входа ──────────────────────────────────────────────────────────────
+// ── after login ──────────────────────────────────────────────────────────────
 
-/** Частота сообщений и объём от одного клиента: корзина с пополнением плюс бюджет байт на минуту. */
+/** Message rate and volume from one client: a refilling bucket plus a per-minute byte budget. */
 export class RateLimiter {
   private tokens: number;
   private refilled: number;
@@ -254,7 +258,7 @@ export class RateLimiter {
     this.refilled = this.windowStart = now();
   }
 
-  /** `ok` — обработать, `drop` — отбросить сообщение, `close` — клиент завалил нас, закрыть соединение. */
+  /** `ok`: process, `drop`: discard the message, `close`: the client flooded us, close. */
   take(bytes: number): 'ok' | 'drop' | 'close' {
     const now = this.now();
     this.tokens = Math.min(
@@ -288,9 +292,9 @@ export function messageBytes(data: unknown): number {
 }
 
 /**
- * После входа поднять предел размера сообщения на этом сокете (до входа он минимальный).
- * В публичном API `ws` для этого ничего нет, поэтому меняем поле приёмника; тест проверяет, что
- * оно на месте. Нет поля — возвращаем false и остаёмся на малом пределе (отказ в безопасную сторону).
+ * After login, raise the max message size on this socket (before login it is minimal).
+ * The public `ws` API has nothing for this, so we change a receiver field; a test checks it is
+ * there. No field: return false and stay on the small limit (fail on the safe side).
  */
 export function raisePayloadLimit(ws: WebSocket, bytes: number): boolean {
   const receiver = (ws as unknown as { _receiver?: { _maxPayload?: unknown } })._receiver;

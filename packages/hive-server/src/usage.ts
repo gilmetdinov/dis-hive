@@ -7,13 +7,13 @@ import { REGISTRY_FILE } from './sessions.js';
 import type { UsageAccount } from './wire.js';
 
 /**
- * Лимиты подписок без токенов и без запросов к провайдерам:
- * - Claude Code сам передаёт `rate_limits` (сессия 5 ч, неделя) в команду строки состояния —
- *   строка состояния dis-hive (`--statusline`) сохраняет их в `~/.dis-hive/usage/claude.json`;
- * - Codex пишет `rate_limits` в журнал сессии (`~/.codex/sessions/…`, события token_count).
+ * Subscription limits without tokens and without calling providers:
+ * - Claude Code itself passes `rate_limits` (5 h session, week) to the status line command; the
+ *   dis-hive status line (`--statusline`) saves them to `~/.dis-hive/usage/claude.json`;
+ * - Codex writes `rate_limits` to the session log (`~/.codex/sessions/…`, token_count events).
  */
 
-/** Рядом с реестром сессий: у стенда проверки (DISHIVE_REGISTRY) — свой каталог, рабочий не трогается. */
+/** Next to the session registry: a test stand (DISHIVE_REGISTRY) has its own directory. */
 export const USAGE_DIR = join(dirname(REGISTRY_FILE), 'usage');
 
 type Window = UsageAccount['windows'][number];
@@ -22,7 +22,7 @@ function pct(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
 
-/** `rate_limits` из строки состояния Claude Code → окна. */
+/** `rate_limits` from the Claude Code status line → windows. */
 export function claudeWindows(rateLimits: unknown): Window[] {
   if (!rateLimits || typeof rateLimits !== 'object') return [];
   const out: Window[] = [];
@@ -48,20 +48,20 @@ export function claudeWindows(rateLimits: unknown): Window[] {
   return out.sort((a, b) => order[a.kind] - order[b.kind]);
 }
 
-/** Сохранить лимиты из входа строки состояния (вызывается каждым обновлением строки). */
+/** Save limits from the status line input (called on every line update). */
 interface RawWindow {
   used_percentage?: unknown;
   resets_at?: unknown;
 }
 
 /**
- * Файл лимитов пишут все сессии, а простаивающая держит старые числа. Окно то же — берём
- * больший процент; окно показания уже закончилось — оставляем то, что записано.
+ * All sessions write the limits file, and an idle one holds old numbers. Same window: take the
+ * higher percent; if the reading's window is already over, keep what is written.
  */
 export function mergeLimits(previous: unknown, incoming: unknown, nowS = Date.now() / 1000) {
   const prev = (previous ?? {}) as Record<string, RawWindow | undefined>;
   const out = { ...(incoming as Record<string, RawWindow | undefined>) };
-  // Строка состояния отдаёт не все окна (лимита по модели там нет) — живые прежние сохраняем.
+  // The status line gives not all windows (no per-model limit): keep live earlier ones.
   for (const [name, old] of Object.entries(prev))
     if (!out[name] && Number(old?.resets_at) > nowS) out[name] = old;
   for (const [name, next] of Object.entries(out)) {
@@ -84,7 +84,7 @@ export function recordClaudeStatusline(input: unknown, dir = USAGE_DIR): void {
     session_id?: unknown;
     cost?: { total_cost_usd?: unknown };
   } | null;
-  // Стоимость сессии — для оценки расхода отдела в бюджете задачи.
+  // Session cost: to estimate a department's spend in the goal budget.
   const cost = data?.cost?.total_cost_usd;
   if (
     typeof data?.session_id === 'string' &&
@@ -109,7 +109,7 @@ function saveClaudeLimits(limits: unknown, dir: string): void {
       JSON.parse(readFileSync(join(dir, 'claude.json'), 'utf8')) as { rate_limits?: unknown }
     ).rate_limits;
   } catch {
-    // первой записи сравнивать не с чем
+    // nothing to compare the first record with
   }
   writeFileSync(
     join(dir, 'claude.json'),
@@ -118,11 +118,11 @@ function saveClaudeLimits(limits: unknown, dir: string): void {
   );
 }
 
-/** Доля общей недели, которую заняла модель со своим потолком (Fable). */
+/** Share of the total week taken by the model with its own cap (Fable). */
 export interface ScopedShare {
-  /** Модель, как в id: `fable`. */
+  /** Model, as in the id: `fable`. */
   model: string;
-  /** Потрачено этой моделью, % общей недели. */
+  /** Spent by this model, % of the total week. */
   ofWeek: number;
 }
 
@@ -132,7 +132,9 @@ export interface PlanUsage {
   scoped: ScopedShare[];
 }
 
-/** Ответ `/usage` Claude Code (`cachedUsageUtilization.utilization` в ~/.claude.json) → окна. */
+/**
+ * Claude Code `/usage` answer (`cachedUsageUtilization.utilization` in ~/.claude.json) → windows.
+ */
 export function parsePlanUsage(utilization: unknown): PlanUsage {
   const data = (utilization ?? {}) as {
     limits?: unknown;
@@ -151,7 +153,7 @@ export function parsePlanUsage(utilization: unknown): PlanUsage {
     scope?: { model?: { display_name?: unknown } | null } | null;
   }[];
   rows.forEach((row, index) => {
-    // Показываем процент, как его округлил сам Claude; доли считаем по точному.
+    // Show the percent as Claude itself rounded it; shares are computed from the exact one.
     const used = pct(row.percent) ?? pct(row.percent_precise);
     const precise = pct(row.percent_precise) ?? used;
     const resetsAt = Math.round(Date.parse(String(row.resets_at)) / 1000);
@@ -176,16 +178,16 @@ export function parsePlanUsage(utilization: unknown): PlanUsage {
 }
 
 /**
- * Спросить у Claude Code его `/usage`: это команда самой программы — ни токенов модели, ни
- * доступа к ключам. Только так виден лимит по модели (Fable). Ответ Claude Code кладёт в
- * `~/.claude.json`; берём оттуда одну запись с процентами. `paid` — новая версия отправила
- * команду модели: больше не спрашивать.
+ * Ask Claude Code for its `/usage`: a command of the program itself — no model tokens, no access to
+ * keys. It's the only way to see the per-model (Fable) limit. Claude Code puts the answer in
+ * `~/.claude.json`; we take one record with percents from there. `paid`: a new version sent the
+ * command to the model: don't ask again.
  */
 export async function refreshPlanUsage(dir = USAGE_DIR): Promise<'ok' | 'failed' | 'paid'> {
   mkdirSync(dir, { recursive: true });
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (/^(DISHIVE_|CLAUDECODE$)/.test(key)) delete env[key];
-  // При автозапуске PATH короткий — добавляем обычные места установки.
+  // Under autostart PATH is short: add the usual install locations.
   env['PATH'] = [
     env['PATH'],
     join(homedir(), '.local', 'bin'),
@@ -224,7 +226,7 @@ export async function refreshPlanUsage(dir = USAGE_DIR): Promise<'ok' | 'failed'
         readFileSync(join(process.env['CLAUDE_CONFIG_DIR'] ?? homedir(), '.claude.json'), 'utf8'),
       ) as { cachedUsageUtilization?: { fetchedAtMs?: number; utilization?: unknown } }
     ).cachedUsageUtilization;
-    // Не обновилось (нет сети, Claude отдал старое) — старые цифры за свежие не выдаём.
+    // Not updated (no network, Claude gave old data): don't pass old numbers off as fresh.
     if (!cached || (cached.fetchedAtMs ?? 0) < startedAt - 10 * 60_000) return 'failed';
     const plan = parsePlanUsage(cached.utilization);
     if (Object.keys(plan.rateLimits).length === 0) return 'failed';
@@ -261,7 +263,7 @@ interface CodexWindowRaw {
   resets_in_seconds?: unknown;
 }
 
-/** `rate_limits` из события Codex → окна (основное ~5 ч, второе — неделя). */
+/** `rate_limits` from a Codex event → windows (primary ~5 h, second: week). */
 export function codexWindows(rateLimits: unknown, at: number): Window[] {
   if (!rateLimits || typeof rateLimits !== 'object') return [];
   const out: Window[] = [];
@@ -297,7 +299,7 @@ function decompress(file: string): string {
   return z.zstdDecompressSync(buf).toString('utf8');
 }
 
-/** Свежие журналы сессий Codex (последние дни), новые первыми. */
+/** Recent Codex session logs (last days), newest first. */
 function codexSessionFiles(root: string, days = 8): string[] {
   const files: Array<{ f: string; m: number }> = [];
   const now = Date.now();
@@ -350,14 +352,14 @@ export function readCodexUsage(
           at: new Date(at).toISOString(),
         };
       } catch {
-        // битая строка
+        // broken line
       }
     }
   }
   return undefined;
 }
 
-/** Строка состояния dis-hive: коротко лимиты, если своей строки у человека нет. */
+/** dis-hive status line: limits in brief, if the user has no status line of their own. */
 export function statuslineText(input: unknown): string {
   const windows = claudeWindows((input as { rate_limits?: unknown } | null)?.rate_limits);
   const label = { session: 'session', week: 'week', week_model: 'week' };
@@ -366,7 +368,7 @@ export function statuslineText(input: unknown): string {
     : 'dis-hive';
 }
 
-/** Стоимость сессии Claude по её id (из строки состояния), USD. */
+/** Claude session cost by its id (from the status line), USD. */
 export function readSessionCost(sessionId: string, dir = USAGE_DIR): number | undefined {
   if (!/^[\w-]{8,80}$/.test(sessionId)) return undefined;
   try {

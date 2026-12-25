@@ -8,8 +8,8 @@ import { buildSync } from 'esbuild';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 /**
- * Смоук MCP-плагина: настоящий процесс (собранный из исходников так же, как dist/dis-hive-mcp.mjs),
- * JSON-RPC по stdio и поддельный Hub на локальном WebSocket. Проверяет контракт, а не раскладку кода.
+ * MCP plugin smoke: a real process (built from sources the same way as dist/dis-hive-mcp.mjs),
+ * JSON-RPC over stdio and a fake Hub on a local WebSocket. Checks the contract, not code layout.
  */
 
 interface Socket {
@@ -48,19 +48,19 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-/** Поддельный Hub: принимает токен, отвечает на запросы плагина, запоминает всё, что получил. */
+/** Fake Hub: accepts the token, answers plugin requests, records everything it got. */
 class Hub {
   readonly received: Json[] = [];
   private socket?: Socket;
   readonly server: FakeServer;
-  /** Что Hub объявляет в `welcome` (`receipts` — квитанции о доставке). */
+  /** What Hub announces in `welcome` (`receipts`: delivery acknowledgements). */
   features?: string[];
-  /** Новый Hub: квитанция несёт `ackId` запроса. */
+  /** New Hub: the acknowledgement carries the request's `ackId`. */
   ackIds = false;
-  /** Запросы этих типов Hub придерживает (Discord медлит): ответ — через `release`. */
+  /** Hub holds requests of these types (Discord is slow): the reply comes via `release`. */
   readonly hold = new Set<string>();
   private held: Json[] = [];
-  /** Запрос этого типа падает на Hub: ответ — `error` с его `ackId`. */
+  /** A request of this type fails on Hub: the reply is `error` with its `ackId`. */
   failing?: { t: string; message: string };
   constructor() {
     this.server = new wsModule.WebSocketServer({ port: 0, host: '127.0.0.1' });
@@ -144,11 +144,11 @@ class Hub {
   private ack(msg: Json, result: Json): Json {
     return { t: 'ack', of: msg['t'], ...result, ...(this.ackIds ? { id: msg['ackId'] } : {}) };
   }
-  /** Ответить на придержанные запросы (с этим результатом). */
+  /** Reply to held requests (with this result). */
   release(result: Json): void {
     for (const msg of this.held.splice(0)) this.reply(this.ack(msg, result));
   }
-  /** Оборвать соединение с плагином (Hub перезапускается). */
+  /** Cut the connection to the plugin (Hub restarting). */
   drop(): void {
     this.socket?.close();
   }
@@ -209,7 +209,7 @@ class Mcp {
     });
   }
 
-  /** Уведомление JSON-RPC (без id) — как шлёт Claude Code. */
+  /** JSON-RPC notification (no id), as Claude Code sends it. */
   notify(method: string, params: Json): void {
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
   }
@@ -245,8 +245,8 @@ const toolNames = async (mcp: Mcp): Promise<string[]> =>
     ((await mcp.call('tools/list'))['result'] as { tools: Array<{ name: string }> }).tools ?? []
   ).map((t) => t.name);
 
-describe('MCP-плагин', () => {
-  it('initialize и tools/list: студийная сессия получает все инструменты', async () => {
+describe('MCP plugin', () => {
+  it('initialize and tools/list: a studio session gets all tools', async () => {
     const { mcp } = await start({ DISHIVE_AGENT: 'smoke-agent' });
     const init = (await mcp.init())['result'] as Json;
     expect(init['serverInfo']).toEqual({ name: 'dis-hive', version: '0.1.0' });
@@ -273,7 +273,7 @@ describe('MCP-плагин', () => {
     expect(await mcp.call('nope')).toMatchObject({ error: { code: -32601 } });
   });
 
-  it('режимы: участник без студийных инструментов, чужая сессия — пустой сервер', async () => {
+  it('modes: member without studio tools, foreign session gets an empty server', async () => {
     const member = await start({ DISHIVE_JOIN: '1' });
     await member.mcp.init();
     const names = await toolNames(member.mcp);
@@ -289,7 +289,7 @@ describe('MCP-плагин', () => {
     expect(off.hub.received).toHaveLength(0);
   });
 
-  it('инструменты ходят в Hub: post, ask, send, note, list, history, threads, doc, review, goal', async () => {
+  it('tools go to Hub: post, ask, send, note, list, history, threads, doc, review, goal', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent', DISHIVE_ROLE: 'dev' });
     await mcp.init();
     await vi.waitFor(async () => {
@@ -345,7 +345,7 @@ describe('MCP-плагин', () => {
     expect((await mcp.tool('unknown_tool')).isError).toBe(true);
   });
 
-  it('сообщения из Hub: входящие, ответ на вопрос, смена языка, остановка', async () => {
+  it('messages from Hub: inbox, answer to a question, language change, stop', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
     await mcp.init();
     await vi.waitFor(() => expect(hub.received.some((m) => m['t'] === 'hello')).toBe(true));
@@ -383,7 +383,7 @@ describe('MCP-плагин', () => {
     expect(waited.text).toBe('no messages arrived while waiting');
   });
 
-  it('параллельные вызовы получают свои квитанции (по ackId), сбой запроса — сразу этому вызову', async () => {
+  it('parallel calls get their own acks (by ackId), a failed request goes to its call at once', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
     hub.ackIds = true;
     hub.hold.add('post');
@@ -393,7 +393,8 @@ describe('MCP-плагин', () => {
         connected: true,
       }),
     );
-    // discord_post ждёт Discord, а письмо агенту подтверждено сразу: каждому — свой ответ.
+    // discord_post waits for Discord, but the agent message is acked at once: each gets its own
+    // reply.
     const post = mcp.tool('discord_post', { text: 'итог' });
     await vi.waitFor(() => expect(hub.received.some((m) => m['t'] === 'post')).toBe(true));
     expect((await mcp.tool('send_to_agent', { to: 'helper', text: 'эй' })).text).toBe('delivered');
@@ -411,7 +412,7 @@ describe('MCP-плагин', () => {
     expect(Date.now() - started).toBeLessThan(3000);
   });
 
-  it('письмо агента: шапка с ролью и как ответить; в сессии с каналом входящие не повторяются', async () => {
+  it('agent message: header with role and how to reply; no inbox repeat in a channel session', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent', DISHIVE_MANAGED: '1' });
     await mcp.init();
     await vi.waitFor(async () =>
@@ -447,7 +448,7 @@ describe('MCP-плагин', () => {
     expect((await mcp.tool('check_messages')).text).toContain('you do not need to poll');
   });
 
-  it('квитанции: письмо подтверждается, повтор после обрыва агенту не показывается', async () => {
+  it('acks: a message is acknowledged, a repeat after a drop is not shown to the agent', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
     hub.features = ['receipts'];
     await mcp.init();
@@ -486,7 +487,7 @@ describe('MCP-плагин', () => {
     const inbox = (await mcp.tool('check_messages')).text;
     expect(inbox.split('Message from Owner')).toHaveLength(2);
     expect(inbox).toContain('Answer to question q1');
-    // Hub перезапустился и прислал то же письмо снова — агент его уже видел.
+    // Hub restarted and sent the same message again: the agent has already seen it.
     hub.drop();
     await vi.waitFor(() => expect(hub.received.filter((m) => m['t'] === 'hello')).toHaveLength(2), {
       timeout: 5000,
@@ -496,7 +497,7 @@ describe('MCP-плагин', () => {
     expect((await mcp.tool('check_messages')).text).toBe('no new messages');
   });
 
-  it('запрос разрешения без вердикта повторяется после переподключения, с вердиктом — нет', async () => {
+  it('a permission request without a verdict is resent after reconnect, one with a verdict is not', async () => {
     const { mcp, hub } = await start({ DISHIVE_AGENT: 'smoke-agent' });
     hub.features = ['receipts'];
     await mcp.init();

@@ -9,7 +9,7 @@ import { channels, commands, common, language, project, reasons } from './server
 import { codes, voice } from './voice.js';
 import { restore, state } from './restore.js';
 
-/** Английский словарь: тип берётся у русского, поэтому пропущенный ключ или другие параметры не соберутся. */
+/** English dictionary: typed by the Russian one, so a missing key or other params won't compile. */
 export const en: typeof ru = {
   channels,
   commands,

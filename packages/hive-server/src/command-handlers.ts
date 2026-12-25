@@ -1,4 +1,4 @@
-/** Слэш-команды: /hive, /setup, /language, /peek, /stop. */
+/** Slash commands: /hive, /setup, /language, /peek, /stop. */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -80,7 +80,7 @@ async function onProjectCommand(
       });
       return;
     }
-    // Каналы, как они называются сейчас (после смены языка часть может быть ещё на прежнем).
+    // Channels as named now (after a language switch some may still have the old names).
     const project = ctx.projects.get(id);
     const live = project ? Object.values(liveNames(project)) : [];
     const c = ctx.t.channels;
@@ -103,7 +103,7 @@ async function onProjectCommand(
   }
 }
 
-/** `/language`: сменить язык сервера (только владелец). Ответ — итог: что переименовано, что ждёт. */
+/** `/language`: change the server language (owner only). Reply: what was renamed, what waits. */
 async function onLanguageCommand(
   ctx: HubCtx,
   interaction: ChatInputCommandInteraction,
@@ -126,7 +126,7 @@ async function onLanguageCommand(
   }
   await interaction.reply({ content: ctx.t.language.working, flags: MessageFlags.Ephemeral });
   const result = await changeLanguage(ctx, wanted, interaction.user.username);
-  // Ответ на языке, который выбрали (`this.t` уже новый).
+  // Reply in the newly chosen language (`this.t` is already the new one).
   await interaction.editReply({
     content: ctx.t.language.done(
       ctx.t.commands.languageNames[wanted],

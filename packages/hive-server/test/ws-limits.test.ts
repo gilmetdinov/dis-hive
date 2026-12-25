@@ -19,8 +19,8 @@ const limits = (extra: Partial<WsLimits> = {}): WsLimits => ({ ...DEFAULT_WS_LIM
 const remote = (ip: string): ClientAddress => ({ key: ip, local: false });
 const LOCAL: ClientAddress = { key: 'local', local: true };
 
-describe('адрес клиента', () => {
-  it('loopback с заголовком CF-Connecting-IP — это адрес за туннелем', () => {
+describe('client address', () => {
+  it('loopback with a CF-Connecting-IP header is the address behind the tunnel', () => {
     expect(clientAddress(req('127.0.0.1', { 'cf-connecting-ip': '203.0.113.7' }))).toEqual({
       key: '203.0.113.7',
       local: false,
@@ -30,26 +30,26 @@ describe('адрес клиента', () => {
     );
   });
 
-  it('loopback без заголовка — свой локальный клиент', () => {
+  it('loopback without the header is a local client of our own', () => {
     expect(clientAddress(req('127.0.0.1'))).toEqual({ key: 'local', local: true });
     expect(clientAddress(req('::1'))).toEqual({ key: 'local', local: true });
   });
 
-  it('заголовку не верим, если соединение не с loopback', () => {
+  it('the header is not trusted if the connection is not from loopback', () => {
     expect(clientAddress(req('198.51.100.9', { 'cf-connecting-ip': '1.2.3.4' }))).toEqual({
       key: '198.51.100.9',
       local: false,
     });
   });
 
-  it('мусор в заголовке не даёт стать «локальным» и не падает', () => {
+  it('garbage in the header does not make a client "local" and does not crash', () => {
     expect(clientAddress(req('127.0.0.1', { 'cf-connecting-ip': 'не адрес' }))).toEqual({
       key: 'tunnel:invalid',
       local: false,
     });
   });
 
-  it('IPv6 считается по подсети /64', () => {
+  it('IPv6 is counted by the /64 subnet', () => {
     const a = clientAddress(req('127.0.0.1', { 'cf-connecting-ip': '2001:db8:1:2:aaaa::1' }));
     const b = clientAddress(req('127.0.0.1', { 'cf-connecting-ip': '2001:db8:1:2:bbbb:cccc::9' }));
     const c = clientAddress(req('127.0.0.1', { 'cf-connecting-ip': '2001:db8:1:3::1' }));
@@ -59,7 +59,7 @@ describe('адрес клиента', () => {
   });
 });
 
-describe('сравнение токенов', () => {
+describe('token comparison', () => {
   const invite = (token: string, extra: Partial<Invite> = {}): Invite =>
     ({
       hash: hashToken(token),
@@ -71,7 +71,7 @@ describe('сравнение токенов', () => {
       ...extra,
     }) as Invite;
 
-  it('находит приглашение по токену и не находит по чужому', () => {
+  it('finds an invite by its token and finds none for a foreign one', () => {
     const invites = [invite('dh_first-token-1234567'), invite('dh_second-token-123456')];
     expect(matchInvite(invites, 'dh_second-token-123456')).toBe(invites[1]);
     expect(matchInvite(invites, 'dh_second-token-123457')).toBeUndefined();
@@ -80,8 +80,8 @@ describe('сравнение токенов', () => {
   });
 });
 
-describe('соединения до входа', () => {
-  it('одновременных с одного адреса не больше предела; освобождение возвращает место', () => {
+describe('connections before sign-in', () => {
+  it('concurrent ones from one address stay within the limit; releasing frees the slot', () => {
     const gate = new ConnectionGate(limits({ maxPreAuthPerAddress: 2 }));
     const first = gate.admit(remote('1.1.1.1'));
     const second = gate.admit(remote('1.1.1.1'));
@@ -89,12 +89,12 @@ describe('соединения до входа', () => {
     expect(gate.admit(remote('1.1.1.1'))).toMatchObject({ ok: false, reason: 'busy' });
     expect(gate.admit(remote('2.2.2.2')).ok).toBe(true);
     if (first.ok) first.release();
-    if (first.ok) first.release(); // повторный release не освобождает чужое место
+    if (first.ok) first.release(); // a repeated release does not free someone else's slot
     expect(gate.admit(remote('1.1.1.1')).ok).toBe(true);
     expect(gate.admit(remote('1.1.1.1'))).toMatchObject({ ok: false });
   });
 
-  it('общий предел внешних не отнимает места у локальных клиентов', () => {
+  it('the total limit for external clients takes no slots from local ones', () => {
     const gate = new ConnectionGate(
       limits({ maxPreAuthRemote: 3, maxPreAuthPerAddress: 3, maxPreAuthLocal: 2 }),
     );
@@ -106,7 +106,7 @@ describe('соединения до входа', () => {
     expect(gate.admit(LOCAL).ok).toBe(false);
   });
 
-  it('серия неудачных входов — пауза для этого адреса, остальные не затронуты', () => {
+  it('a series of failed logins pauses that address, others are unaffected', () => {
     let now = 1_000;
     const gate = new ConnectionGate(
       limits({ failuresBeforeBan: 3, banBaseMs: 60_000, banMaxMs: 240_000 }),
@@ -119,7 +119,7 @@ describe('соединения до входа', () => {
     expect(gate.check(LOCAL)).toBeUndefined();
     now += 60_001;
     expect(gate.check(bad)).toBeUndefined();
-    // Снова серия — пауза вдвое дольше, но не больше потолка.
+    // Another series: the pause doubles, but not above the cap.
     for (let i = 0; i < 3; i += 1) gate.recordFailure(bad);
     expect(gate.check(bad)).toMatchObject({ reason: 'banned', retryAfterMs: 120_000 });
     now += 120_001;
@@ -130,13 +130,13 @@ describe('соединения до входа', () => {
     expect(last && last.retryAfterMs <= 240_000).toBe(true);
   });
 
-  it('локальные клиенты не блокируются, сколько бы раз они ни ошиблись', () => {
+  it('local clients are not blocked no matter how many times they fail', () => {
     const gate = new ConnectionGate(limits({ failuresBeforeBan: 2 }));
     for (let i = 0; i < 10; i += 1) gate.recordFailure(LOCAL);
     expect(gate.check(LOCAL)).toBeUndefined();
   });
 
-  it('неудачи вне окна не складываются; успешный вход обнуляет серию', () => {
+  it('failures outside the window do not add up; a successful login resets the series', () => {
     let now = 0;
     const gate = new ConnectionGate(
       limits({ failuresBeforeBan: 3, failureWindowMs: 1000 }),
@@ -154,27 +154,27 @@ describe('соединения до входа', () => {
     expect(gate.check(ip)).toBeUndefined();
   });
 
-  it('память об адресах ограничена', () => {
+  it('memory of addresses is bounded', () => {
     const gate = new ConnectionGate(limits({ maxTrackedAddresses: 50 }));
     for (let i = 0; i < 500; i += 1) gate.recordFailure(remote(`10.0.${i >> 8}.${i & 255}`));
     expect(gate['records'].size).toBeLessThanOrEqual(50);
   });
 });
 
-describe('частота сообщений после входа', () => {
+describe('message rate after sign-in', () => {
   const rate = (extra: Partial<WsLimits> = {}, now?: () => number) =>
     new RateLimiter(limits({ messagesPerSecond: 10, burst: 20, ...extra }), now);
 
-  it('обычная работа (в разы ниже предела) не отбрасывается', () => {
+  it('normal work (many times below the limit) is not dropped', () => {
     let now = 0;
     const limiter = rate({}, () => now);
     for (let i = 0; i < 1000; i += 1) {
-      now += 200; // 5 сообщений в секунду
+      now += 200; // 5 messages per second
       expect(limiter.take(500)).toBe('ok');
     }
   });
 
-  it('всплеск до burst проходит, дальше — отбрасывание, потом восстановление', () => {
+  it('a spike up to burst passes, then dropping, then recovery', () => {
     let now = 0;
     const limiter = rate({}, () => now);
     const verdicts = Array.from({ length: 25 }, () => limiter.take(100));
@@ -184,7 +184,7 @@ describe('частота сообщений после входа', () => {
     expect(limiter.take(100)).toBe('ok');
   });
 
-  it('упорный поток закрывает соединение', () => {
+  it('a persistent flood closes the connection', () => {
     const now = 0;
     const limiter = rate({ dropsBeforeClose: 50 }, () => now);
     let last = 'ok';
@@ -192,7 +192,7 @@ describe('частота сообщений после входа', () => {
     expect(last).toBe('close');
   });
 
-  it('бюджет байт в минуту', () => {
+  it('byte budget per minute', () => {
     let now = 0;
     const limiter = rate({ bytesPerMinute: 1000 }, () => now);
     expect(limiter.take(600)).toBe('ok');

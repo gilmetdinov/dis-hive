@@ -1,6 +1,6 @@
 /**
- * Сколько сообщений бот отправил, поправил и удалил в Discord — раз в минуту в лог Hub: видно,
- * кто съедает лимиты запросов (доска, карточки, лимиты или остальное).
+ * How many messages the bot sent, edited and deleted in Discord, logged by the Hub once a minute:
+ * shows who eats the rate limits (board, cards, limits or the rest).
  */
 
 export type TrafficOp = 'sent' | 'edited' | 'deleted';
@@ -11,8 +11,8 @@ export type Traffic = { total: number } & Record<TrafficKind, TrafficCount>;
 const KINDS: TrafficKind[] = ['board', 'cards', 'limits', 'other'];
 
 /**
- * Запрос REST, который меняет сообщения. Каналы — отправка, правка, удаление; вебхуки (чат
- * агентов) — без канала. Остальное (чтение, закрепы, реакции, ветки) не считаем.
+ * A REST request that changes messages. Channels: send, edit, delete; webhooks (agent chat) have
+ * no channel. The rest (reads, pins, reactions, threads) isn't counted.
  */
 export function classifyRequest(
   method: string,
@@ -45,7 +45,7 @@ export function classifyRequest(
 export class TrafficMeter {
   private counts = this.empty();
 
-  /** `kindOf` — к какому виду относится канал (`undefined` — вебхук без канала). */
+  /** `kindOf`: which kind the channel is (`undefined`: a webhook without a channel). */
   constructor(private readonly kindOf: (channel: string | undefined) => TrafficKind) {}
 
   private empty(): Traffic {
@@ -65,7 +65,7 @@ export class TrafficMeter {
     this.counts.total += 1;
   }
 
-  /** Накопленное за период и сброс; `undefined` — считать было нечего. */
+  /** What accumulated over the period, then reset; `undefined`: nothing to count. */
   drain(): Traffic | undefined {
     const out = this.counts;
     this.counts = this.empty();
@@ -73,7 +73,7 @@ export class TrafficMeter {
   }
 }
 
-/** Только виды, где что-то было, — чтобы строка лога не пухла нулями. */
+/** Only kinds that had something, so the log line doesn't swell with zeros. */
 export function trafficLog(traffic: Traffic): Record<string, unknown> {
   const out: Record<string, unknown> = { total: traffic.total };
   for (const kind of KINDS) {

@@ -1,4 +1,7 @@
-/** Сообщения агентов, связанные с людьми и друг с другом: чат, переписка, история, документы, приёмка, задачи и гранты (вопросы и разрешения — `questions.ts`). */
+/**
+ * Agent messages to people and each other: chat, mail, history, documents, review, goals and grants
+ * (questions and permissions are in `questions.ts`).
+ */
 import { randomUUID } from 'node:crypto';
 import { renderCode } from './i18n/index.js';
 import { replyPlace } from './routing.js';
@@ -15,11 +18,11 @@ import { requestGrant } from './grants.js';
 import type { AgentEntry, Connection } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Почему сообщение агента не пускаем в чат (длина, частота) — или ничего. */
+/** Why an agent's message is not let into chat (length, frequency), or nothing. */
 function chatRefusal(agent: AgentEntry, text: string, answer = false): string | undefined {
   if (text.length > CHAT_MAX)
     return `Too long for chat: ${text.length} characters, the limit is ${CHAT_MAX}. Put full text, tables and comparisons in publish_doc (a document with screenshots); in chat write one or two lines that matter.`;
-  // Ответ человеку (и живой голосовой разговор) — не спам: частоту не считаем.
+  // An answer to a human (and a live voice conversation) isn't spam: frequency isn't counted.
   if (answer) return undefined;
   const now = Date.now();
   const recent = (agent.posts ?? []).filter((at) => now - at < CHAT_RATE.windowMs);
@@ -47,7 +50,7 @@ export async function onPost(
         liveVoiceThread: voiceThreadOf(ctx, project.id),
         now: Date.now(),
       });
-  // Служебные фразы адаптера рига приходят кодом: на языке сервера, а `text` — запасной вариант.
+  // Rig adapter service phrases come as codes: in the server language, `text` is the fallback.
   const said =
     (msg.notice ? renderCode(ctx.t.codes, msg.notice.code, msg.notice.params) : undefined) ??
     msg.text;
@@ -119,8 +122,8 @@ export async function onSend(
     });
     return;
   }
-  // Письмо уже у адресатов: квитанция сразу. Копия в Discord может ждать его лимитов
-  // десятки секунд — отправитель не должен считать письмо потерянным и слать его снова.
+  // The message is with the recipients: acknowledge now. The Discord copy may wait on limits for
+  // tens of seconds, and the sender must not think it lost and resend it.
   ack(conn, msg, {
     of: 'send',
     ok: true,
@@ -161,7 +164,7 @@ export async function onNote(
   );
 }
 
-/** Нет такого агента: что делать дальше — в самом тексте. */
+/** No such agent: the text itself says what to do next. */
 function noAgent(name: string): string {
   return `there is no agent ${name}: call list_agents for the exact names (a department name reaches all its members)`;
 }
@@ -281,7 +284,7 @@ export async function onGrant(
   ack(conn, msg, error ? { of: 'grant', ok: false, error } : { of: 'grant', ok: true });
 }
 
-/** Сообщение агента в чат: не длиннее, не чаще (остальное — документом). */
+/** Agent message to chat: not longer, not more often (the rest goes as a document). */
 const CHAT_MAX = 500;
 
 const CHAT_RATE = { count: 4, windowMs: 10 * 60_000 };

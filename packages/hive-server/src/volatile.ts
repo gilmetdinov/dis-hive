@@ -1,28 +1,28 @@
 /**
- * Оперативное состояние Hub и его сохранение между рестартами: связи сообщений с агентами и тредами,
- * карточки вопросов, разрешений, приёмки и предложений задач, версии документов, закрытые карточки
- * (почему закрыты), а с записей агентов (`AgentEntry`) — почта (`outbox`), реплика, ждущая ответа
- * (`pending`), приёмка (`review`, `docs`) и карточка «ждёт ответа» (`alert`), плюс карточки вопросов
- * сессий сервиса запуска (`hostAlerts`). Лимит частоты сообщений (`posts`) и кэши не сохраняются.
+ * The Hub's operational state and its persistence across restarts: links of messages to agents and
+ * threads, cards of questions, permissions, review and goal proposals, document versions, closed
+ * cards (why), and from agent entries (`AgentEntry`): mail (`outbox`), a remark awaiting an answer
+ * (`pending`), review (`review`, `docs`), the "waiting for an answer" card (`alert`), plus host
+ * service sessions' question cards (`hostAlerts`). Message rate limit (`posts`) and caches aren't.
  *
- * Где лежит. Отдельный файл рядом с `hub.json` (`hub.runtime.json`), а не поле в нём:
- * - `hub.json` пишут два процесса (Hub и CLI), каждое изменение — под межпроцессной блокировкой с
- *   перечитыванием файла; оперативное состояние пишет только Hub, и часто (каждое письмо в
- *   очереди, каждый ответ человека) — гонять его через блокировку и чужие перечитывания незачем;
- * - оно в разы больше (до тысяч связей сообщений) и содержит переписку (текст писем в очереди):
- *   у него срок жизни и пределы, а у `hub.json` — нет; держать токены и переписку в одном файле
- *   хуже и для прав, и для резервных копий;
- * - повреждённый `hub.json` — остановка Hub (там токены и проекты), а повреждённое оперативное
- *   состояние можно отложить в сторону и продолжить с пустым — разные политики, разные файлы.
+ * Where it lives. A separate file next to `hub.json` (`hub.runtime.json`), not a field in it:
+ * - two processes write `hub.json` (Hub and CLI), each change under an inter-process lock with a
+ *   reread of the file; only the Hub writes operational state, and often (every queued message,
+ *   every human answer) — no need to push it through the lock and others' rereads;
+ * - it is many times bigger (up to thousands of message links) and holds messages (queued text):
+ *   it has lifetimes and limits, `hub.json` has none; keeping tokens and messages in one file is
+ *   worse for permissions and backups too;
+ * - a damaged `hub.json` stops the Hub (it holds tokens and projects), while damaged operational
+ *   state can be set aside and started empty — different policies, different files.
  *
- * Когда пишется. Связи сообщений и тредов меняются часто — их запись объединяется во времени
- * (`saveSoon`, раз в пару секунд). Почта агенту, вопросы, разрешения и решения человека — сразу
- * (`saveNow`, синхронно, до ответа Discord и до подтверждения агенту). При корректной остановке
- * (`Hub.stop()` → `stopSaving`) всё сбрасывается на диск. Файл — атомарная запись, права 0600.
+ * When it's written. Message and thread links change often, so their writes are batched in time
+ * (`saveSoon`, every couple of seconds). Agent mail, questions, permissions and human decisions are
+ * written at once (`saveNow`, synchronous, before answering Discord and acknowledging the agent).
+ * A clean stop (`Hub.stop()` → `stopSaving`) flushes all. Atomic file write, mode 0600.
  *
- * Сколько хранится. У каждой карты — срок жизни и предел числа записей (константы ниже): связи
- * сообщений без текста — 30 дней, карточки и закрытые карточки — 14 дней, письма в очереди — 7 дней
- * и не больше 100 на агента. Доставленное и отвеченное удаляется сразу.
+ * How long it's kept. Each map has a lifetime and a max entry count (constants below): message
+ * links without text 30 days, cards and closed cards 14 days, queued messages 7 days and at most
+ * 100 per agent. Delivered and answered ones are removed at once.
  */
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
@@ -41,21 +41,21 @@ import { agentDeclSchema } from './wire.js';
 import { keepCorruptCopy, writeAtomic } from './state-file.js';
 
 const DAY = 24 * 60 * 60_000;
-/** Связи сообщений и тредов: только id и имена, без текста. */
+/** Links of messages and threads: ids and names only, no text. */
 const LINK_TTL = 30 * DAY;
 const LINK_MAX = 5000;
-/** Карточки, ждущие решения человека: вопросы, разрешения, приёмка, предложения задач. */
+/** Cards awaiting a human decision: questions, permissions, review, goal proposals. */
 export const CARD_TTL_DAYS = 14;
 const CARD_TTL = CARD_TTL_DAYS * DAY;
 const CARD_MAX = 500;
-/** Закрытые карточки: причина для того, кто нажмёт позже. */
+/** Closed cards: the reason, for whoever clicks later. */
 const CLOSED_MAX = 2000;
-/** Письма в очереди (в них текст переписки): не дольше недели. */
+/** Queued messages (they hold message text): no longer than a week. */
 const MAIL_TTL = 7 * DAY;
-/** Отложенная запись связей. */
+/** Deferred write of links. */
 const SAVE_DELAY_MS = 2_000;
 
-/** Карта с пределом числа записей и сроком жизни: старые записи вытесняются и истекают. */
+/** Map with a max entry count and lifetime: old entries are evicted and expire. */
 export class TimedMap<V> {
   private readonly map = new Map<string, { value: V; at: number }>();
 
@@ -96,7 +96,7 @@ export class TimedMap<V> {
     return this.map.delete(key);
   }
 
-  /** Живые записи: ключ, значение, когда записано. */
+  /** Live entries: key, value, when written. */
   entries(now = Date.now()): Array<[string, V, number]> {
     const out: Array<[string, V, number]> = [];
     for (const [key, entry] of this.map)
@@ -104,18 +104,18 @@ export class TimedMap<V> {
     return out;
   }
 
-  /** Убрать истёкшие. */
+  /** Remove expired ones. */
   prune(now = Date.now()): void {
     for (const [key, entry] of this.map) if (now - entry.at > this.ttlMs) this.map.delete(key);
   }
 }
 
-/** Файл оперативного состояния рядом с файлом Hub: `hub.json` → `hub.runtime.json`. */
+/** Operational state file next to the Hub file: `hub.json` → `hub.runtime.json`. */
 export function runtimeFile(stateFile: string): string {
   return `${stateFile.replace(/\.json$/, '')}.runtime.json`;
 }
 
-/** Пустое состояние в памяти; `file` — куда его сохранять. */
+/** Empty state in memory; `file` is where to save it. */
 export function createVolatile(file: string): Volatile {
   return {
     messageAgent: new TimedMap<AgentRef>(LINK_MAX, LINK_TTL),
@@ -131,7 +131,7 @@ export function createVolatile(file: string): Volatile {
   };
 }
 
-// ── доступ к состоянию ──────────────────────────────────────────────────────
+// ── state access ────────────────────────────────────────────────────────────
 
 export function rememberMessageAgent(ctx: HubCtx, id: string, ref: AgentRef): void {
   ctx.mem.messageAgent.set(id, ref);
@@ -214,7 +214,7 @@ export function forgetPermission(ctx: HubCtx, key: string): void {
   ctx.mem.permissions.delete(key);
   saveNow(ctx);
 }
-/** Карточку закрыли: запомнить почему (нажмут позже — объясним). */
+/** A card was closed: remember why (someone clicks later and we explain). */
 export function rememberClosed(ctx: HubCtx, key: string, closed: ClosedCard): void {
   ctx.mem.closed.set(key, closed);
   saveNow(ctx);
@@ -224,15 +224,15 @@ export function closedOf(ctx: HubCtx, key: string): ClosedCard | undefined {
 }
 
 /**
- * Изменилось состояние агента, которое переживает рестарт: реплика, ждущая ответа, приёмка,
- * карточка «ждёт ответа», состав агентов. `now` — решение человека или карточка: сразу на диск.
+ * Agent state that survives a restart changed: a remark awaiting an answer, review, the "waiting
+ * for an answer" card, the set of agents. `now`: a human decision or card — to disk at once.
  */
 export function agentChanged(ctx: HubCtx, now = false): void {
   if (now) saveNow(ctx);
   else saveSoon(ctx);
 }
 
-/** Ящик почты агента: каждое изменение — сразу на диск, выброшенное — в журнал. */
+/** Agent mailbox: every change goes to disk at once, discards go to the log. */
 export function newOutbox(
   ctx: HubCtx,
   project: string,
@@ -249,7 +249,7 @@ export function newOutbox(
   );
 }
 
-// ── запись на диск ──────────────────────────────────────────────────────────
+// ── writing to disk ─────────────────────────────────────────────────────────
 
 const RUNTIME_VERSION = 1;
 
@@ -338,7 +338,7 @@ function snapshot(ctx: HubCtx, now: number): string {
   return `${JSON.stringify({ v: RUNTIME_VERSION, agents, maps, hostAlerts })}\n`;
 }
 
-/** Записать сейчас (синхронно): почта, вопросы, решения человека. */
+/** Write now (synchronous): mail, questions, human decisions. */
 export function saveNow(ctx: HubCtx): void {
   const saver = ctx.mem.saver;
   if (saver.stopped) return;
@@ -354,7 +354,7 @@ export function saveNow(ctx: HubCtx): void {
   }
 }
 
-/** Записать вскоре: частые изменения (связи сообщений) объединяются в одну запись. */
+/** Write soon: frequent changes (message links) are merged into one write. */
 export function saveSoon(ctx: HubCtx): void {
   const saver = ctx.mem.saver;
   if (saver.stopped || saver.timer) return;
@@ -366,8 +366,8 @@ export function saveSoon(ctx: HubCtx): void {
 }
 
 /**
- * Больше не писать. `flush` — сначала сбросить всё на диск (корректная остановка); без него —
- * как при падении процесса: на диске остаётся то, что успели записать.
+ * Stop writing. `flush`: first put everything on disk (clean stop); without it, as if the
+ * process crashed: only what was already written stays on disk.
  */
 export function stopSaving(ctx: HubCtx, flush: boolean): void {
   if (flush) saveNow(ctx);
@@ -376,7 +376,7 @@ export function stopSaving(ctx: HubCtx, flush: boolean): void {
   ctx.mem.saver.stopped = true;
 }
 
-// ── чтение после рестарта ───────────────────────────────────────────────────
+// ── reading after a restart ─────────────────────────────────────────────────
 
 const refShape = {
   project: z.string(),
@@ -499,7 +499,7 @@ const hostAlertSchema = z.tuple([
   }),
 ]);
 
-/** Прочитать файл. Нет — пусто; повреждён — копию в сторону, громко в журнал, продолжаем с пустым. */
+/** Read the file. Missing: empty; damaged: copy aside, log loudly, continue with empty. */
 function readRuntime(ctx: HubCtx): z.infer<typeof runtimeSchema> | undefined {
   const file = ctx.mem.saver.file;
   let raw: string;
@@ -524,10 +524,10 @@ function readRuntime(ctx: HubCtx): z.infer<typeof runtimeSchema> | undefined {
 }
 
 /**
- * Поднять состояние после рестарта. Агенты возвращаются в проекты выключенными (подключатся —
- * получат почту); агенты проектов, которых больше нет, отбрасываются. Испорченные записи
- * пропускаются по одной (в журнал), а не валят всё.
- * Возвращает восстановленных агентов по проектам — им, как любым отключившимся, нужен
+ * Restore state after a restart. Agents return to projects switched off (they connect and get
+ * their mail); agents of projects that no longer exist are dropped. Broken entries are skipped one
+ * by one (with a log line) instead of failing everything.
+ * Returns restored agents by project: like any disconnected ones, they need
  * `forgetLater`.
  */
 export function restoreVolatile(ctx: HubCtx): Map<Project, string[]> {

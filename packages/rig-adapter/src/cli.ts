@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * dis-hive-rig — адаптер OpenRig для Hub.
- *   dis-hive-rig --rig <имя> [--hub ws://127.0.0.1:8790] [--dry-run]
- * Токен — из переменной окружения DISHIVE_TOKEN. Места рига объявляются агентами проекта;
- * риг не поднимается, не гасится и не меняется — только `rig send` в места.
+ * dis-hive-rig: the OpenRig adapter for Hub.
+ *   dis-hive-rig --rig <name> [--hub ws://127.0.0.1:8790] [--dry-run]
+ * The token comes from DISHIVE_TOKEN. Rig seats are announced as project agents; the rig is not
+ * brought up, shut down or changed, only `rig send` into seats.
  */
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
@@ -69,9 +69,9 @@ function sendToHub(message: ClientMessage): void {
   else log(`hub unavailable, lost: ${message.t}`);
 }
 
-/** Язык сервера: Hub сообщает при подключении и при смене. */
+/** Server language: Hub reports it on connect and on change. */
 let serverLanguage: Language | undefined;
-/** Hub подтверждает квитанции: письма подтверждаем, повтор после обрыва отсеиваем. */
+/** Hub confirms acks: we acknowledge messages and drop repeats after a disconnect. */
 let hubReceipts = false;
 const receipts = new Receipts();
 
@@ -96,7 +96,7 @@ const adapter = new RigAdapter({
 if (dryRun) log('dry-run: rig send is not called');
 setInterval(() => void adapter.tick(), tickMs);
 
-// Офис: статус мест раз в 5 с (Hub шлёт дальше только изменения).
+// Office: seat statuses every 5 s (Hub forwards only the changes).
 let statusBusy = false;
 setInterval(() => {
   if (statusBusy || socket?.readyState !== WebSocket.OPEN) return;
@@ -195,7 +195,8 @@ async function connect(): Promise<void> {
     } catch {
       return;
     }
-    // Письмо принято в очередь адаптера — подтвердить; повтор после обрыва не ставить второй раз.
+    // Message accepted into the adapter queue: acknowledge; a repeat after a drop is not queued
+    // again.
     const receipt = receiptId(msg);
     if (receipt) {
       if (hubReceipts) sendToHub({ t: 'got', agent: receipt.agent, ids: [receipt.id] });
@@ -203,7 +204,7 @@ async function connect(): Promise<void> {
     }
     switch (msg.t) {
       case 'welcome':
-        log(`подключено к проекту ${msg.project}, агентов: ${msg.agents.length}`);
+        log(`connected to project ${msg.project}, agents: ${msg.agents.length}`);
         serverLanguage = welcomeLanguage(msg.lang);
         hubReceipts = msg.features?.includes(FEATURE_RECEIPTS) ?? false;
         break;
@@ -245,7 +246,7 @@ async function connect(): Promise<void> {
   ws.on('error', (error) => log(`ws: ${error.message}`));
   ws.on('close', () => {
     if (pinger) clearInterval(pinger);
-    log(`соединение закрыто, повтор через ${backoff / 1000} с`);
+    log(`connection closed, retrying in ${backoff / 1000} s`);
     setTimeout(() => void connect(), backoff);
     backoff = Math.min(backoff * 2, 30_000);
   });

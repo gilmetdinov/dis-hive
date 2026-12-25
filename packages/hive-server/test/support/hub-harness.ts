@@ -26,7 +26,7 @@ export const STRANGER = 'u-stranger';
 
 type Wire = Record<string, unknown> & { t: string };
 
-/** Подключение «плагина» к настоящему сокету Hub: что пришло — в `inbox`. */
+/** A "plugin" connection to the real Hub socket: what arrived is in `inbox`. */
 export class Peer {
   readonly inbox: Wire[] = [];
   closed?: { code: number };
@@ -51,7 +51,7 @@ export class Peer {
     this.ws.send(JSON.stringify(message));
   }
 
-  /** Дождаться сообщения (и забрать его из очереди). */
+  /** Wait for a message (and take it from the queue). */
   async take(match: (m: Wire) => boolean): Promise<Wire> {
     let found: Wire | undefined;
     await vi.waitFor(
@@ -85,7 +85,7 @@ export interface Harness {
   port: number;
   events: Array<{ event: string; data?: Record<string, unknown> }>;
   channels: Record<'work' | 'office' | 'decisions' | 'docs' | 'journal' | 'limits', FakeChannel>;
-  /** Участники сервера: владелец, оператор проекта, посторонний. */
+  /** Server members: the owner, a project operator, a stranger. */
   members: { owner: FakeMember; operator: FakeMember; stranger: FakeMember };
   tokens: { owner: string; operator: string };
   peers: Peer[];
@@ -104,13 +104,13 @@ export interface Harness {
     channel?: FakeChannel,
   ): FakeInteraction;
   human(userId: string, channel: FakeChannel, content: string): FakeMessage;
-  /** Все сообщения канала и его тредов (кроме отправленных до вызова — их тоже видно). */
+  /** All messages of a channel and its threads (those sent before the call are visible too). */
   texts(channel: FakeChannel): string[];
   state(): string;
   /**
-   * Перезапуск Hub на том же каталоге данных и том же «Discord»: старый останавливается (`stop()`)
-   * или падает (`crash` — без сброса на диск и без корректного закрытия), новый поднимается.
-   * Подключения агентов рвутся — тесты подключаются заново (`connect`).
+   * Restart Hub on the same data directory and the same "Discord": the old one stops (`stop()`)
+   * or crashes (`crash`: no disk flush, no clean shutdown), a new one comes up.
+   * Agent connections drop: tests reconnect (`connect`).
    */
   restart(options?: { crash?: boolean }): Promise<void>;
   stop(): Promise<void>;
@@ -118,20 +118,20 @@ export interface Harness {
 
 export interface HarnessOptions {
   language?: Language;
-  /** Пределы соединений Hub (по умолчанию — боевые). */
+  /** Hub connection limits (production ones by default). */
   limits?: Partial<WsLimits>;
-  /** Паузы повторов запуска (по умолчанию боевые: секунды). */
+  /** Startup retry delays (production ones by default: seconds). */
   retry?: { baseMs?: number; maxMs?: number; jitter?: number };
-  /** Свой клиент Discord (проверки запуска: отказы входа и готовности). */
+  /** A custom Discord client (startup checks: login and ready failures). */
   makeClient?: (guild: FakeGuild) => FakeClient;
 }
 
-/** Hub на поддельном Discord и настоящем локальном WebSocket (порт 0), данные — во временном каталоге. */
+/** Hub on a fake Discord and a real local WebSocket (port 0), data in a temporary directory. */
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'dis-hive-smoke-'));
   const stateFile = join(dir, 'state.json');
   const store = new Store(stateFile);
-  // Язык фиксируем до запуска (иначе проекты из аргументов сделали бы установку русской).
+  // Pin the language before start (else projects from arguments would make the install Russian).
   store.setLanguage(options.language ?? 'ru');
   const names = messages(options.language ?? 'ru').channels;
 
@@ -268,7 +268,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     async restart(restartOptions = {}) {
       const old = harness.hub;
       if (restartOptions.crash) {
-        // Процесс умер: ничего не сброшено на диск, сокеты оборваны, остановки не было.
+        // The process died: nothing flushed to disk, sockets cut off, there was no stop.
         const inside = old as unknown as { ctx: HubCtx; wss?: WebSocketServer };
         stopSaving(inside.ctx, false);
         for (const ws of inside.wss?.clients ?? []) ws.terminate();
@@ -299,7 +299,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   return harness;
 }
 
-/** Последнее сообщение канала (или треда), в котором есть кнопка с таким префиксом. */
+/** The last message of a channel (or thread) that has a button with this prefix. */
 export function cardWith(channel: FakeChannel, prefix: string): FakeMessage {
   const found = [...channel.sent]
     .reverse()

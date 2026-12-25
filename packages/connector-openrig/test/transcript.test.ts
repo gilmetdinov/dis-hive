@@ -25,8 +25,8 @@ function clockAt(start = 0): { now: () => number; advance: (ms: number) => void 
   };
 }
 
-describe('TranscriptTail: обычный ход (F9)', () => {
-  it('собирает реплику человека и финальный текст по turn_duration', () => {
+describe('TranscriptTail: ordinary turn', () => {
+  it("collects the person's message and the final text by turn_duration", () => {
     const tail = new TranscriptTail(fixture('normal.jsonl'));
     const result = tail.poll();
     expect(result.inputs).toEqual(['Привет, почини лимитер']);
@@ -35,13 +35,13 @@ describe('TranscriptTail: обычный ход (F9)', () => {
     ]);
   });
 
-  it('повторный poll не повторяет уже прочитанное', () => {
+  it('a second poll does not repeat what was read', () => {
     const tail = new TranscriptTail(fixture('normal.jsonl'));
     tail.poll();
     expect(tail.poll()).toEqual({ inputs: [], turns: [] });
   });
 
-  it('seekEnd пропускает старое и читает только новое', () => {
+  it('seekEnd skips old content and reads only new', () => {
     const path = tempCopy('normal.jsonl');
     const tail = new TranscriptTail(path);
     tail.seekEnd();
@@ -58,8 +58,8 @@ describe('TranscriptTail: обычный ход (F9)', () => {
   });
 });
 
-describe('TranscriptTail: ход с инструментами', () => {
-  it('нарратив до tool_use уходит в interim, ответ — в final', () => {
+describe('TranscriptTail: turn with tools', () => {
+  it('narration before tool_use goes to interim, the answer to final', () => {
     const tail = new TranscriptTail(fixture('tools.jsonl'));
     const [turn] = tail.poll().turns;
     expect(turn).toEqual({
@@ -71,8 +71,8 @@ describe('TranscriptTail: ход с инструментами', () => {
   });
 });
 
-describe('TranscriptTail: впитанное сообщение queued_command', () => {
-  it('промпт из attachment попадает во входы', () => {
+describe('TranscriptTail: queued_command message taken in', () => {
+  it('the prompt from the attachment lands in inputs', () => {
     const tail = new TranscriptTail(fixture('queued.jsonl'));
     const result = tail.poll();
     expect(result.inputs).toEqual(['добавь тест на таймаут']);
@@ -80,8 +80,8 @@ describe('TranscriptTail: впитанное сообщение queued_command',
   });
 });
 
-describe('TranscriptTail: таймаут после end_turn (8 с)', () => {
-  it('без turn_duration ход закрывается по таймауту', () => {
+describe('TranscriptTail: timeout after end_turn (8 s)', () => {
+  it('without turn_duration the turn closes on timeout', () => {
     const clock = clockAt(1000);
     const tail = new TranscriptTail(fixture('no-turn-duration.jsonl'), {
       now: clock.now,
@@ -97,7 +97,7 @@ describe('TranscriptTail: таймаут после end_turn (8 с)', () => {
     expect(second.turns).toEqual([{ final: 'Готово', interim: '', tools: 0, interrupted: false }]);
   });
 
-  it('до истечения таймаута ход не закрывается', () => {
+  it('the turn does not close before the timeout', () => {
     const clock = clockAt(1000);
     const tail = new TranscriptTail(fixture('no-turn-duration.jsonl'), {
       now: clock.now,
@@ -109,8 +109,8 @@ describe('TranscriptTail: таймаут после end_turn (8 с)', () => {
   });
 });
 
-describe('TranscriptTail: обрезанная последняя строка', () => {
-  it('неполная строка не съедается: после дописывания ход читается', () => {
+describe('TranscriptTail: truncated last line', () => {
+  it('an incomplete line is not consumed: once completed, the turn is read', () => {
     const path = tempCopy('truncated.jsonl');
     const tail = new TranscriptTail(path);
     const first = tail.poll();
@@ -127,8 +127,8 @@ describe('TranscriptTail: обрезанная последняя строка',
   });
 });
 
-describe('TranscriptTail: переключение транскрипта', () => {
-  it('новый путь читается с начала', () => {
+describe('TranscriptTail: transcript switch', () => {
+  it('a new path is read from the start', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dis-hive-switch-'));
     const firstPath = join(dir, 'first.jsonl');
     writeFileSync(
@@ -151,8 +151,8 @@ describe('TranscriptTail: переключение транскрипта', () =
   });
 });
 
-describe('cleanTui (порт из Telegram-бота)', () => {
-  it('снимает ANSI, рамки и подсказки клавиш', () => {
+describe('cleanTui', () => {
+  it('strips ANSI, frames and key hints', () => {
     const raw = [
       '\x1b[32mответ агента\x1b[0m',
       '─────',
@@ -165,17 +165,17 @@ describe('cleanTui (порт из Telegram-бота)', () => {
     expect(cleanTui(raw)).toEqual(['ответ агента']);
   });
 
-  it('сохраняет содержательные строки и режет хвостовые пробелы', () => {
+  it('keeps meaningful lines and trims trailing spaces', () => {
     expect(cleanTui('строка   \nвторая\n\n')).toEqual(['строка', 'вторая']);
   });
 
-  it('убирает строку-приглашение ❯', () => {
+  it('removes the ❯ prompt line', () => {
     expect(cleanTui('❯\nготово')).toEqual(['готово']);
   });
 });
 
-describe('TranscriptTail: прерванный ход', () => {
-  it('закрывает ход с пометкой interrupted, текста пометки в нём нет', () => {
+describe('TranscriptTail: interrupted turn', () => {
+  it('closes the turn marked interrupted, without the marker text', () => {
     const path = join(mkdtempSync(join(tmpdir(), 'tail-')), 'run.jsonl');
     writeFileSync(
       path,

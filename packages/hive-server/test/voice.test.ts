@@ -13,15 +13,15 @@ import {
   wav,
 } from '../src/voice';
 
-describe('голос', () => {
-  it('голос агента стабилен и из набора Silero', () => {
+describe('voice', () => {
+  it('an agent voice is stable and from the Silero set', () => {
     expect(speakerFor('lead', 'ru')).toBe(speakerFor('lead', 'ru'));
     expect(['aidar', 'eugene', 'baya', 'kseniya', 'xenia']).toContain(
       speakerFor('level-design', 'ru'),
     );
   });
 
-  it('английский голос — из английских, русский никогда не читает английский', () => {
+  it('an English voice comes from the English ones; a Russian one never reads English', () => {
     for (const name of ['lead', 'level-design', 'combat-2', 'ui']) {
       expect(speakerFor(name, 'en')).toMatch(/^en_\d+$/);
       expect(speakerFor(name, 'ru')).not.toMatch(/^en_/);
@@ -29,7 +29,7 @@ describe('голос', () => {
     expect(ANNOUNCER.en).toMatch(/^en_\d+$/);
   });
 
-  it('какие языки умеет озвучивать сервер: новый — по списку, старый — только русский, молчит — не знаем', async () => {
+  it('which languages the server speaks: new one by list, old one only Russian, silent: unknown', async () => {
     const reply = (body: unknown, ok = true) =>
       vi.fn().mockResolvedValue({ ok, json: () => Promise.resolve(body) });
     vi.stubGlobal('fetch', reply({ ok: true, languages: { ru: 'x.pt', en: 'y.pt' } }));
@@ -43,7 +43,7 @@ describe('голос', () => {
     vi.unstubAllGlobals();
   });
 
-  it('шум и галлюцинации Whisper отсекаются', () => {
+  it('Whisper noise and hallucinations are filtered out', () => {
     expect(isNoise(' ')).toBe(true);
     expect(isNoise('Продолжение следует...')).toBe(true);
     expect(isNoise('[музыка]')).toBe(true);
@@ -52,7 +52,7 @@ describe('голос', () => {
     expect(isNoise('start a graphics department')).toBe(false);
   });
 
-  it('48 кГц стерео → 16 кГц моно и обратно в стерео', () => {
+  it('48 kHz stereo → 16 kHz mono and back to stereo', () => {
     const stereo = Buffer.alloc(48 * 4 * 3);
     for (let i = 0; i < stereo.length / 4; i += 1) {
       stereo.writeInt16LE(1000, i * 4);
@@ -64,7 +64,7 @@ describe('голос', () => {
     expect(monoToStereo(mono).length).toBe(mono.length * 2);
   });
 
-  it('WAV-заголовок', () => {
+  it('WAV header', () => {
     const file = wav(Buffer.alloc(320), 16_000, 1);
     expect(file.subarray(0, 4).toString()).toBe('RIFF');
     expect(file.readUInt32LE(24)).toBe(16_000);
@@ -72,8 +72,8 @@ describe('голос', () => {
   });
 });
 
-describe('галлюцинации и энергия', () => {
-  it('срезает «Спасибо.» в хвосте реальной фразы', () => {
+describe('hallucinations and energy', () => {
+  it('cuts "Спасибо." from the tail of a real phrase', () => {
     expect(cleanTranscript('Заведи отдел графики. Спасибо.', 2)).toBe('Заведи отдел графики.');
     expect(cleanTranscript('Как дела у левел-дизайна? Спасибо за внимание!', 2)).toBe(
       'Как дела у левел-дизайна?',
@@ -81,12 +81,12 @@ describe('галлюцинации и энергия', () => {
     expect(cleanTranscript('Скажи спасибо команде', 2)).toBe('Скажи спасибо команде');
   });
 
-  it('одиночное «спасибо» без речи — шум, с речью — реплика', () => {
+  it('a lone "спасибо" without speech is noise, with speech it is an utterance', () => {
     expect(cleanTranscript('Спасибо.', 0.4)).toBe('');
     expect(cleanTranscript('Спасибо!', 1.2)).toBe('Спасибо!');
   });
 
-  it('тишина без речи, громкий сигнал — речь', () => {
+  it('silence is not speech, a loud signal is', () => {
     const quiet = Buffer.alloc(48_000 * 4);
     expect(voicedSeconds(quiet)).toBe(0);
     const loud = Buffer.alloc(48_000 * 4);
@@ -95,8 +95,8 @@ describe('галлюцинации и энергия', () => {
   });
 });
 
-describe('словарь Whisper', () => {
-  it('имена агентов без суффикса рига, через пробел', () => {
+describe('Whisper vocabulary', () => {
+  it('agent names without the rig suffix, space-separated', () => {
     const agents = ['lead', 'level-design', 'orch-lead.tl'];
     for (const language of ['ru', 'en'] as const) {
       const v = voiceVocabulary('demo-game', agents, messages(language));

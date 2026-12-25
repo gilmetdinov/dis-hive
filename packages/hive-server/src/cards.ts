@@ -1,21 +1,21 @@
 import { clipMiddle } from './terminal.js';
 
 /**
- * Карточки «ждёт ответа»: текст для Discord и решение, что делать с карточкой при новом
- * снимке экрана. Чистые функции — Hub только исполняет.
+ * "Waiting for a reply" cards: text for Discord and the decision on what to do with a card on a new
+ * screen snapshot. Pure functions: Hub only executes.
  */
 
-/** Сколько вопрос может отсутствовать, прежде чем карточку закроют (мигание экрана не в счёт). */
+/** How long a question may be absent before the card is closed (screen flicker doesn't count). */
 export const CARD_GRACE_MS = 10_000;
 
-/** Предел сообщения в Discord — 2000; запас под вложенные упоминания и правку. */
+/** A Discord message is limited to 2000; headroom for nested mentions and edits. */
 const CARD_MAX = 1900;
 const ZERO_WIDTH = '​';
 
 /**
- * Заголовок и текст запроса. Запрос — в блоке кода: разметка Discord (`*`, `_`, `>`, `@`) его не
- * портит. Три обратные кавычки подряд внутри команды закрыли бы блок — разбиваем их невидимым
- * пробелом. Не влезает — режем середину (начало, конец и вопрос остаются) с пометкой.
+ * Request title and text. The request goes in a code block so Discord markup (`*`, `_`, `>`, `@`)
+ * does not mangle it. Three backticks in a row inside a command would close the block: we break
+ * them with an invisible space. If too long, cut the middle (start, end, question stay), noted.
  */
 export function cardText(
   head: string,
@@ -31,24 +31,24 @@ export function cardText(
 
 export interface CardShown {
   kind: 'waiting' | 'error';
-  /** Ключ вопроса (`dialogKey`), на который выпущена карточка. */
+  /** Key of the question (`dialogKey`) the card was issued for. */
   key: string;
-  /** Когда вопрос пропал с экрана; пусто — вопрос на месте. */
+  /** When the question vanished from the screen; empty means it is still there. */
   goneAt?: number;
-  /** Человек уже ответил кнопкой: вопрос пропал — карточку закрываем сразу, без паузы. */
+  /** The human already answered by button: once the question vanishes, close the card at once. */
   done?: boolean;
 }
 
 export type CardWanted = Pick<CardShown, 'kind' | 'key'>;
 
 /**
- * Что делать с карточкой:
- * - `raise` — карточки нет, а вопрос есть;
- * - `keep` — тот же вопрос (в том числе вернулся после мигания): ничего не трогаем;
- * - `replace` — вопрос другой: старую закрыть, новую поднять;
- * - `fade` — вопрос пропал: подождать, не мигание ли это;
- * - `close` — вопрос не возвращался дольше паузы (или человек уже ответил): «продолжил работу»;
- * - `none` — ни карточки, ни вопроса.
+ * What to do with the card:
+ * - `raise`: no card, but there is a question;
+ * - `keep`: same question (including one back after a flicker): touch nothing;
+ * - `replace`: a different question: close the old card, raise a new one;
+ * - `fade`: the question vanished: wait to see whether it is a flicker;
+ * - `close`: not back within the pause (or the human already answered): "resumed work";
+ * - `none`: neither card nor question.
  */
 export function cardStep(
   shown: CardShown | undefined,

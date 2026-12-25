@@ -1,37 +1,37 @@
 /**
- * Шаблон Discord-сервера как данные (spec 8.1, 8.5, 9.1, 10.1).
- * Здесь нет обращений к Discord API: только декларация. `planGuild` превращает
- * шаблон в конкретный план для проектов, `diffPlan` делает применение идемпотентным.
+ * The Discord server template as data.
+ * No Discord API calls here: declaration only. `planGuild` turns the template into a concrete
+ * plan for projects, `diffPlan` makes applying it idempotent.
  *
- * Важно про модель прав Discord: у `@everyone` на уровне сервера по умолчанию есть
- * `SendMessages`, `Speak`, `MentionEveryone` и т.п. Поэтому закрытые каналы явно
- * запрещают их `@everyone`, а роли получают только то, что разрешено матрицей 9.1.
+ * Note on Discord's permission model: `@everyone` by default has `SendMessages`, `Speak`,
+ * `MentionEveryone` etc. at server level. So closed channels explicitly deny them to
+ * `@everyone`, and roles get only what the permission matrix allows.
  */
 
-/** Доступ роли к каналу: `true` — allow, `false` — deny, отсутствие — наследовать. */
+/** Role access to a channel: `true`: allow, `false`: deny, absent: inherit. */
 export interface ChannelAccess {
   view?: boolean;
   history?: boolean;
   send?: boolean;
   connect?: boolean;
   speak?: boolean;
-  /** `@everyone`/`@here` и упоминание неупоминаемых ролей. Только для deny. */
+  /** `@everyone`/`@here` and mentioning non-mentionable roles. Deny only. */
   mentionEveryone?: boolean;
-  /** Писать в треды и создавать публичные треды (ответы агентов — в тредах, 8.4). */
+  /** Write in threads and create public threads (agents reply in threads). */
   threads?: boolean;
 }
 
 export interface RoleTemplate {
-  /** `{proj}` подставляется идентификатором проекта. */
+  /** `{proj}` is replaced by the project id. */
   name: string;
-  /** Права уровня сервера: доступ к каналам выдаётся overwrites, не здесь. */
+  /** Server-level permissions: channel access is granted by overwrites, not here. */
   permissions: string[];
 }
 
-/** Логический канал продукта: язык сервера меняет его имя, но не суть и права. */
+/** A logical product channel: the server language changes its name, not its nature or rights. */
 export type ChannelKey = 'work' | 'office' | 'decisions' | 'docs' | 'voice' | 'journal' | 'limits';
 
-/** Имена каналов на одном языке: словарь Hub передаёт их параметром, пакет языков не знает. */
+/** Channel names in one language: the Hub dictionary passes them in; the package knows none. */
 export type ChannelNames = Record<ChannelKey, string>;
 
 export const CHANNEL_KEYS: readonly ChannelKey[] = [
@@ -45,30 +45,30 @@ export const CHANNEL_KEYS: readonly ChannelKey[] = [
 ];
 
 export interface ChannelTemplate {
-  /** Логический канал: у него есть имя на языке сервера. У категории проекта ключа нет. */
+  /** Logical channel: it has a name in the server language. A project category has no key. */
   key?: ChannelKey;
   name: string;
   type: 'category' | 'text' | 'voice';
   parentName?: string;
   /**
-   * Ключ — имя роли; особые ключи: `@everyone` и `@bot` (собственный участник бота,
-   * применяющий код подставляет его id). Значение — доступ.
+   * Key: role name; special keys: `@everyone` and `@bot` (the bot's own member, whose id the
+   * applying code substitutes). Value: access.
    */
   access: Record<string, ChannelAccess>;
 }
 
 export interface GuildTemplate {
-  /** Роли сервера: создаются один раз, без `{proj}`. */
+  /** Server roles: created once, without `{proj}`. */
   serverRoles: RoleTemplate[];
-  /** Общие каналы сервера (`#control`, `#audit`, `#usage`): один раз на сервер. */
+  /** Shared server channels (`#control`, `#audit`, `#usage`): once per server. */
   serverChannels: ChannelTemplate[];
-  /** Роли проекта: на каждый проект. */
+  /** Project roles: for each project. */
   projectRoles: RoleTemplate[];
-  /** Категория и каналы проекта: на каждый проект. */
+  /** Project category and channels: for each project. */
   projectChannels: ChannelTemplate[];
 }
 
-/** Старые имена (до упрощения): `<proj>-work` и т.д. — для переезда существующих серверов. */
+/** Old names (before simplification): `<proj>-work` etc., for migrating existing servers. */
 export const LEGACY_CHANNEL_NAMES = {
   work: '{proj}-work',
   office: '{proj}-office',
@@ -79,12 +79,12 @@ export const LEGACY_CHANNEL_NAMES = {
   limits: 'usage',
 } as const;
 
-/** Ключ канала: «категория/имя» или просто имя для каналов вне категории. */
+/** Channel key: "category/name", or just the name for channels outside a category. */
 export function channelKey(channel: { name: string; parentName?: string | undefined }): string {
   return channel.parentName ? `${channel.parentName}/${channel.name}` : channel.name;
 }
 
-/** Особые ключи overwrites. */
+/** Special overwrite keys. */
 export const EVERYONE = '@everyone';
 export const BOT = '@bot';
 
@@ -93,49 +93,49 @@ const readerSend: ChannelAccess = { view: true, history: true, send: true, threa
 const silentVoice: ChannelAccess = { view: true, connect: true };
 const speaking: ChannelAccess = { view: true, connect: true, speak: true };
 
-/** Закрытый текстовый канал: `@everyone` не видит, не пишет и не зовёт всех. */
+/** Closed text channel: `@everyone` cannot see, write or ping everyone. */
 const everyoneText: ChannelAccess = {
   view: false,
   send: false,
   mentionEveryone: false,
   threads: false,
 };
-/** Закрытый голосовой канал: `@everyone` не видит, не подключается и не говорит. */
+/** Closed voice channel: `@everyone` cannot see, connect or speak. */
 const everyoneVoice: ChannelAccess = { view: false, connect: false, speak: false, send: false };
 
-/** Бот должен видеть закрытые каналы, которые сам создаёт, иначе потеряет к ним доступ. */
+/** The bot must see the closed channels it creates itself, or it loses access to them. */
 const botText: ChannelAccess = { view: true, history: true, send: true, threads: true };
 const botVoice: ChannelAccess = { view: true, connect: true, speak: true };
 
 /**
- * Роли проекта по матрице 9.1. Источник истины для управления — список разрешений
- * приложения (9.1), роли нужны для видимости и удобства.
+ * Project roles per the permission matrix. The source of truth for control is the app's
+ * permission list; roles are for visibility and convenience.
  *
- * Роли департаментов (вариант A, 8.4) создаются из конфига Hub с `mentionable: true`:
- * тогда operator-text упоминает их без широкого `MentionEveryone`.
+ * Department roles are created from the Hub config with `mentionable: true`, so
+ * operator-text can mention them without the broad `MentionEveryone`.
  */
 export const projectRoles: RoleTemplate[] = [
-  // Смотрит: читает каналы проекта и слушает голос, сам не пишет и не говорит.
+  // Watches: reads project channels and listens to voice, neither writes nor speaks.
   { name: '{proj}-reader', permissions: [] },
-  // Участник: пишет в чат, говорит в голосе, запускает и ведёт своих агентов.
+  // Participant: writes in chat, speaks in voice, starts and runs their own agents.
   { name: '{proj}-operator-text', permissions: [] },
 ];
 
 /**
- * Роли прежних версий: Hub удаляет их при старте (listener/speaker/approver/operator-voice
- * никто не выдавал — их заменили reader и operator-text).
+ * Roles of earlier versions: Hub deletes them on startup (listener/speaker/approver/
+ * operator-voice were never granted; reader and operator-text replaced them).
  */
 export const obsoleteProjectRoleSuffixes = ['listener', 'speaker', 'operator-voice', 'approver'];
 export const obsoleteServerRoles = ['guest', 'hive-control', 'hive-usage'];
 
 /**
- * Роли сервера. `hive-owner` — владелец (видит `#audit`, 9.1); `hive-control` —
- * держатели `emergency_stop` хотя бы в одном проекте (панель стопа в `#control`, 9.2);
- * `hive-usage` — право `view_usage` (10.1). Выдаются приложением по списку прав.
+ * Server roles. `hive-owner` is the owner (sees `#audit`); `hive-control` holds `emergency_stop`
+ * in at least one project (stop panel in `#control`);
+ * `hive-usage` is the `view_usage` right. Granted by the app from the permission list.
  */
 export const serverRoles: RoleTemplate[] = [
   { name: 'hive-owner', permissions: [] },
-  // Все, кого пригласили в любой проект улья: видят канал «лимиты».
+  // Everyone invited to any project of the hive: they see the "limits" channel.
   { name: 'hive-member', permissions: [] },
 ];
 
@@ -157,8 +157,8 @@ const projectText = (
 });
 
 /**
- * Шаблон сервера для имён каналов одного языка. Каналы проекта лежат в категории с id проекта
- * и называются коротко — поэтому канал определяется парой «категория/имя» (`channelKey`).
+ * Server template for one language's channel names. Project channels sit in a category named by
+ * project id and have short names, so a channel is identified by "category/name" (`channelKey`).
  */
 export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
   serverRoles,
@@ -175,11 +175,11 @@ export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
       },
     },
     projectText('work', names, readerSend),
-    // Офис — доска бота: писать в него не может никто, кроме бота.
+    // Office is the bot's board: nobody but the bot can write in it.
     projectText('office', names, reader),
-    // Решения — кнопками утверждающих (8.4); писать сюда могут только операторы.
+    // Decisions are made with approvers' buttons; only operators may write here.
     projectText('decisions', names, readerSend),
-    // Документы — отчёты, сравнения, скриншоты агентов: пост бота + тред для обсуждения.
+    // Documents: agents' reports, comparisons, screenshots: a bot post + a thread for discussion.
     projectText('docs', names, readerSend),
     {
       key: 'voice',
@@ -189,7 +189,7 @@ export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
       access: {
         [EVERYONE]: everyoneVoice,
         [BOT]: botVoice,
-        // Reader явно без Speak: иначе он унаследует его от прав сервера.
+        // Reader explicitly without Speak: otherwise it inherits it from server permissions.
         '{proj}-reader': { ...silentVoice, speak: false },
         '{proj}-operator-text': speaking,
       },
@@ -197,7 +197,7 @@ export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
   ],
   serverChannels: [
     {
-      // Журнал — события всех проектов, поэтому только владельцу (9.1 «отказы видны владельцу»).
+      // Journal: events of all projects, so owner only (the owner sees refusals).
       key: 'journal',
       name: names.journal,
       type: 'text',
@@ -208,8 +208,8 @@ export const guildTemplate = (names: ChannelNames): GuildTemplate => ({
       },
     },
     {
-      // Лимиты подписок — только участникам улья (владелец и приглашённые), пишет только бот;
-      // показываются только те, кто сам разрешил.
+      // Subscription limits: only for hive members (owner and invitees), only the bot writes;
+      // only those who opted in are shown.
       key: 'limits',
       name: names.limits,
       type: 'text',

@@ -1,4 +1,4 @@
-/** Сервер Discord: готовность бота, каналы и роли проектов, миграция раскладки, смена языка, создание и удаление проектов. */
+/** Discord server: bot readiness, channels and roles, layout migration, language, projects. */
 import { ChannelType, type Guild, type TextChannel } from 'discord.js';
 import { commandDefinitions } from './commands.js';
 import {
@@ -25,7 +25,7 @@ import { recheckVoice } from './voice-session.js';
 import { KINDS, type Project } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Контексты, у которых уже заведена уборка ролей. */
+/** Contexts that already have role cleanup scheduled. */
 const sweeping = new WeakSet<HubCtx>();
 
 export async function onReady(ctx: HubCtx): Promise<void> {
@@ -33,8 +33,8 @@ export async function onReady(ctx: HubCtx): Promise<void> {
   ctx.guild = guild;
   await migrateLayout(ctx).catch((error) => ctx.log('migrate_error', { error: String(error) }));
   await tidyRoles(ctx, false).catch((error) => ctx.log('roles_error', { error: String(error) }));
-  // Роли отделов — когда агенты успели переподключиться, затем раз в час. Запуск может идти
-  // повторно (временный сбой Discord при готовности) — таймеры заводим один раз.
+  // Department roles: once agents have had time to reconnect, then hourly. Startup can run again
+  // (temporary Discord failure on ready): timers are set up only once.
   if (!sweeping.has(ctx)) {
     sweeping.add(ctx);
     const sweep = () =>
@@ -52,8 +52,8 @@ export async function onReady(ctx: HubCtx): Promise<void> {
       ctx.projects.delete(project.id);
     }
   }
-  // Права каналов — по шаблону (идемпотентно: меняется только то, что разошлось). Имена берём
-  // те, что на сервере сейчас: смена языка могла остановиться на полпути, дублей быть не должно.
+  // Channel permissions per the template (idempotent: only what differs changes). Names are those
+  // on the server now: a language switch may have stopped halfway, there must be no duplicates.
   if (ctx.client.user && ctx.projects.size > 0) {
     const existing = serverChannels(await guild.channels.fetch());
     await applyGuildPlan(ctx.client.rest, {
@@ -87,7 +87,7 @@ export async function onReady(ctx: HubCtx): Promise<void> {
     scheduleOffice(ctx, project, 0);
   }
   await guild.commands.set(commandDefinitions(ctx.t));
-  // Язык сменили, а переименование каналов не дошло до конца (лимит Discord, перезапуск): продолжаем.
+  // Language changed but channel renaming didn't finish (Discord limit, restart): continue.
   await ctx.renamer.sync().catch((error) => ctx.log('rename_error', { error: String(error) }));
   ctx.log('ready', {
     bot: ctx.client.user?.tag,
@@ -97,7 +97,7 @@ export async function onReady(ctx: HubCtx): Promise<void> {
   });
 }
 
-/** Имя канала проекта (или сервера) — на любом языке сервера или прежнее (`<id>-work`, `audit`). */
+/** Project (or server) channel name in any server language or legacy (`<id>-work`, `audit`). */
 function isChannelName(name: string, key: ChannelKey, projectId = ''): boolean {
   return (
     inAllLanguages((m) => m.channels[key]).includes(name) ||
@@ -105,7 +105,7 @@ function isChannelName(name: string, key: ChannelKey, projectId = ''): boolean {
   );
 }
 
-/** Общие каналы сервера (журнал, лимиты), как они называются сейчас, — и сами каналы. */
+/** Shared server channels (log, limits) as named now, and the channels themselves. */
 function serverChannels(all: Awaited<ReturnType<Guild['channels']['fetch']>>): Partial<
   Record<'journal' | 'limits', string>
 > & {
@@ -124,7 +124,7 @@ function serverChannels(all: Awaited<ReturnType<Guild['channels']['fetch']>>): P
   };
 }
 
-/** Имена каналов проекта на сервере сейчас: после смены языка часть ещё на прежнем языке. */
+/** Project channel names on the server now: after a switch some still use the old language. */
 export function liveNames(project: Project): Partial<ChannelNames> {
   const live: Array<[ChannelKey, { name: string } | undefined]> = [
     ['work', project.channels.work],
@@ -139,9 +139,9 @@ export function liveNames(project: Project): Partial<ChannelNames> {
 }
 
 /**
- * Каналы проекта — в категории с его id: «чат», «офис», «решения», «голос» (или chat, office …
- * на английском). Узнаём имена обоих языков и прежние (`<id>-work` …): язык могли сменить на
- * полпути, а переезд — не пройти (нет прав).
+ * Project channels live in a category with its id: chat, office, decisions, voice (localized
+ * names). We recognize both languages' names and legacy ones (`<id>-work` …): the language may
+ * have been switched halfway, and a migration may have failed (no permissions).
  */
 async function loadChannels(ctx: HubCtx, project: Project): Promise<void> {
   const all = await ctx.guild?.channels.fetch();
@@ -169,9 +169,9 @@ async function loadChannels(ctx: HubCtx, project: Project): Promise<void> {
 }
 
 /**
- * Переезд со старой раскладки (8 каналов) на простую: `<id>-work|office|decisions|voice` →
- * «чат|офис|решения|голос» (на языке сервера) в категории проекта, `audit` → «журнал». Пустые
- * `<id>-artifacts` и панели бота `control`/`usage` удаляются; если в них писали люди или агенты — остаются.
+ * Migration from the old layout (8 channels) to the simple one: `<id>-work|office|decisions|voice`
+ * → chat, office, decisions, voice (in the server language) in the project category, `audit` → log.
+ * Empty `<id>-artifacts` and the bot's `control`/`usage` panels are deleted; used ones are kept.
  */
 async function migrateLayout(ctx: HubCtx): Promise<void> {
   if (!ctx.guild) return;
@@ -208,7 +208,7 @@ async function migrateLayout(ctx: HubCtx): Promise<void> {
   }
 }
 
-/** Что нужно переименовать, чтобы имена каналов стали на языке сервера. */
+/** What to rename so channel names match the server language. */
 export function renameTargets(ctx: HubCtx): RenameTarget[] {
   const names = ctx.t.channels;
   const out: RenameTarget[] = [];
@@ -228,8 +228,8 @@ export function renameTargets(ctx: HubCtx): RenameTarget[] {
 }
 
 /**
- * Сменить язык сервера (не перезапуская Hub): новый язык — в хранилище, команды
- * перерегистрируются, каналы переименовываются, доски перерисовываются, агенты предупреждены.
+ * Change the server language (without restarting Hub): store the new one, re-register commands,
+ * rename channels, redraw boards and notify agents.
  */
 export async function changeLanguage(
   ctx: HubCtx,
@@ -239,7 +239,7 @@ export async function changeLanguage(
   ctx.store.setLanguage(language);
   ctx.lang = language;
   ctx.t = messages(language);
-  // Язык уже сменён и записан: сбой регистрации команд не должен оставить каналы и доски старыми.
+  // Language already changed and saved: a command registration failure must not leave old names.
   await ctx.guild?.commands
     .set(commandDefinitions(ctx.t))
     .catch((error) => ctx.log('commands_error', { error: String(error) }));
@@ -270,9 +270,9 @@ export async function changeLanguage(
 }
 
 /**
- * Уборка ролей dis-hive: роли прежних версий, роли удалённых проектов и (`depts`) роли
- * отделов, у которых в проекте не осталось ни агента, ни сессии. Трогаем только роли без прав
- * и не принадлежащие интеграциям — такие создаёт сам dis-hive.
+ * Cleanup of dis-hive roles: roles of old versions, of deleted projects and (`depts`) department
+ * roles with no agent or session left in the project. We only touch roles without permissions and
+ * not owned by integrations: that is what dis-hive itself creates.
  */
 export async function tidyRoles(ctx: HubCtx, depts: boolean): Promise<void> {
   if (!ctx.guild) return;
@@ -295,7 +295,7 @@ export async function tidyRoles(ctx: HubCtx, depts: boolean): Promise<void> {
     if (obsoleteServerRoles.includes(role.name)) reason = why.roleOld;
     else {
       if (!own.test(role.name)) continue;
-      // Сначала самый длинный известный проект («demo-game», а не «demo»).
+      // Longest known project first ("demo-game", not "demo").
       const project =
         [...known]
           .filter((p) => role.name.startsWith(`${p}-`))
@@ -315,7 +315,7 @@ export async function tidyRoles(ctx: HubCtx, depts: boolean): Promise<void> {
   }
 }
 
-/** Роли и каналы проекта по шаблону: имена каналов на любом языке сервера и прежние (без общих для сервера). */
+/** Project roles and channels per template: names in any language and legacy (no shared ones). */
 function projectFootprint(ctx: HubCtx, id: string): { roles: string[]; channels: string[] } {
   const sub = (name: string) => name.replaceAll('{proj}', id);
   const projectKeys = ['work', 'office', 'decisions', 'docs', 'voice'] as const;
@@ -333,8 +333,8 @@ function projectFootprint(ctx: HubCtx, id: string): { roles: string[]; channels:
 
 export async function createProject(ctx: HubCtx, id: string): Promise<string> {
   if (!ctx.guild || !ctx.client.user) throw new Error(ctx.t.language.notReady);
-  // Повторный /setup или новый проект во время смены языка: каналы, уже названные на другом
-  // языке, план берёт как есть (их переименует `ChannelRenamer`), а не заводит рядом дубли.
+  // A repeated /setup or new project during a language switch: channels already named in another
+  // language are taken as is (`ChannelRenamer` renames them) rather than duplicated.
   const live = liveChannelNames(
     await fetchGuild(ctx.client.rest, ctx.guild.id, ctx.client.user.id),
     id,
@@ -381,7 +381,7 @@ export async function deleteProject(ctx: HubCtx, id: string): Promise<string> {
   const all = await ctx.guild.channels.fetch();
   const category = all.find((c) => c?.type === ChannelType.GuildCategory && c.name === id);
   let removedChannels = 0;
-  // Сначала каналы внутри категории проекта (только с именами из шаблона), затем сама категория.
+  // First channels inside the project category (template names only), then the category itself.
   for (const channel of all.values()) {
     if (!channel || channel.id === category?.id) continue;
     if (channels.includes(channel.name) && (!category || channel.parentId === category.id)) {
@@ -408,7 +408,7 @@ export async function deleteProject(ctx: HubCtx, id: string): Promise<string> {
   return ctx.t.project.deleted(id, removedChannels, removedRoles);
 }
 
-/** Роль hive-member у всех с действующим приглашением (видят «лимиты»), у остальных — снять. */
+/** hive-member role for everyone with a valid invite (they see limits); removed from the rest. */
 export async function syncHiveMembers(ctx: HubCtx): Promise<void> {
   const guild = ctx.guild;
   if (!guild) return;

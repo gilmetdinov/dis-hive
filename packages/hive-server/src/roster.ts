@@ -1,4 +1,7 @@
-/** Состав проекта: сервисы запуска, отделы и гранты, кто чей — выборки без побочных действий (и мелкие правки состава). */
+/**
+ * Project roster: host services, departments and grants, who is whose — side-effect-free queries
+ * (and small roster edits).
+ */
 import type { OfficeRig } from './office.js';
 import { teamOf, type DeptGrant, type Goal } from './goals.js';
 import {
@@ -14,8 +17,8 @@ import type { AgentListing } from './wire.js';
 import { listing } from './delivery.js';
 
 /**
- * Имя агента по ссылке из Discord (reply на его сообщение, его тред). Имя теперь у агента другого
- * человека — ссылка не его: `undefined`.
+ * Agent name from a Discord reference (a reply to its message, its thread). If the name now belongs
+ * to another person's agent, the reference isn't theirs: `undefined`.
  */
 export function agentOf(ref: AgentRef | undefined, project: Project): string | undefined {
   if (!ref || ref.project !== project.id) return undefined;
@@ -23,7 +26,9 @@ export function agentOf(ref: AgentRef | undefined, project: Project): string | u
   return ref.owner && now && now.ownerId !== ref.owner ? undefined : ref.agent;
 }
 
-/** Выключенные агенты человека, которых можно убрать из офиса (кроме лида и мест рига). */
+/**
+ * A person's switched-off agents that can be removed from the office (except lead and rig seats).
+ */
 export function offlineOf(ctx: HubCtx, project: Project, userId: string): string[] {
   const lead = ctx.store.lead(project.id);
   const names = [...project.agents.values()]
@@ -34,7 +39,7 @@ export function offlineOf(ctx: HubCtx, project: Project, userId: string): string
   return names.filter((name) => name !== lead).sort((a, b) => a.localeCompare(b));
 }
 
-/** Совещание: все агенты автора в сети + открытые чужие. */
+/** Meeting: all of the author's online agents + others' open ones. */
 export function meetingRoute(project: Project, authorId: string) {
   const targets = [...project.agents.values()]
     .filter((a) => live(a) && a.name !== 'setup-check' && (a.ownerId === authorId || a.open))
@@ -50,7 +55,7 @@ export function goalOf(ctx: HubCtx, projectId: string, ownerId: string): Goal | 
   return ctx.store.goals(projectId).find((g) => g.ownerId === ownerId);
 }
 
-/** Бюджет задачи держит агента: задача на паузе или грант отдела исчерпан. */
+/** The goal budget holds the agent: the goal is paused or the department grant is used up. */
 export function budgetHold(ctx: HubCtx, project: Project, to: AgentEntry): string | undefined {
   const goal = goalOf(ctx, project.id, to.ownerId);
   if (!goal) return undefined;
@@ -74,8 +79,9 @@ export function agentFor(ctx: HubCtx, ref: AgentRef | undefined): AgentEntry | u
 }
 
 /**
- * Кому принадлежит ссылка карточки: агент, или почему его нет — сессия закрыта (`gone`), имя
- * занял агент другого человека (`owner`), агент перезапущен и спросившей сессии нет (`session`).
+ * Whom a card reference belongs to: the agent, or why it's gone — session closed (`gone`), name
+ * taken by another person's agent (`owner`), agent restarted and the asking session is gone
+ * (`session`).
  */
 export function checkRef(
   ctx: HubCtx,
@@ -88,7 +94,7 @@ export function checkRef(
   return { agent };
 }
 
-/** Сервис запуска человека в проекте (на его компьютере). */
+/** A person's host service in the project (on their computer). */
 export function hostFor(
   project: Project,
   userId: string,
@@ -98,7 +104,7 @@ export function hostFor(
   return undefined;
 }
 
-/** Сервис запуска, который держит сессию с этим именем. */
+/** The host service that holds the session with this name. */
 export function hostWith(
   project: Project,
   name: string,
@@ -109,7 +115,7 @@ export function hostWith(
   return undefined;
 }
 
-/** Грант отдела, где работает агент (из открытых задач). */
+/** Grant of the department the agent works in (from open goals). */
 export function grantOf(
   ctx: HubCtx,
   project: Project,
@@ -122,7 +128,7 @@ export function grantOf(
   return undefined;
 }
 
-/** Отдел агента: по гранту, иначе — как записал сервис запуска. */
+/** Agent's department: by grant, otherwise as the host service recorded it. */
 export function deptOf(
   ctx: HubCtx,
   project: Project,
@@ -138,7 +144,7 @@ export function deptOf(
   return undefined;
 }
 
-/** Отделы из нескольких сотрудников: обращение к отделу — всем сразу. */
+/** Departments with several staff: addressing the department means all of them. */
 export function teams(ctx: HubCtx, project: Project): Map<string, string[]> {
   const goals = ctx.store.goals(project.id);
   const out = new Map<string, string[]>();
@@ -146,12 +152,12 @@ export function teams(ctx: HubCtx, project: Project): Map<string, string[]> {
     const dept = deptOf(ctx, project, agent.name, goals);
     if (dept && dept !== agent.name) out.set(dept, [...(out.get(dept) ?? []), agent.name]);
   }
-  // Сотрудник с именем самого отдела (отдел вырос из одной сессии) — тоже в нём.
+  // A staff member named after the department (it grew from a single session) is in it too.
   for (const [dept, names] of out) if (project.agents.has(dept)) names.unshift(dept);
   return out;
 }
 
-/** Кто уже работает в отделе владельца: живые агенты и сессии сервиса запуска. */
+/** Who already works in the owner's department: live agents and host service sessions. */
 export function presentIn(ctx: HubCtx, project: Project, dept: string, ownerId: string): string[] {
   const goals = ctx.store.goals(project.id);
   const names = new Set<string>();
@@ -179,11 +185,14 @@ export function owns(conn: Connection, agent: string): AgentEntry {
   return entry;
 }
 
-/** Агентам — по-английски: пишут они людям на языке сервера, он сообщается отдельно. */
+/**
+ * For agents, in English: they write to people in the server language, which is reported
+ * separately.
+ */
 export const MEETING_HINT =
   '(This is a meeting: every agent of the project received this message. Answer with one short reply on behalf of your department — what is on your side; do not repeat what others say.)';
 
-/** Лид проекта: назначен в Hub или запущен сервисом запуска как лид. */
+/** Project lead: appointed in the Hub or started by the host service as lead. */
 export function isLead(ctx: HubCtx, project: Project, name: string): boolean {
   if (ctx.store.lead(project.id) === name) return true;
   for (const host of project.hosts?.values() ?? [])
@@ -191,12 +200,14 @@ export function isLead(ctx: HubCtx, project: Project, name: string): boolean {
   return false;
 }
 
-/** Кто агент в проекте для шапки письма: `lead` или его отдел. */
+/** Who the agent is in the project, for the message header: `lead` or its department. */
 export function roleOf(ctx: HubCtx, project: Project, name: string): string | undefined {
   return isLead(ctx, project, name) ? 'lead' : deptOf(ctx, project, name);
 }
 
-/** Список для агентов (`list_agents`): кто в каком отделе, кто лид, кто чем занят сейчас. */
+/**
+ * List for agents (`list_agents`): who is in which department, who is lead, who is doing what now.
+ */
 export function agentDirectory(ctx: HubCtx, project: Project): AgentListing[] {
   const goals = ctx.store.goals(project.id);
   return listing(project).map((entry) => {

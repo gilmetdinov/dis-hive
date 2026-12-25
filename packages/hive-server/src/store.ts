@@ -12,26 +12,28 @@ import {
 } from './state-file.js';
 
 /**
- * Постоянное состояние Hub в одном JSON-файле (`hub.json`): токены приглашений (только хеши),
- * проекты, лиды, задачи и гранты, язык. Сообщения и содержимое сессий здесь не хранятся (spec 6);
- * оперативное состояние, которое должно пережить рестарт, — в отдельном файле (`volatile.ts`).
+ * Persistent Hub state in one JSON file (`hub.json`): invite tokens (hashes only), projects, leads,
+ * goals and grants, language. Messages and session content are not stored here; operational state
+ * that must survive a restart lives in a separate file (`volatile.ts`).
  *
- * Файл пишут два процесса: Hub и CLI (`dis-hive invite`, `connect`, `setup`). Поэтому каждое
- * изменение — чтение, правка и запись под межпроцессной блокировкой (`state-file.ts`); чтение без
- * изменения блокировку не берёт — запись атомарная, читатель видит файл целиком.
+ * Two processes write the file: the Hub and the CLI (`dis-hive invite`, `connect`, `setup`). So
+ * each
+ * change is read, edit and write under an inter-process lock (`state-file.ts`); a read without a
+ * change takes no lock: writes are atomic, a reader sees the whole file.
  *
- * Формат с номером версии (`v`). Файл без номера — прежний формат (до версии 2): читается как есть,
- * неизвестные поля сохраняются при записи. Повреждённый файл не перезаписывается: копия
- * откладывается рядом, ошибка — громко в журнал и исключением `StoreError` (Hub не запускается).
+ * The format carries a version number (`v`). A file without one is the previous format (before
+ * version 2): read as is, unknown fields are kept on write. A damaged file is never overwritten: a
+ * copy is put next to it, the error goes loudly to the log and as `StoreError` (the Hub won't
+ * start).
  */
 
-/** Текущая версия формата `hub.json`. 1 — файлы без поля `v`. */
+/** Current `hub.json` format version. 1: files without the `v` field. */
 export const STORE_VERSION = 2;
 
 export type MemberRole = 'owner' | 'operator' | 'reader';
 
 export interface Invite {
-  /** sha256 токена; сам токен показывается один раз при выдаче. */
+  /** sha256 of the token; the token itself is shown once, when issued. */
   hash: string;
   userId: string;
   userName: string;
@@ -42,24 +44,27 @@ export interface Invite {
 }
 
 export interface HubState {
-  /** Версия формата; нет — версия 1 (файл до появления номера). */
+  /** Format version; absent: version 1 (a file from before the number appeared). */
   v?: number;
   invites: Invite[];
-  /** Слушатель по умолчанию (лид) каждого проекта: имя агента. */
+  /** Default listener (lead) of each project: agent name. */
   leads?: Record<string, string>;
-  /** Проекты, заведённые через /hive project create (Hub обслуживает их после перезапуска тоже). */
+  /** Projects created via /hive project create (the Hub serves them after a restart too). */
   projects?: string[];
-  /** Показывать ли лимиты подписок человека в канале «лимиты»: userId → да/нет. */
+  /** Whether to show a person's subscription limits in the "limits" channel: userId → yes/no. */
   shareUsage?: Record<string, boolean>;
-  /** Задачи студии с бюджетом и гранты отделов. */
+  /** Studio goals with budgets and department grants. */
   goals?: Goal[];
-  /** Язык сервера. Нет в файле — установка старая (русский) или ещё пустая (английский). */
+  /** Server language. Absent: the installation is old (Russian) or still empty (English). */
   language?: Language;
-  /** Закрытия отделов: открытые доводятся и после рестарта, исполненные помнятся сутки. */
+  /**
+   * Department closings: open ones are finished after a restart, done ones are remembered for a
+   * day.
+   */
   closures?: DeptClosure[];
-  /** Сверка отделов: наблюдения по проектам (ключ — владелец/отдел). */
+  /** Department reconciliation: observations by project (key: owner/department). */
   deptWatch?: Record<string, Record<string, DeptWatch>>;
-  /** Worktree, оставленные отделами с работой: карточки с решением человека. */
+  /** Worktrees left by departments with work in them: cards awaiting a human decision. */
   worktreeCards?: WorktreeCard[];
 }
 
@@ -71,7 +76,7 @@ export function newToken(): string {
   return `dh_${randomBytes(24).toString('base64url')}`;
 }
 
-/** Ошибка файла состояния: повреждён, записан более новой версией или занят. Текст — для человека. */
+/** State file error: damaged, written by a newer version or busy. The text is for a human. */
 export class StoreError extends Error {
   constructor(
     message: string,
@@ -82,7 +87,7 @@ export class StoreError extends Error {
   }
 }
 
-/** Язык файла неизвестен (он-то и повреждён): ошибку пишем на обоих языках. */
+/** The file's language is unknown (the file is what's damaged): write the error in both. */
 function bothLanguages(pick: (m: ReturnType<typeof messages>) => string): string {
   return LANGUAGES.map((language) => pick(messages(language))).join('\n');
 }
@@ -90,7 +95,7 @@ function bothLanguages(pick: (m: ReturnType<typeof messages>) => string): string
 const defaultLog: StateLog = (event, data) =>
   console.error(JSON.stringify({ at: new Date().toISOString(), event, ...data }));
 
-/** Почему разобранный JSON — не состояние Hub; `undefined` — годится. */
+/** Why the parsed JSON isn't Hub state; `undefined`: it's fine. */
 function invalidState(data: unknown): string | undefined {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return 'not an object';
   const state = data as Record<string, unknown>;
@@ -111,7 +116,7 @@ function invalidState(data: unknown): string | undefined {
 export class Store {
   private state: HubState;
   private readonly log: StateLog;
-  /** Содержимое повреждённого файла, копия которого уже отложена: второй раз не копируем. */
+  /** Content of a damaged file whose copy is already saved: don't copy twice. */
   private corruptSeen?: string;
 
   constructor(
@@ -122,7 +127,7 @@ export class Store {
     this.state = this.read();
   }
 
-  /** Файл может менять и CLI (dis-hive invite) при запущенном Hub — читаем перед каждым действием. */
+  /** The CLI (dis-hive invite) may change the file while the Hub runs: read before each action. */
   private read(): HubState {
     let raw: string;
     try {
@@ -170,8 +175,8 @@ export class Store {
   }
 
   /**
-   * Изменить состояние: под блокировкой перечитать файл, применить правку и записать.
-   * Правка возвращает `false` — менять нечего, файл не пишется.
+   * Change state: under the lock reread the file, apply the edit and write.
+   * The edit returns `false` when there is nothing to change; the file isn't written.
    */
   private update(change: () => boolean | void): void {
     try {
@@ -195,11 +200,12 @@ export class Store {
     }
   }
 
-  /** Выдать токен: прежние активные токены этого человека в проекте отзываются. */
+  /** Issue a token: this person's previous active tokens in the project are revoked. */
   issue(input: Omit<Invite, 'hash' | 'createdAt' | 'revokedAt'>, now = new Date()): string {
     const token = newToken();
     this.update(() => {
-      // Первое приглашение не должно превратить новую установку в «старую»: язык фиксируем до него.
+      // The first invite must not turn a new installation into an "old" one: fix the language
+      // before it.
       this.state.language = this.derivedLanguage();
       for (const invite of this.state.invites) {
         if (
@@ -242,9 +248,10 @@ export class Store {
   }
 
   /**
-   * Язык сервера. Поля в файле нет: если в нём уже есть проекты или приглашения, это установка
-   * до перевода — русский; иначе установка новая — английский. Выбор запоминается (`initLanguage`), пока
-   * проектов ещё нет, иначе первый же проект перевернул бы язык на русский.
+   * Server language. No field in the file: if it already has projects or invites, this installation
+   * predates translation, so Russian; otherwise it is new, English. The choice is remembered
+   * (`initLanguage`) while there are no projects yet, or the first project would flip it to
+   * Russian.
    */
   language(): Language {
     this.load();
@@ -254,16 +261,16 @@ export class Store {
   private derivedLanguage(usedElsewhere = false): Language {
     const saved = this.state.language;
     if (isLanguage(saved)) return saved;
-    // Выданные приглашения — признак установки, которой уже пользовались (проекты могли идти
-    // только аргументами командной строки): она русская.
+    // Issued invites mean the installation has been used (projects may have come only from command
+    // line arguments): it is Russian.
     const used =
       usedElsewhere || (this.state.projects ?? []).length > 0 || this.state.invites.length > 0;
     return used ? 'ru' : 'en';
   }
 
   /**
-   * Записать язык в файл, если его там ещё нет. `usedElsewhere` — проекты, известные не из файла
-   * (аргументы запуска Hub): такая установка тоже прежняя, русская.
+   * Write the language to the file if it isn't there yet. `usedElsewhere`: projects known not from
+   * the file (Hub launch arguments); such an installation is also a previous, Russian one.
    */
   initLanguage(usedElsewhere = false): Language {
     let language: Language = 'en';
@@ -290,7 +297,7 @@ export class Store {
     });
   }
 
-  /** Убрать проект: список, слушатель и все токены проекта (отзываются). */
+  /** Remove a project: the list, the listener and all project tokens (revoked). */
   removeProject(project: string, now = new Date()): void {
     this.update(() => {
       this.state.projects = (this.state.projects ?? []).filter((p) => p !== project);
@@ -301,7 +308,9 @@ export class Store {
     });
   }
 
-  /** Делится ли человек лимитами; `undefined` — не решал (по умолчанию — только владелец сервера). */
+  /**
+   * Whether a person shares limits; `undefined`: not decided (by default, only the server owner).
+   */
   shareUsage(userId: string): boolean | undefined {
     this.load();
     return this.state.shareUsage?.[userId];
@@ -327,7 +336,7 @@ export class Store {
     });
   }
 
-  /** Незавершённые задачи (активные и остановленные по бюджету); `withDone` — и завершённые. */
+  /** Unfinished goals (active and stopped by budget); `withDone`: finished ones too. */
   goals(project?: string, withDone = false): Goal[] {
     this.load();
     return (this.state.goals ?? []).filter(
@@ -335,7 +344,7 @@ export class Store {
     );
   }
 
-  /** Сохранить задачу целиком (новую или изменённую). Завершённые хранятся последние 20. */
+  /** Save a whole goal (new or changed). The last 20 finished ones are kept. */
   putGoal(goal: Goal): void {
     this.update(() => {
       const rest = (this.state.goals ?? []).filter((g) => g.id !== goal.id);
@@ -358,7 +367,7 @@ export class Store {
     });
   }
 
-  /** Забыть исполненные закрытия старше `doneBefore` (мс). */
+  /** Forget completed closings older than `doneBefore` (ms). */
   dropClosures(doneBefore: number): void {
     this.update(() => {
       const list = this.state.closures ?? [];
@@ -404,7 +413,7 @@ export class Store {
     });
   }
 
-  /** Перенос приглашений из файлов прежнего формата (по файлу на проект). */
+  /** Move invites from files of the previous format (one file per project). */
   absorb(invites: Invite[]): number {
     let moved = 0;
     this.update(() => {

@@ -11,10 +11,10 @@ import {
 } from './guild.js';
 
 /**
- * Применение плана к серверу через REST (spec 8.5). Идемпотентно: создаётся
- * только недостающее, обновляются только отличия; чужое не удаляется.
- * Обновление канала заменяет его overwrites целиком — ручные правки прав на
- * каналах продукта перезаписываются (это и есть «привести к шаблону»).
+ * Applies the plan to the server via REST. Idempotent: only what is missing is created, only
+ * differences are updated; foreign items are not deleted.
+ * Updating a channel replaces its overwrites entirely: manual permission edits on product
+ * channels are overwritten (that is what "bring to the template" means).
  */
 
 export async function fetchGuild(
@@ -115,8 +115,8 @@ export async function applyGuildPlan(
     actions.push(`update ${channel.type} ${channel.name}`);
   };
 
-  // Категории — целиком первыми: бот создаёт дочерний канал с правами, которые у него
-  // есть в категории, поэтому её overwrites должны быть актуальны до создания детей.
+  // Categories go first, all of them: the bot creates a child channel with the permissions it has
+  // in the category, so its overwrites must be current before children are created.
   const isCategory = (channel: ChannelPlan) => channel.type === 'category';
   for (const channel of diff.channelsToCreate.filter(isCategory)) await create(channel);
   for (const channel of diff.channelsToUpdate.filter(isCategory)) await update(channel);
@@ -127,8 +127,8 @@ export async function applyGuildPlan(
 }
 
 /**
- * Роль департамента (вариант A, 8.4): упоминаемая, без прав сервера.
- * `mentionable` позволяет operator-text звать её без `MentionEveryone`.
+ * Department role: mentionable, with no server permissions.
+ * `mentionable` lets operator-text call it without `MentionEveryone`.
  */
 export async function ensureMentionableRole(
   rest: REST,

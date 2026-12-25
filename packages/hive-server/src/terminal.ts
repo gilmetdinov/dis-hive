@@ -2,13 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { coded, type Coded } from './i18n/codes.js';
 
 /**
- * Терминал агента: прочитать экран и нажать клавишу. Где агент живёт — tmux (места OpenRig,
- * отделы dis-hive) или плитка herdr; иначе экрана нет и показываем транскрипт.
+ * Agent terminal: read the screen and press a key. Where the agent lives: tmux (OpenRig seats,
+ * dis-hive departments) or a herdr tile; otherwise there is no screen and we show the transcript.
  */
 
 export type TerminalRef = { kind: 'tmux'; target: string } | { kind: 'herdr'; pane: string };
 
-/** Терминал текущего процесса по окружению (плагин внутри сессии). */
+/** The current process's terminal from the environment (the plugin inside a session). */
 export function ownTerminal(env: NodeJS.ProcessEnv = process.env): TerminalRef | undefined {
   if (env['TMUX'] && env['TMUX_PANE']) return { kind: 'tmux', target: env['TMUX_PANE'] };
   if (env['HERDR_PANE_ID']) return { kind: 'herdr', pane: env['HERDR_PANE_ID'] };
@@ -24,7 +24,7 @@ function run(bin: string, args: string[]): string {
   });
 }
 
-/** Убрать ANSI и хвостовые пустые строки. */
+/** Strip ANSI and trailing blank lines. */
 export function cleanScreen(text: string): string {
   return (
     text
@@ -44,7 +44,7 @@ export function readScreen(ref: TerminalRef, lines = 40): string {
   return cleanScreen(raw).split('\n').slice(-lines).join('\n');
 }
 
-/** Клавиша: Enter, Esc, стрелки или цифра варианта в диалоге. */
+/** Key: Enter, Esc, arrows or the digit of a dialog option. */
 export type Key = 'enter' | 'escape' | 'up' | 'down' | `${number}`;
 
 const TMUX_KEYS: Record<string, string> = {
@@ -70,8 +70,8 @@ export function pressKey(ref: TerminalRef, key: Key): void {
 }
 
 /**
- * Ответ на вариант диалога: `3` — цифрой; `p2` — меню без номеров (стрелкой-курсором):
- * наверх до упора, вниз на нужную строку, Enter.
+ * Answer to a dialog option: `3` — by digit; `p2` — a menu without numbers (arrow cursor):
+ * up to the top, down to the wanted line, Enter.
  */
 export function chooseOption(ref: TerminalRef, key: string): void {
   if (/^\d$/.test(key)) {
@@ -85,18 +85,20 @@ export function chooseOption(ref: TerminalRef, key: string): void {
   pressKey(ref, 'enter');
 }
 
-/** Набрать строку и отправить (будильник Codex: «пришло сообщение»). Только tmux. */
+/** Type a line and send it (Codex alarm: "a message arrived"). tmux only. */
 export function typeLine(ref: TerminalRef, text: string): void {
   if (ref.kind !== 'tmux') throw new Error('typing text works only in tmux');
   run('tmux', ['send-keys', '-t', ref.target, '-l', text]);
   run('tmux', ['send-keys', '-t', ref.target, 'Enter']);
 }
 
-/** Вопрос в терминале: текст и варианты «1. Yes / 2. No». */
+/** A question in the terminal: text and options "1. Yes / 2. No". */
 export interface ScreenDialog {
-  /** Причина «ждёт»: английская фраза (запасная), для людей — `reasonCode`. */
+  /** Why it "waits": an English phrase (fallback); for people, `reasonCode`. */
   reason: string;
-  /** Фиксированная причина кодом: Hub скажет её на языке сервера. У вопросов из самого терминала кода нет. */
+  /**
+   * Fixed reason as a code: the Hub says it in the server language. Terminal questions have none.
+   */
   reasonCode?: Coded;
   question: string;
   options: Array<{ key: string; label: string }>;
@@ -106,8 +108,8 @@ const BOX = /^[\s│┃|╭╮╰╯─━┌┐└┘]+|[\s│┃|╭╮╰╯�
 const OPTION = /^(?:[❯>›]\s*)?(\d)[.)]\s+(.{1,120})$/;
 
 /**
- * Меню без номеров: строка с курсором «❯ Вариант» и соседние строки, текст которых начинается
- * в той же колонке («  Другой вариант»). Ключ варианта — `p<номер сверху>`.
+ * A menu without numbers: the cursor line "❯ Option" and neighbouring lines whose text starts in
+ * the same column ("  Another option"). Option key: `p<number from the top>`.
  */
 function cursorMenu(
   raw: string[],
@@ -134,12 +136,12 @@ function cursorMenu(
   return options.length >= 2 ? { first, options } : undefined;
 }
 
-/** Вопрос в карточке Discord: не длиннее предела обмена (`dialogSchema`). */
+/** Question in a Discord card: no longer than the exchange limit (`dialogSchema`). */
 export const DIALOG_QUESTION_MAX = 1500;
 
 /**
- * Сократить текст до `max` знаков, оставив начало и конец: в хвосте обычно конец команды и сам
- * вопрос. Обрезка помечена («пропущено N симв.»), режем по границам строк, где это недалеко.
+ * Shorten text to `max` characters, keeping start and end: the tail usually has the end of the
+ * command and the question itself. The cut is marked ("N chars skipped"), at line breaks if near.
  */
 export function clipMiddle(
   text: string,
@@ -160,18 +162,20 @@ export function clipMiddle(
   return `${head}\n${marker(text.length - head.length - tail.length)}\n${tail}`;
 }
 
-/** Верх диалога: угол рамки или сплошная линия на всю ширину (пунктир ╌ — внутри диалога). */
+/** Top of a dialog: a box corner or a solid full-width line (dashed ╌ is inside the dialog). */
 const DIALOG_TOP = /^\s*[╭┌]|^\s*[─━]{10,}\s*$/;
-/** Строка только из рамок и линий. */
+/** A line of only boxes and rules. */
 const RULE_ONLY = /^[\s─━╌┄┈═╭╮╰╯│┃├┤┌┐└┘]+$/;
-/** Тикающее предупреждение Claude Code: «…will automatically block this request in 1:25…». */
+/** Claude Code's ticking warning: "…will automatically block this request in 1:25…". */
 const BLOCK_NOTICE = /will automatically (?:block|deny|reject|cancel)\b/i;
-/** Codex без рамки начинает диалог вопросом «Would you like to run the following command?». */
+/** Codex without a box starts a dialog with "Would you like to run the following command?". */
 const CODEX_ASK = /^\s*Would you like to .*\bfollowing\b/i;
-/** Диалог без рамки и без вопроса-начала: сколько непустых строк над вариантами берём. */
+/** A dialog with no box and no opening question: how many non-empty lines above options to take. */
 const NO_FRAME_LINES = 14;
 
-/** Строки диалога от его начала до первого варианта: без рамок, линий и тикающего отсчёта. */
+/**
+ * Dialog lines from its start to the first option: without boxes, rules and the ticking countdown.
+ */
 function dialogQuestion(raw: string[], first: number): string {
   let from = -1;
   for (let i = first - 1; i >= 0; i -= 1)
@@ -208,8 +212,9 @@ function dialogQuestion(raw: string[], first: number): string {
 }
 
 /**
- * Диалог внизу экрана: строки вариантов и весь вопрос над ними — от верха диалога (рамка или
- * линия), а не последние строки. Без нумерованных вариантов — только причина (Enter/Esc).
+ * Dialog at the bottom of the screen: option lines and the whole question above them — from the
+ * top of the dialog (box or rule), not the last lines. No numbered options: only reason
+ * (Enter/Esc).
  */
 export function screenDialog(screen: string): ScreenDialog | undefined {
   const wait = screenWait(screen);
@@ -223,7 +228,7 @@ export function screenDialog(screen: string): ScreenDialog | undefined {
   lines.forEach((line, i) => {
     const m = OPTION.exec(line);
     if (!m?.[1] || !m[2]) return;
-    // «1.» в тексте команды выше не в счёт: варианты — последний ряд, начатый с единицы.
+    // "1." in the command text above doesn't count: options are the last run starting at one.
     if (m[1] === '1' && options.length > 0) {
       options.length = 0;
       first = -1;
@@ -260,9 +265,9 @@ const TIMER_BEFORE_WORD = new RegExp(`${TIMER}\\s+(?:left|remaining|elapsed|ago)
 const SPINNER = /^\s*[✻✽✶✳✢✦◐◓◑◒⠀-⣿]+\s*/u;
 
 /**
- * Вопрос без того, что тикает: отсчёт («in 1:25», «in 12s», «1m 5s left»), скобки после «…» у
- * спиннера и значок спиннера. Остальные цифры остаются: `kill 1234` и `kill 5678` — разные
- * вопросы.
+ * The question without what ticks: the countdown ("in 1:25", "in 12s", "1m 5s left"), brackets
+ * after "…" at the spinner and the spinner glyph. Other digits stay: `kill 1234` and `kill 5678`
+ * are different questions.
  */
 function stableQuestion(question: string): string {
   return question
@@ -281,15 +286,15 @@ function stableQuestion(question: string): string {
 }
 
 /**
- * Ключ вопроса: один и тот же вопрос с теми же вариантами — один ключ, что бы ни тикало на
- * экране. По нему решаем, нужна ли новая карточка.
+ * Question key: the same question with the same options gives one key, whatever ticks on screen.
+ * It decides whether a new card is needed.
  */
 export function dialogKey(dialog: Pick<ScreenDialog, 'question' | 'options'>): string {
   const options = dialog.options.map((o) => `${o.key}:${o.label}`).join('|');
   return `${stableQuestion(dialog.question)}\n--\n${options}`;
 }
 
-/** Идёт сжатие разговора: строка «Compacting conversation…» в нижних строках экрана. */
+/** Conversation compaction is running: a "Compacting conversation…" line at the screen bottom. */
 export function screenCompacting(screen: string): boolean {
   const tail = screen
     .split('\n')
@@ -301,8 +306,8 @@ export function screenCompacting(screen: string): boolean {
 }
 
 /**
- * Экран ждёт человека: диалог разрешения/выбора Claude Code или Codex
- * («Do you want to…», «❯ 1. Yes», «Allow …?»). Проверяем низ экрана.
+ * The screen waits for a human: a permission/choice dialog of Claude Code or Codex
+ * ("Do you want to…", "❯ 1. Yes", "Allow …?"). We check the bottom of the screen.
  */
 export function screenWaits(screen: string): string | undefined {
   return screenWait(screen)?.reason;
@@ -325,9 +330,9 @@ function screenWait(screen: string): { reason: string; reasonCode?: Coded } | un
 }
 
 /**
- * Сколько фоновых задач у агента — по подвалу экрана (ниже последней черты):
+ * How many background tasks the agent has, from the screen footer (below the last rule):
  * Claude — «· 2 shells, 1 agent · ↓ to manage», «3 background tasks»; Codex — «1 background terminal».
- * Строки выше черты (итоги ответа вроде «1 shell still running») не считаем, чтобы не задвоить.
+ * Lines above the rule (turn summaries like "1 shell still running") don't count, to avoid doubles.
  */
 export function backgroundTasks(screen: string): number {
   const lines = screen.split('\n');

@@ -1,7 +1,7 @@
 import { SlashCommandBuilder, type RESTPostAPIApplicationCommandsJSONBody } from 'discord.js';
 import { LANGUAGES, type Messages } from './i18n/index.js';
 
-/** Slash-команды на языке сервера: имена и ключи общие, меняются только описания и подписи. */
+/** Slash commands in server language: names and keys are shared, descriptions and labels differ. */
 export function commandDefinitions(m: Messages): RESTPostAPIApplicationCommandsJSONBody[] {
   const c = m.commands;
   return [

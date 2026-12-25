@@ -1,13 +1,15 @@
 /**
- * dis-hive плагин: MCP-сервер (stdio, JSON-RPC без SDK) внутри сессии Claude Code или Codex.
- * Подключает сессию к Hub (WebSocket) как агента проекта Discord.
+ * dis-hive plugin: an MCP server (stdio, JSON-RPC without SDK) inside a Claude Code or Codex
+ * session.
+ * Connects the session to Hub (WebSocket) as an agent of a Discord project.
  *
- * Claude: сообщения из Discord приходят вживую через канал (`claude/channel`), если сессия
- *   запущена с `--dangerously-load-development-channels plugin:dis-hive@dis-hive` (или server:dis-hive).
- * Codex и Claude без канала: сообщения копятся во входящих — `wait_for_messages` / `check_messages`.
+ * Claude: Discord messages arrive live through the channel (`claude/channel`) if the session was
+ *   started with `--dangerously-load-development-channels plugin:dis-hive@dis-hive` (or
+ *   server:dis-hive).
+ * Codex and Claude without the channel: messages queue up: `wait_for_messages` / `check_messages`.
  *
- * Окружение: DISHIVE_HUB_URL, DISHIVE_TOKEN — обязательные; DISHIVE_AGENT (имя),
- * DISHIVE_ROLE (департамент), DISHIVE_OPEN=1 (принимать задачи от других операторов).
+ * Environment: DISHIVE_HUB_URL, DISHIVE_TOKEN are required; DISHIVE_AGENT (name),
+ * DISHIVE_ROLE (department), DISHIVE_OPEN=1 (accept tasks from other operators).
  */
 import { runHost } from './host.js';
 import { superviseSelf } from 'hive-server/supervisor';
@@ -25,12 +27,13 @@ if (!process.env['VITEST']) {
     void setup(process.argv.slice(3)).then((code) => process.exit(code));
   else if (process.argv[2] === '--revive') {
     revive();
-    // Подождать стартовые экраны dev-канала (их подтверждает confirmDevChannel), потом выйти.
+    // Wait out the dev channel startup screens (confirmDevChannel confirms them), then exit.
     setTimeout(() => process.exit(0), 45_000);
   } else if (process.argv[2] === '--statusline') statusline();
   else if (process.argv[2] === RECAP_FLAG) recap();
   else if (process.argv[2] === '--host') {
-    // Под присмотром: упал — поднимается с нарастающей паузой (никто другой сервис запуска не перезапустит).
+    // Supervised: if it crashes, restart with growing delay (nothing else restarts the host
+    // service).
     if (process.env['DISHIVE_SUPERVISED'] === '1')
       runHost(selfServer(), (text) => console.log(`${new Date().toISOString()} ${text}`));
     else void superviseSelf({ label: 'dis-hive-host', args: ['--host'] });

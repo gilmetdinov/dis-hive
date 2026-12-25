@@ -1,4 +1,4 @@
-/** Кнопки и меню под экраном агента и в карточках тревог. */
+/** Buttons and menus under the agent screen and on alert cards. */
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder } from 'discord.js';
 import type { Messages } from './i18n/index.js';
 import { isDeptSession, sessionView } from './departments.js';
@@ -6,7 +6,7 @@ import { hostWith } from './roster.js';
 import { type Project, live } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** Кнопки под экраном агента и в карточке «ждёт ответа». Владельцу — управление. */
+/** Buttons under the agent screen and on the "waiting for a reply" card. Controls: owner only. */
 export function agentButtons(
   ctx: HubCtx,
   project: Project,
@@ -125,7 +125,7 @@ export function agentButtons(
 
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 
-/** Меню эффорта: у Codex нет max. `current` — отмеченный пункт. */
+/** Effort menu: Codex has no max. `current` is the checked item. */
 export function effortMenu(
   m: Messages,
   customId: string,

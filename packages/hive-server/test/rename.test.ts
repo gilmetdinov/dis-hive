@@ -4,9 +4,9 @@ import { messages, inAllLanguages } from '../src/i18n';
 import { ChannelRenamer, type Renamable } from '../src/rename';
 
 /**
- * Канал сервера: Discord разрешает менять имя дважды за 10 минут, третья попытка — лимит. Как у
- * настоящего Discord, это «подлимит»: корзина в заголовках сбрасывается за секунду
- * (`timeToReset`), а настоящее ожидание — только в `Retry-After` (`retryAfter`, `sublimitTimeout`).
+ * A server channel: Discord allows two renames per 10 minutes, the third hits a limit. As in real
+ * Discord, this is a "sublimit": the bucket in the headers resets in a second
+ * (`timeToReset`), while the real wait is only in `Retry-After` (`retryAfter`, `sublimitTimeout`).
  */
 class FakeChannel implements Renamable {
   history: string[] = [];
@@ -47,7 +47,7 @@ class FakeChannel implements Renamable {
 
 const KEYS = ['work', 'office', 'decisions', 'docs', 'voice'] as const;
 
-/** Сервер с двумя проектами и общими каналами; цель — имена на языке сервера. */
+/** A server with two projects and common channels; the targets are names in the server language. */
 function server(names: ReturnType<typeof messages>['channels']) {
   const channels = [
     ...['a', 'b'].flatMap((project) =>
@@ -80,11 +80,11 @@ function server(names: ReturnType<typeof messages>['channels']) {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-describe('смена языка: переименование каналов', () => {
+describe('language change: renaming channels', () => {
   const ru = messages('ru').channels;
   const en = messages('en').channels;
 
-  it('русский сервер становится английским: все каналы переименованы на месте, без дублей', async () => {
+  it('a Russian server becomes English: all channels renamed in place, no duplicates', async () => {
     const s = server(ru);
     s.switchTo(en);
     const result = await s.renamer.sync();
@@ -93,12 +93,12 @@ describe('смена языка: переименование каналов', (
     expect(names.filter((n) => n === 'chat')).toHaveLength(2);
     expect(names.filter((n) => n === 'hive-log')).toHaveLength(1);
     expect(names.join(' ')).not.toMatch(/[А-Яа-яЁё]/);
-    // id каналов те же: история сообщений осталась.
+    // Channel ids are the same: the message history remains.
     expect(s.channels.map(({ channel }) => channel.id)).toContain('a-work');
     expect(s.renamer.scheduled).toBe(false);
   });
 
-  it('повторный запуск ничего не делает', async () => {
+  it('a repeated run does nothing', async () => {
     const s = server(ru);
     s.switchTo(en);
     await s.renamer.sync();
@@ -107,7 +107,7 @@ describe('смена языка: переименование каналов', (
     expect(s.channels.every(({ channel }) => channel.history.length === 1)).toBe(true);
   });
 
-  it('туда и обратно: после английского русский возвращается, имена те же', async () => {
+  it('there and back: after English, Russian returns with the same names', async () => {
     const s = server(ru);
     s.switchTo(en);
     await s.renamer.sync();
@@ -117,30 +117,30 @@ describe('смена языка: переименование каналов', (
     expect(s.names()).toEqual(server(ru).names());
   });
 
-  it('лимит Discord: упёршийся канал ждёт таймер, остальные не ждут, бот не зависает', async () => {
+  it('Discord limit: a channel that hit it waits on a timer, others do not, the bot does not hang', async () => {
     const s = server(ru);
     s.switchTo(en);
     await s.renamer.sync();
-    // Сразу обратно: у каналов уже по одной смене, вторая проходит, третья — нет.
+    // Straight back: the channels have one change each, the second passes, a third would not.
     s.switchTo(ru);
     await s.renamer.sync();
     s.switchTo(en);
     const stuck = await s.renamer.sync();
     expect(stuck.renamed).toBe(0);
     expect(stuck.pending).toBe(12);
-    // Ждём столько, сколько сказал Discord (минуты), а не секунду корзины.
+    // Wait as long as Discord said (minutes), not the bucket's second.
     expect(stuck.retryMs).toBeGreaterThan(5 * 60_000);
     expect(s.renamer.scheduled).toBe(true);
     expect(s.logs.some(([event]) => event === 'rename_deferred')).toBe(true);
-    // Время прошло — таймер сам доделывает остальное, повторный вызов не нужен.
+    // Time passed: the timer finishes the rest by itself, no second call needed.
     await vi.advanceTimersByTimeAsync(stuck.retryMs + 5_000);
     expect(s.names().join(' ')).not.toMatch(/[А-Яа-яЁё]/);
     expect(s.renamer.scheduled).toBe(false);
   });
 
-  it('половина каналов в лимите: остальные переименованы, у лимитных повтор без дублей', async () => {
+  it('half the channels rate-limited: the rest are renamed, the limited ones retried, no duplicates', async () => {
     const s = server(ru);
-    // Три канала уже дважды переименовывали за последние минуты.
+    // Three channels have already been renamed twice in the last minutes.
     for (const { channel } of s.channels.slice(0, 3)) {
       await channel.setName('tmp');
       await channel.setName(ru.work);
@@ -156,17 +156,17 @@ describe('смена языка: переименование каналов', (
     expect(new Set(s.channels.map(({ channel }) => channel.id)).size).toBe(12);
   });
 
-  it('перезапуск на полпути: новый переименователь доделывает, что осталось', async () => {
+  it('restart halfway: a new renamer finishes what is left', async () => {
     const s = server(ru);
     s.switchTo(en);
-    // «Бот упал» после первых пяти каналов: переименованы вручную, как успел первый проход.
+    // "Bot crashed" after the first five channels: renamed by hand, as far as the first pass got.
     for (const { channel, key } of s.channels.slice(0, 5)) await channel.setName(en[key]);
     const restarted = await s.renamer.sync();
     expect(restarted.renamed).toBe(7);
     expect(s.names().join(' ')).not.toMatch(/[А-Яа-яЁё]/);
   });
 
-  it('другая ошибка (нет прав) не мешает остальным и не вешает повтор', async () => {
+  it('another error (no permission) does not hinder the others or schedule a retry', async () => {
     const s = server(ru);
     s.switchTo(en);
     s.channels[0]!.channel.failWith = new Error('Missing Permissions');
@@ -177,7 +177,7 @@ describe('смена языка: переименование каналов', (
     expect(s.logs.some(([event]) => event === 'rename_error')).toBe(true);
   });
 
-  it('stop отменяет отложенный повтор', async () => {
+  it('stop cancels the deferred retry', async () => {
     const s = server(ru);
     s.switchTo(en);
     await s.renamer.sync();
@@ -190,7 +190,7 @@ describe('смена языка: переименование каналов', (
     expect(s.renamer.scheduled).toBe(false);
   });
 
-  it('канал, созданный на одном языке, узнаётся на другом', () => {
+  it('a channel created in one language is recognized in the other', () => {
     for (const key of [
       'work',
       'office',
@@ -207,12 +207,12 @@ describe('смена языка: переименование каналов', (
   });
 });
 
-describe('смена языка через настоящий REST discord.js', () => {
-  // id как у Discord (snowflake): по ним discord.js раскладывает запросы по очередям.
+describe('language change through the real discord.js REST', () => {
+  // ids like Discord's (snowflake): discord.js sorts requests into queues by them.
   const LIMITED = '100000000000000001';
   const FREE = '100000000000000002';
   const THREAD = '100000000000000003';
-  /** Ответ Discord: заголовки корзины обычные, лимит на имя канала — только в Retry-After. */
+  /** A Discord response: ordinary bucket headers, the channel name limit only in Retry-After. */
   const reply = (status: number, body: unknown, extra: Record<string, string> = {}) =>
     new Response(JSON.stringify(body), {
       status,
@@ -226,11 +226,11 @@ describe('смена языка через настоящий REST discord.js', 
       },
     });
 
-  it('лимит на имя: ошибка сразу (без ожидания в очереди), повтор — через Retry-After; другие запросы не отклоняются', async () => {
+  it('name limit: immediate error (no queueing), retry after Retry-After; other requests not rejected', async () => {
     vi.useRealTimers();
     const asked: Array<{ id: string; rejectsThis: boolean; rejectsOther: boolean }> = [];
     const logs: string[] = [];
-    // Цели считаются в момент прохода, поэтому каналы можно объявить ниже.
+    // Targets are computed at pass time, so channels can be declared below.
     const renamer: ChannelRenamer = new ChannelRenamer({
       targets: () =>
         channels.filter((c) => c.name !== 'chat').map((c) => ({ channel: c, target: 'chat' })),
@@ -277,7 +277,7 @@ describe('смена языка через настоящий REST discord.js', 
     expect(result.retryMs).toBeGreaterThanOrEqual(540_000);
     expect(channels.map((c) => c.name)).toEqual(['чат', 'chat']);
     expect(renamer.scheduled).toBe(true);
-    // Отклоняется только запрос канала, который переименовывается сейчас, и только во время прохода.
+    // Only the request of the channel being renamed now is rejected, and only during a pass.
     expect(asked.every((a) => a.rejectsThis && !a.rejectsOther)).toBe(true);
     expect(
       renamer.rejects({ method: 'PATCH', url: `https://discord.com/api/v10/channels/${LIMITED}` }),
@@ -285,7 +285,7 @@ describe('смена языка через настоящий REST discord.js', 
     renamer.stop();
   });
 
-  it('два прохода подряд (две команды /language) не идут параллельно', async () => {
+  it('two passes in a row (two /language commands) do not run in parallel', async () => {
     const order: string[] = [];
     const slow: Renamable = {
       id: 'c',
@@ -306,7 +306,7 @@ describe('смена языка через настоящий REST discord.js', 
     const first = renamer.sync();
     await vi.advanceTimersByTimeAsync(0);
     expect(order).toEqual(['start chat']);
-    // Пока первый проход ждёт Discord, язык сменили обратно.
+    // While the first pass waits for Discord, the language is switched back.
     wanted = 'чат';
     const second = renamer.sync();
     await vi.advanceTimersByTimeAsync(50);

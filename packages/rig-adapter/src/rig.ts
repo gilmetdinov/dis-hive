@@ -8,22 +8,22 @@ import { parseSeats, type Seat } from './seats.js';
 
 const execFileAsync = promisify(execFile);
 
-/** Порт к `rig` CLI: в тестах и dry-run подменяется. */
+/** Port to the `rig` CLI: replaced in tests and dry-run. */
 export interface RigPort {
   listSeats(): Promise<Seat[]>;
-  /** Экран панели места (read-only) — для детекта компакции. */
+  /** The seat's pane screen (read-only), for compaction detection. */
   capture(seatId: string): Promise<string>;
-  /** Доставка текста в место. */
+  /** Deliver text into a seat. */
   send(seatId: string, text: string): Promise<void>;
-  /** Экран места для Discord (👀). */
+  /** The seat screen for Discord (👀). */
   screen(seatId: string, lines: number): Promise<string>;
-  /** Клавиша в терминал места (⏎/⎋ из Discord, по кнопке владельца). */
+  /** A key into the seat terminal (⏎/⎋ from Discord, on the owner's button). */
   key(seatId: string, key: Key): Promise<void>;
-  /** up/down/restart рига по кнопке владельца; вывод команды. */
+  /** Rig up/down/restart on the owner's button; command output. */
   lifecycle(action: 'up' | 'down' | 'restart'): Promise<string>;
 }
 
-/** Реальный `rig`: только execFile с массивом аргументов, без shell. */
+/** The real `rig`: execFile with an argument array only, no shell. */
 export class RigCli implements RigPort {
   constructor(
     private readonly rigName: string,
@@ -60,7 +60,7 @@ export class RigCli implements RigPort {
   }
 
   async key(seatId: string, key: Key): Promise<void> {
-    // Места OpenRig — tmux-сессии с каноническим именем (`orch-lead@tl`).
+    // OpenRig seats are tmux sessions with the canonical name (`orch-lead@tl`).
     const tmuxKey =
       { enter: 'Enter', escape: 'Escape', up: 'Up', down: 'Down' }[key as string] ?? key;
     if (!/^(Enter|Escape|Up|Down|\d)$/.test(tmuxKey))
@@ -68,7 +68,7 @@ export class RigCli implements RigPort {
     await execFileAsync('tmux', ['send-keys', '-t', seatId, tmuxKey], { timeout: 10_000 });
   }
 
-  /** Через `rig-hub` владельца, если он есть (поднимет и откроет вью в herdr), иначе `rig`. */
+  /** Via `rig-hub` if present (brings up and opens a view in herdr), otherwise `rig`. */
   lifecycle(action: 'up' | 'down' | 'restart'): Promise<string> {
     const hub = join(homedir(), '.local', 'bin', 'rig-hub');
     const [bin, args] = existsSync(hub)
@@ -89,13 +89,13 @@ export class RigCli implements RigPort {
           else resolve(out);
         },
       );
-      // rig-hub down/restart спрашивает «[y/N]» — подтверждение уже дано кнопкой в Discord.
+      // rig-hub down/restart asks "[y/N]": the button in Discord already confirmed it.
       child.stdin?.end('y\n');
     });
   }
 
   async send(seatId: string, text: string): Promise<void> {
-    // Ненулевой код (в т.ч. guard интерактивного промпта) → execFile бросает ошибку.
+    // A non-zero exit (incl. the interactive prompt guard) → execFile throws.
     await execFileAsync(this.bin, ['send', seatId, text], { timeout: 30_000 });
   }
 }

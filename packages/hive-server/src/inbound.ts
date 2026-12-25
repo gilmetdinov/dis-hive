@@ -1,4 +1,4 @@
-/** Сообщения людей в каналах проекта: маршрутизация к агентам и треды. */
+/** Human messages in project channels: routing to agents, and threads. */
 import { ChannelType, type Message } from 'discord.js';
 import { route, isMeeting } from './routing.js';
 import type { DeliveredMessage } from './wire.js';

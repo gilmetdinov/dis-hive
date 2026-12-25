@@ -1,4 +1,4 @@
-/** Обмен с Discord: вебхуки от имени агентов, история, треды, зеркало переписки агентов, журнал сервера. */
+/** Discord I/O: webhooks in agents' names, history, threads, agent chatter mirror, server log. */
 import {
   ChannelType,
   type AnyThreadChannel,
@@ -18,7 +18,7 @@ import { grantOf } from './roster.js';
 import { type AgentEntry, type ChannelKind, KINDS, type Project } from './hub-types.js';
 import type { HubCtx } from './hub-ctx.js';
 
-/** К чему относится канал в счётчике сообщений (`undefined` — вебхук). */
+/** What the channel counts as in the message counter (`undefined`: webhook). */
 export function trafficKind(ctx: HubCtx, channel: string | undefined): TrafficKind {
   if (!channel) return 'other';
   if (channel === limitsChannel(ctx)?.id) return 'limits';
@@ -79,13 +79,13 @@ export async function postAs(
   return last;
 }
 
-/** Канал или тред проекта по `work|decisions|artifacts`, id или ссылке Discord. */
+/** Project channel or thread by `work|decisions|artifacts`, id or Discord link. */
 async function resolveWhere(
   ctx: HubCtx,
   project: Project,
   where: string,
 ): Promise<TextChannel | AnyThreadChannel | undefined> {
-  // Агент называет канал по-английски (`work`) или так, как он зовётся на сервере — на любом языке.
+  // The agent names a channel in English (`work`) or as the server calls it, in any language.
   const alias: Record<string, ChannelKind> = { work: 'work', artifacts: 'work' };
   for (const kind of KINDS)
     for (const name of [kind, ...inAllLanguages((m) => m.channels[kind])]) alias[name] = kind;
@@ -160,8 +160,8 @@ export async function audit(ctx: HubCtx, text: string): Promise<void> {
 }
 
 /**
- * Переписка агентов видна людям: между отделами — в чате, внутри отдела — в его треде, чтобы
- * рабочий разговор сотрудников не забивал чат.
+ * Agent chatter is visible to people: between departments in the chat, within a department in its
+ * thread, so members' working talk doesn't clutter the chat.
  */
 export async function mirrorMail(
   ctx: HubCtx,
@@ -191,7 +191,7 @@ export async function mirrorMail(
     await postAs(ctx, from, line.slice(0, 1900), { channel: work, threadId });
   } catch (error) {
     ctx.log('dept_thread_error', { dept: own.grant.agent, error: String(error) });
-    // Тред удалили — следующий разговор откроет новый; доставку адресатам это не задевает.
+    // Thread was deleted: the next conversation opens a new one; delivery is unaffected.
     if ([10003, 10008].includes(Number((error as { code?: unknown }).code)))
       saveDeptThread(ctx, own.goal.id, own.grant.agent, undefined);
   }
@@ -208,7 +208,7 @@ async function openDeptThread(ctx: HubCtx, work: TextChannel, grant: DeptGrant):
   return thread.id;
 }
 
-/** Пока ждали Discord, траты в задаче могли обновиться — пишем в свежую копию. */
+/** While we awaited Discord, task spending may have been updated: write into the fresh copy. */
 function saveDeptThread(
   ctx: HubCtx,
   goalId: string,
@@ -223,16 +223,16 @@ function saveDeptThread(
   ctx.store.putGoal(goal);
 }
 
-/** Сообщение агента агенту видно людям: в последнем треде отправителя или в -work. */
+/** An agent-to-agent message is visible to people: in the sender's last thread or in the project chat. */
 export async function mirror(ctx: HubCtx, from: AgentEntry, text: string): Promise<void> {
   const work = ctx.projects.get(from.project)?.channels.work;
   if (!work) return;
-  // Людям — суть, не простыня: полный текст получает адресат.
+  // People get the gist, not a wall of text: the recipient gets the full text.
   const short = text.length > 240 ? `${text.slice(0, 240).trimEnd()}…` : text;
   await postAs(ctx, from, short, { channel: work });
 }
 
-/** Тред, начатый от сообщения, имеет тот же id, что и сообщение. */
+/** A thread started from a message has the same id as that message. */
 export function threadOfMessage(ctx: HubCtx, messageId: string): string | undefined {
   return isThreadAgent(ctx, messageId) ? messageId : undefined;
 }

@@ -3,32 +3,33 @@ import { teamOf, type Goal } from './goals.js';
 import type { CloseReason, CloseReport, KeptWorktree, ManagedSessionInfo } from './wire.js';
 
 /**
- * Отделы — временные пачки сессий под грант задачи: отработали или провалились — закрылись.
- * Закрывает Hub (не лид): решает здесь, исполняет сервис запуска на машине владельца отдела.
- * Закрытие записывается в Store и доводится после переподключения сервиса и рестарта Hub.
+ * Departments are temporary batches of sessions under a task grant: done or failed, they close.
+ * Hub closes them (not the lead): decided here, executed by the owner machine's host service.
+ * A closing is recorded in the Store and finished after the service reconnects and Hub restarts.
  *
- * Причины: владелец завершил задачу, лид закрыл, человек нажал «Закрыть отдел», грант исчерпан
- * и не продлён за 30 минут, все сессии отдела лежат дольше 15 минут, сессия отдела без открытой
- * задачи или гранта (сверка). Лид, ручные агенты и места OpenRig отделами не считаются никогда.
+ * Reasons: the owner finished the task, the lead closed it, a human pressed "Close department",
+ * the grant ran out and was not extended within 30 minutes, all department sessions have been down
+ * over 15 minutes, a department session has no open task or grant (sweep). The lead, manual agents
+ * and OpenRig seats never count as departments.
  */
 
-/** Живым сотрудникам — время закоммитить и отчитаться. */
+/** Time for live members to commit and report. */
 export const GRACE_MS = 2 * 60_000;
-/** Исчерпанный грант ждёт продления. */
+/** An exhausted grant waits for an extension. */
 export const GRANT_OVER_MS = 30 * 60_000;
-/** Все сессии отдела лежат. */
+/** All department sessions are down. */
 export const DEAD_MS = 15 * 60_000;
-/** Сессия без задачи или гранта: столько с первого наблюдения (и не моложе этого сама). */
+/** Session with no task or grant: this long since first observed (and itself no younger). */
 export const ORPHAN_MS = 10 * 60_000;
-/** После рестарта Hub и (пере)подключения сервиса запуска картине ещё не верим. */
+/** After a Hub restart or host service (re)connect we don't trust the picture yet. */
 export const SETTLE_MS = 2 * 60_000;
-/** Период сверки. */
+/** Sweep period. */
 export const SWEEP_MS = 3 * 60_000;
-/** Наблюдения дальше друг от друга — цепочка прервалась (Hub лежал, связи не было): отсчёт заново. */
+/** Observations further apart break the chain (Hub was down, no link): start counting over. */
 export const STALE_MS = 2 * SWEEP_MS + 60_000;
-/** Повтор закрытия, которое сервис запуска не исполнил. */
+/** Retry of a closing the host service did not execute. */
 export const RETRY_MS = 60_000;
-/** Сколько помнить исполненные закрытия (повторный запрос того же — без нового круга). */
+/** How long to remember executed closings (a repeat request does not start another round). */
 export const KEEP_DONE_MS = 24 * 60 * 60_000;
 
 export interface DeptClosure {
@@ -36,28 +37,28 @@ export interface DeptClosure {
   project: string;
   ownerId: string;
   dept: string;
-  /** Кого закрыть; при `whole` сервис добавит все сессии с меткой этого отдела. */
+  /** Whom to close; with `whole` the service adds all sessions labeled with this department. */
   members: string[];
   whole: boolean;
   reason: CloseReason;
-  /** Кто закрыл (человек или лид). */
+  /** Who closed it (human or lead). */
   by?: string;
   requestedAt: number;
-  /** До этого момента живые сотрудники сохраняют работу. */
+  /** Until then live members save their work. */
   graceUntil: number;
   attempts: number;
   nextTryAt?: number;
   doneAt?: number;
 }
 
-/** Повторяющееся наблюдение: с какого момента, когда последний раз, сколько раз подряд. */
+/** A repeating observation: since when, last seen, how many times in a row. */
 export interface Sighting {
   since: number;
   last: number;
   seen: number;
 }
 
-/** Что сверка помнит об отделе владельца между проходами (Store, переживает рестарт). */
+/** What the sweep remembers about an owner's department between passes (Store, kept on restart). */
 export interface DeptWatch {
   dead?: Sighting;
   orphans?: Record<string, Sighting>;
@@ -68,18 +69,18 @@ export interface SessionView {
   dept?: string;
   lead?: boolean;
   running: boolean;
-  /** Когда заведена (мс). */
+  /** When started (ms). */
   startedAt?: number;
 }
 
 export interface HostView {
   ownerId: string;
-  /** Когда подключился (мс). */
+  /** When connected (ms). */
   since: number;
   sessions: SessionView[];
 }
 
-/** Приказ закрыть, который вынесла сверка. */
+/** A closing order issued by the sweep. */
 export interface CloseOrder {
   ownerId: string;
   dept: string;
@@ -88,7 +89,7 @@ export interface CloseOrder {
   reason: CloseReason;
 }
 
-/** Сессия сервиса запуска глазами сверки. */
+/** A host service session as the sweep sees it. */
 export function sessionView(s: ManagedSessionInfo): SessionView {
   const started = s.startedAt ? Date.parse(s.startedAt) : Number.NaN;
   return {
@@ -100,15 +101,15 @@ export function sessionView(s: ManagedSessionInfo): SessionView {
   };
 }
 
-/** Ключ отдела владельца в проекте. */
+/** Key of an owner's department within a project. */
 export const deptKey = (ownerId: string, dept: string): string => `${ownerId}/${dept}`;
 
-/** Сессия отдела: у неё метка отдела, и это не лид. Ручные агенты метки не имеют. */
+/** Department session: has a department label and is not the lead. Manual agents have no label. */
 export function isDeptSession(session: SessionView, lead?: string): boolean {
   return Boolean(session.dept) && !session.lead && session.name !== lead;
 }
 
-/** Сессию держит открытая задача владельца: активный или ждущий одобрения грант с ней. */
+/** An owner's open task holds the session: an active or approval-pending grant that includes it. */
 export function coveredByGrant(goals: Goal[], ownerId: string, name: string): boolean {
   return goals.some(
     (goal) =>
@@ -130,24 +131,24 @@ function sight(previous: Sighting | undefined, now: number): Sighting {
 
 export interface SweepInput {
   now: number;
-  /** Когда запущен Hub (мс). */
+  /** When Hub started (ms). */
   hubSince: number;
   lead?: string;
-  /** Незавершённые задачи проекта. */
+  /** Unfinished tasks of the project. */
   goals: Goal[];
-  /** Сервисы запуска на связи. */
+  /** Host services online. */
   hosts: HostView[];
-  /** У агента работа на приёмке у человека: закрытие по таймеру ждёт. */
+  /** The agent has work awaiting human review: timer-based closing waits. */
   reviewing: (name: string) => boolean;
-  /** Отделы (ключ `deptKey`), которые уже закрываются. */
+  /** Departments (`deptKey`) already being closed. */
   closing: Set<string>;
   watch: Record<string, DeptWatch>;
 }
 
 /**
- * Сверка отделов проекта: что закрыть по таймерам и что запомнить до следующего прохода.
- * Решения только по подтверждённой картине: Hub и сервис запуска на связи не меньше `SETTLE_MS`,
- * сирота замечена дважды подряд с интервалом не меньше `ORPHAN_MS`, сессия не моложе его же.
+ * Sweep of a project's departments: what to close on timers and what to remember until next pass.
+ * Decides only on a confirmed picture: Hub and host service online at least `SETTLE_MS`, an orphan
+ * seen twice in a row at least `ORPHAN_MS` apart, the session no younger than that.
  */
 export function sweep(input: SweepInput): {
   orders: CloseOrder[];
@@ -159,13 +160,13 @@ export function sweep(input: SweepInput): {
   const taken = (key: string) =>
     input.closing.has(key) || orders.some((o) => deptKey(o.ownerId, o.dept) === key);
 
-  // Исчерпанный грант не продлили: сессии отдела не нужны, сервис запуска для решения не нужен.
+  // Exhausted grant not extended: the sessions are not needed, nor is the service to decide that.
   for (const goal of input.goals) {
     if (goal.status === 'done') continue;
     for (const grant of goal.grants) {
       if (grant.status !== 'active' || !grant.stopped || grant.stoppedAt === undefined) continue;
       if (now - grant.stoppedAt < GRANT_OVER_MS) continue;
-      // Заявка на продление ждёт человека — он ещё не решил, закрывать рано.
+      // An extension request is waiting for a human who hasn't decided yet: too early to close.
       if (grant.requestPct !== undefined) continue;
       const key = deptKey(goal.ownerId, grant.agent);
       const team = teamOf(grant).filter((name) => name !== input.lead);
@@ -182,7 +183,7 @@ export function sweep(input: SweepInput): {
 
   if (now - input.hubSince < SETTLE_MS) return { orders, watch };
   for (const host of input.hosts) {
-    // Только что подключился: состояние могло ещё не дойти — наблюдения не трогаем.
+    // Just connected: its state may not have arrived yet; leave observations alone.
     if (now - host.since < SETTLE_MS) continue;
     const depts = new Map<string, SessionView[]>();
     for (const session of host.sessions)
@@ -233,46 +234,46 @@ export function sweep(input: SweepInput): {
       if (w.dead || w.orphans) watch[key] = w;
       else delete watch[key];
     }
-    // Отделов этого владельца, которых больше нет, не помним.
+    // Forget this owner's departments that no longer exist.
     for (const key of Object.keys(watch))
       if (key.startsWith(`${host.ownerId}/`) && !seen.has(key)) delete watch[key];
   }
   return { orders, watch };
 }
 
-/** Итог закрытия, как его вернул сервис запуска. */
+/** Closing outcome as returned by the host service. */
 export interface CloseOutcome {
   ok: boolean;
   text: string;
   report?: CloseReport;
 }
 
-/** Где закрытия хранятся (Store Hub). */
+/** Where closings are stored (Hub Store). */
 export interface ClosureStore {
   closures(): DeptClosure[];
   putClosure(closure: DeptClosure): void;
   dropClosures(doneBefore: number): void;
 }
 
-/** Связь с Hub: кто живой, кому сказать, кто исполнит. */
+/** Link to Hub: who is alive, whom to tell, who executes. */
 export interface CloserPort {
   now(): number;
-  /** Сотрудники закрытия, которые на связи: им дают время сохранить работу. */
+  /** Online members of the closing: they get time to save their work. */
   live(closure: DeptClosure): string[];
-  /** Сказать живым: закрываемся, коммить и отчитайся. */
+  /** Tell the live ones: we are closing, commit and report. */
   warn(closure: DeptClosure, names: string[]): void;
-  /** Отдать сервису запуска владельца; `undefined` — его нет на связи (закрытие подождёт). */
+  /** Hand to the owner's host service; `undefined`: it is offline (the closing waits). */
   execute(closure: DeptClosure): Promise<CloseOutcome> | undefined;
-  /** Закрыто: грант, офис, итог в тред, карточки worktree. */
+  /** Closed: grant, office, summary to the thread, worktree cards. */
   finish(closure: DeptClosure, outcome: CloseOutcome): Promise<void>;
-  /** Сервис запуска не смог закрыть: в журнал (повтор будет сам). */
+  /** The host service failed to close: log it (retries by itself). */
   failed(closure: DeptClosure, outcome: CloseOutcome): void;
 }
 
 /**
- * Закрытия отделов: одна точка входа для всех причин. Идемпотентно: повторный запрос того же
- * отдела присоединяется к открытому закрытию. Ничего не держит в памяти, кроме того, что
- * исполняется прямо сейчас: после рестарта Hub всё продолжается из Store.
+ * Department closings: one entry point for all reasons. Idempotent: a repeat request for the same
+ * department joins the open closing. Holds nothing in memory except what is executing right now:
+ * after a Hub restart everything resumes from the Store.
  */
 export class DeptCloser {
   private readonly running = new Set<string>();
@@ -282,17 +283,17 @@ export class DeptCloser {
     private readonly port: CloserPort,
   ) {}
 
-  /** Незакрытые закрытия (проекта). */
+  /** Unfinished closings (of a project). */
   open(project?: string): DeptClosure[] {
     return this.store.closures().filter((c) => !c.doneAt && (!project || c.project === project));
   }
 
-  /** Отделы проекта, которые закрываются (ключи `deptKey`). */
+  /** Project departments being closed (`deptKey` keys). */
   closing(project: string): Set<string> {
     return new Set(this.open(project).map((c) => deptKey(c.ownerId, c.dept)));
   }
 
-  /** Закрывается ли сессия (её отдел целиком или она сама). */
+  /** Whether the session is closing (its whole department or itself). */
   isClosing(project: string, ownerId: string, name: string, dept?: string): boolean {
     return this.open(project).some(
       (c) =>
@@ -348,7 +349,7 @@ export class DeptCloser {
     return closure;
   }
 
-  /** Довести то, чему пора: время на сохранение вышло, сервис запуска на связи. */
+  /** Finish what is due: the save time is up, the host service is online. */
   async tick(): Promise<void> {
     const now = this.port.now();
     this.store.dropClosures(now - KEEP_DONE_MS);
@@ -388,7 +389,7 @@ export class DeptCloser {
   }
 }
 
-/** Карточка worktree, оставленного отделом с работой: решение за человеком. */
+/** Card for a worktree the department left with work in it: a human decides. */
 export interface WorktreeCard extends KeptWorktree {
   id: string;
   project: string;
@@ -399,7 +400,7 @@ export interface WorktreeCard extends KeptWorktree {
   messageId?: string;
 }
 
-/** Почему закрываемся — агентам (по-английски). */
+/** Why we are closing, for the agents (in English). */
 export const REASON_FOR_AGENTS: Record<CloseReason, string> = {
   goal_done: 'the owner finished the task',
   lead: 'the lead closed it',
@@ -409,7 +410,7 @@ export const REASON_FOR_AGENTS: Record<CloseReason, string> = {
   orphan: 'it has no open task or active grant',
 };
 
-/** Живому сотруднику перед закрытием: сохранить работу и отчитаться. */
+/** To a live member before closing: save your work and report. */
 export function closingNotice(closure: DeptClosure, lead: string | undefined): string {
   const what = closure.whole
     ? `department ${closure.dept} is closing`
@@ -418,7 +419,7 @@ export function closingNotice(closure: DeptClosure, lead: string | undefined): s
   return `⏹ dis-hive: ${what} (${REASON_FOR_AGENTS[closure.reason]}). You have 2 minutes: commit your work to your branch now and send ${to} one short message — what is done, what is not, the branch name. Do not start anything new; then the session stops.`;
 }
 
-/** Лиду после закрытия: кто остановлен, что с worktree. */
+/** To the lead after closing: who was stopped, what happens to the worktrees. */
 export function leadReport(closure: DeptClosure, report: CloseReport): string {
   const lines = [
     `🏁 Department ${closure.dept} is closed (${REASON_FOR_AGENTS[closure.reason]}). Stopped: ${report.stopped.join(', ') || 'nobody'}.`,

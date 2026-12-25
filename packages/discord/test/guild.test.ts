@@ -21,10 +21,10 @@ import { EN, RU } from './names';
 
 const GUILD = 'g-1';
 const BOT_USER = 'bot-user';
-/** Права `@everyone` по умолчанию — сняты с реального тестового сервера (спайк 2). */
+/** Default `@everyone` permissions, taken from a real test server. */
 const DEFAULT_EVERYONE = '2248473465835073';
 
-/** Сервер, на который план «применён»: то же, что сделает applyGuildPlan. */
+/** A server with the plan "applied": the same as applyGuildPlan would do. */
 function simulatedGuild(projects: string[], names: ChannelNames = RU): RawGuild {
   const plan = planGuild(
     guildTemplate(names),
@@ -58,8 +58,8 @@ function simulatedGuild(projects: string[], names: ChannelNames = RU): RawGuild 
   return { ...base, channels };
 }
 
-describe('сервер ↔ план (spec 8.5)', () => {
-  it('применённый план читается обратно без отличий — повторный запуск ничего не делает', () => {
+describe('server ↔ plan', () => {
+  it('an applied plan reads back without differences: a rerun does nothing', () => {
     const guild = simulatedGuild(['demo']);
     const diff = diffPlan(planGuild(guildTemplate(RU), { id: 'demo' }), toExistingGuild(guild));
     expect(diff.rolesToCreate).toEqual([]);
@@ -68,13 +68,13 @@ describe('сервер ↔ план (spec 8.5)', () => {
     expect(diff.channelsToUpdate).toEqual([]);
   });
 
-  it('управляемая роль бота и @everyone не попадают в роли плана', () => {
+  it("the bot's managed role and @everyone are not in the plan roles", () => {
     const existing = toExistingGuild(simulatedGuild(['demo']));
     expect(existing.roles.map((role) => role.name)).not.toContain('dis-hive-dev');
     expect(existing.roles.map((role) => role.name)).not.toContain('@everyone');
   });
 
-  it('неизвестная роль в overwrites — ошибка, а не тихий пропуск', () => {
+  it('an unknown role in overwrites is an error, not a silent skip', () => {
     expect(() =>
       toApiOverwrites([{ role: 'nope', allow: [], deny: [] }], {
         guildId: GUILD,
@@ -85,8 +85,8 @@ describe('сервер ↔ план (spec 8.5)', () => {
   });
 });
 
-describe('матрица 9.1 на сервере с правами @everyone по умолчанию', () => {
-  it('все ожидания выполняются для одного и двух проектов', () => {
+describe('permission matrix on a server with default @everyone permissions', () => {
+  it('all expectations hold for one and two projects', () => {
     for (const projects of [['demo'], ['demo', 'other']]) {
       const guild = simulatedGuild(projects);
       const failed = projects.flatMap((id) =>
@@ -96,7 +96,7 @@ describe('матрица 9.1 на сервере с правами @everyone п�
     }
   });
 
-  it('без overwrites участник получил бы права @everyone — проверка ловит дыру', () => {
+  it('without overwrites a member would get @everyone rights: the check catches the hole', () => {
     const guild = simulatedGuild(['demo']);
     const work = guild.channels.find((channel) => channel.name === 'чат');
     if (work) work.permission_overwrites = [];
@@ -106,17 +106,17 @@ describe('матрица 9.1 на сервере с правами @everyone п�
     );
   });
 
-  it('на английском сервере матрица та же', () => {
+  it('the matrix is the same on an English server', () => {
     const guild = simulatedGuild(['demo', 'other'], EN);
     const failed = ['demo', 'other'].flatMap((id) =>
       verifyMatrix(guild, expectedMatrix(id, EN)).filter((result) => !result.ok),
     );
     expect(failed).toEqual([]);
-    // Каналы английские: русских имён нет.
+    // Channels are English: no Russian names.
     expect(guild.channels.map((channel) => channel.name).join(' ')).not.toMatch(/[А-Яа-я]/);
   });
 
-  it('Administrator даёт всё независимо от overwrites', () => {
+  it('Administrator grants everything regardless of overwrites', () => {
     const guild = simulatedGuild(['demo']);
     const admin: RawRole = {
       id: 'role-admin',
@@ -132,7 +132,7 @@ describe('матрица 9.1 на сервере с правами @everyone п�
   });
 });
 
-describe('liveChannelNames: смена языка не доведена до конца', () => {
+describe('liveChannelNames: a language change not finished', () => {
   const known = Object.fromEntries(
     (Object.keys(RU) as Array<keyof ChannelNames>).map((key) => [key, [RU[key], EN[key]]]),
   ) as Record<keyof ChannelNames, string[]>;
@@ -149,21 +149,21 @@ describe('liveChannelNames: смена языка не доведена до к�
       channel('o', 'office', 0, 'cat'),
       channel('v', 'голос', 2, 'cat'),
       channel('j', 'журнал', 0),
-      // Чужие каналы с такими же именами: в другой категории и голосовой «chat» — не наши.
+      // Foreign channels with the same names: another category and a voice "chat" are not ours.
       channel('other', 'other', 4),
       channel('x', 'decisions', 0, 'other'),
       channel('y', 'chat', 2, 'cat'),
     ],
   };
 
-  it('находит каналы проекта в его категории и общие вне категорий — на любом языке', () => {
+  it('finds project channels in its category and shared ones outside, in any language', () => {
     expect(liveChannelNames(guild, 'demo', known)).toEqual({
       project: { work: 'чат', office: 'office', voice: 'голос' },
       server: { journal: 'журнал' },
     });
   });
 
-  it('план с этими именами не заводит дублей рядом с каналами на прежнем языке', () => {
+  it('a plan with these names makes no duplicates next to old-language channels', () => {
     const live = liveChannelNames(guild, 'demo', known);
     const plan = planGuild(guildTemplate(EN), { id: 'demo', names: live.project }, live.server);
     const names = plan.channels.map((c) => c.name);
@@ -171,12 +171,12 @@ describe('liveChannelNames: смена языка не доведена до к�
     expect(names).toContain('журнал');
     expect(names).not.toContain('chat');
     expect(names).not.toContain('hive-log');
-    // Чего на сервере нет совсем, заводится на новом языке.
+    // What the server lacks altogether is created in the new language.
     expect(names).toContain('decisions');
     expect(names).toContain('hive-limits');
   });
 
-  it('проекта ещё нет — ничего не находит', () => {
+  it('no project yet: finds nothing', () => {
     expect(liveChannelNames(guild, 'fresh', known).project).toEqual({});
   });
 });

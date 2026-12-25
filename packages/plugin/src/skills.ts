@@ -6,13 +6,14 @@ import { DEPARTMENT_SKILL } from 'hive-server/sessions';
 import { VERSION } from './config.js';
 
 /**
- * Скиллы, которые ставятся вместе с плагином (`packages/plugin/skills`). Сессии, запущенные из
- * Discord, получают их так: Claude — плагином только со скиллами через `--plugin-dir`, Codex — из
- * пользовательской папки скиллов `~/.agents/skills`, куда сервис запуска кладёт свою папку.
- * Маркетплейсы Claude и Codex получают ту же папку в пакете плагина (`scripts/bundle.mjs`).
+ * Skills installed along with the plugin (`packages/plugin/skills`). Sessions started from
+ * Discord get them like this: Claude via a skills-only plugin through `--plugin-dir`, Codex from
+ * the user skills folder `~/.agents/skills`, where the host service puts its own folder.
+ * The Claude and Codex marketplaces get the same folder in the plugin package
+ * (`scripts/bundle.mjs`).
  */
 
-/** Папка скиллов рядом с сервером: `<dist|server>/../skills` или (архив) рядом с ним. */
+/** Skills folder next to the server: `<dist|server>/../skills` or (archive) beside it. */
 export function skillsSource(from = dirname(fileURLToPath(import.meta.url))): string | undefined {
   for (const dir of [join(from, '..', 'skills'), join(from, 'skills')])
     if (existsSync(join(dir, DEPARTMENT_SKILL, 'SKILL.md'))) return dir;
@@ -20,8 +21,8 @@ export function skillsSource(from = dirname(fileURLToPath(import.meta.url))): st
 }
 
 /**
- * Плагин только со скиллами для `claude --plugin-dir`. Без `.mcp.json`: второй dis-hive в той же
- * сессии подключился бы к Hub ещё раз. Пишется заново при каждом старте — скиллы как у плагина.
+ * Skills-only plugin for `claude --plugin-dir`. No `.mcp.json`: a second dis-hive in the same
+ * session would connect to Hub again. Rewritten on every start so skills match the plugin.
  */
 export function installClaudeSkills(target: string, source = skillsSource()): string | undefined {
   if (!source) return undefined;
@@ -43,7 +44,7 @@ export function installClaudeSkills(target: string, source = skillsSource()): st
   return target;
 }
 
-/** Codex читает скиллы пользователя из `~/.agents/skills`: кладём туда только свою папку. */
+/** Codex reads user skills from `~/.agents/skills`: we put only our own folder there. */
 export function installCodexSkills(home = homedir(), source = skillsSource()): string | undefined {
   if (!source) return undefined;
   const dest = join(home, '.agents', 'skills', DEPARTMENT_SKILL);

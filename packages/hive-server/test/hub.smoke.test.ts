@@ -13,8 +13,8 @@ import {
 } from './support/hub-harness';
 
 /**
- * Смоук-тесты Hub: поддельный Discord, настоящий локальный сокет, данные во временном каталоге.
- * Проверяют наблюдаемое поведение целиком, поэтому не зависят от того, как Hub разложен по файлам.
+ * Hub smoke tests: fake Discord, a real local socket, data in a temporary directory.
+ * They check observable behavior end to end, so they do not depend on how Hub is split into files.
  */
 
 const ru = messages('ru');
@@ -43,7 +43,7 @@ async function agent(
 
 const waitFor = (check: () => void) => vi.waitFor(check, { timeout: 4000, interval: 15 });
 
-/** Первая кнопка карточки с таким префиксом id. */
+/** The first card button with this id prefix. */
 function buttonOf(channel: { sent: FakeMessage[] }, prefix: string): [FakeMessage, string] {
   for (const message of [...channel.sent].reverse()) {
     const id = customIds(message).find((x) => x.startsWith(prefix));
@@ -59,8 +59,8 @@ const hostInfo = {
   features: ['close_dept'],
 };
 
-describe('вход', () => {
-  it('токен принимается, плохой — отказ и закрытие сокета', async () => {
+describe('sign-in', () => {
+  it('a good token is accepted, a bad one is refused and the socket closed', async () => {
     h = await startHarness();
     const good = await h.connect(h.tokens.owner, [claude('lead')]);
     const welcome = await good.takeType('welcome');
@@ -74,7 +74,7 @@ describe('вход', () => {
     expect(h.events.some((e) => e.event === 'hello_rejected')).toBe(true);
   });
 
-  it('то же имя от другой сессии того же человека получает суффикс, чужое имя — отказ', async () => {
+  it('the same name from another session of the same person gets a suffix; a foreign name is refused', async () => {
     h = await startHarness();
     await agent('lead');
     const second = await h.connect(h.tokens.owner, [claude('lead')]);
@@ -83,7 +83,7 @@ describe('вход', () => {
     await other.takeType('error', (m) => String(m.message).includes('is taken by an agent of'));
   });
 
-  it('Discord не отвечает про роли — вход не ждёт, повторный вход получает те же имена', async () => {
+  it('Discord does not answer about roles: sign-in does not wait, re-login gets the same names', async () => {
     h = await startHarness();
     h.client.rest.get = () => new Promise<never>(() => undefined);
     const seats = [claude('build', { role: 'dev' }), claude('review', { role: 'dev' })];
@@ -98,8 +98,8 @@ describe('вход', () => {
   });
 });
 
-describe('сообщения людей и агентов', () => {
-  it('сообщение человека доходит агенту, в треде; чужому без прав — отказ', async () => {
+describe('messages from people and agents', () => {
+  it('a message from a person reaches the agent, in a thread; a stranger without rights is refused', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     const message = h.human(OWNER, h.channels.work, '@lead посмотри сборку');
@@ -117,7 +117,7 @@ describe('сообщения людей и агентов', () => {
     expect(lead.inbox.filter((m) => m.t === 'deliver')).toHaveLength(0);
   });
 
-  it('сообщение без адресата уходит лиду, неизвестное имя — подсказка', async () => {
+  it('a message without an addressee goes to the lead, an unknown name gets a hint', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     h.store.setLead(PROJECT, 'lead');
@@ -127,7 +127,7 @@ describe('сообщения людей и агентов', () => {
     await waitFor(() => expect(h.texts(h.channels.work).join('\n')).toContain('nobody'));
   });
 
-  it('discord_post идёт вебхуком от имени агента, reply_to — в тред сообщения', async () => {
+  it('discord_post goes through a webhook under the agent name, reply_to into the message thread', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({ t: 'post', agent: 'lead', text: 'сборка зелёная' });
@@ -143,14 +143,14 @@ describe('сообщения людей и агентов', () => {
     const thread = h.channels.work.threadList.find((t) => t.id === delivered.threadId);
     expect(thread?.sent.map((m) => m.content)).toContain('в порядке');
 
-    // Слишком длинное — отказ с подсказкой про документ.
+    // Too long: refusal with a hint about a document.
     lead.send({ t: 'post', agent: 'lead', text: 'x'.repeat(600) });
     const refused = await lead.takeType('ack', (m) => m.of === 'post');
     expect(refused).toMatchObject({ ok: false });
     expect(String(refused.error)).toContain('publish_doc');
   });
 
-  it('очередь офлайн-агенту выдаётся после входа', async () => {
+  it('the queue for an offline agent is delivered after sign-in', async () => {
     h = await startHarness();
     const first = await agent('lead');
     first.close();
@@ -162,7 +162,7 @@ describe('сообщения людей и агентов', () => {
     expect(await again.takeType('deliver')).toMatchObject({ msg: { text: '@lead сделай отчёт' } });
   });
 
-  it('агенты пишут друг другу: send, note, list, history, threads', async () => {
+  it('agents write to each other: send, note, list, history, threads', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     const helper = await agent('helper');
@@ -171,7 +171,7 @@ describe('сообщения людей и агентов', () => {
     expect(await helper.takeType('deliver')).toMatchObject({
       msg: { kind: 'agent', author: 'lead', text: 'возьми задачу', channel: 'bus' },
     });
-    // Переписка видна людям в чате (копия уходит после квитанции).
+    // The exchange is visible to people in chat (the copy goes out after the acknowledgement).
     await waitFor(() =>
       expect(h.channels.work.sent.some((m) => m.content.includes('→ **helper**'))).toBe(true),
     );
@@ -180,7 +180,7 @@ describe('сообщения людей и агентов', () => {
     expect(await lead.takeType('ack', (m) => m.of === 'note')).toMatchObject({ ok: true });
     expect(await helper.takeType('deliver')).toMatchObject({ msg: { kind: 'note' } });
 
-    // Чужому без права `open` задачу не поставить.
+    // A stranger without the `open` right cannot assign a task.
     const guest = await h.connect(h.tokens.operator, [claude('guest')]);
     await guest.takeType('welcome');
     lead.send({ t: 'send', agent: 'lead', to: 'guest', text: 'работай' });
@@ -211,8 +211,8 @@ describe('сообщения людей и агентов', () => {
   });
 });
 
-describe('переписка агентов: квитанции и список', () => {
-  it('квитанция несёт id запроса, сбой запроса приходит ошибкой с этим id', async () => {
+describe('agent-to-agent messages: acknowledgements and list', () => {
+  it('an acknowledgement carries the request id; a failed request returns an error with that id', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     const helper = await agent('helper');
@@ -225,21 +225,21 @@ describe('переписка агентов: квитанции и список'
     expect(await helper.takeType('deliver')).toMatchObject({
       msg: { author: 'lead', text: 'раз' },
     });
-    // Запрос от чужого имени: Hub отвечает ошибкой с id сразу, клиент не ждёт таймаута.
+    // A request under a foreign name: Hub answers with an error and id at once, no client timeout.
     lead.send({ t: 'post', ackId: 'a3', agent: 'helper', text: 'x' });
     const foreign = await lead.takeType('error', (m) => m.ackId === 'a3');
     expect(String(foreign.message)).toContain('not declared');
-    // Битое сообщение — тоже с id.
+    // A malformed message also gets the id.
     lead.send({ t: 'send', ackId: 'a4', agent: 'lead', to: 'helper' });
     const broken = await lead.takeType('error', (m) => m.ackId === 'a4');
     expect(String(broken.message)).toContain('text');
-    // Старый клиент без ackId: квитанция без id, как раньше.
+    // An old client without ackId: acknowledgement without id, as before.
     lead.send({ t: 'send', agent: 'lead', to: 'helper', text: 'три' });
     const old = await lead.takeType('ack', (m) => m.of === 'send');
     expect(old).toEqual({ t: 'ack', of: 'send', ok: true });
   });
 
-  it('письмо говорит, кто автор; список — отдел, лид и кто чем занят', async () => {
+  it('a message says who wrote it; the list shows department, lead and who is doing what', async () => {
     h = await startHarness();
     h.store.setLead(PROJECT, 'lead');
     const lead = await agent('lead');
@@ -266,8 +266,8 @@ describe('переписка агентов: квитанции и список'
   });
 });
 
-describe('вопросы и разрешения', () => {
-  it('ask_user: карточка с кнопками, ответ кнопкой доходит агенту; чужой не отвечает', async () => {
+describe('questions and permissions', () => {
+  it('ask_user: a card with buttons, a button answer reaches the agent; a stranger cannot answer', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({
@@ -296,13 +296,13 @@ describe('вопросы и разрешения', () => {
     await waitFor(() => expect(owner.called('update')).toBe(true));
     expect(owner.said).toContain(ru.ask.answered('Второй', `name-${OWNER}`));
 
-    // Карточка закрыта: повторное нажатие — кто уже ответил, а не безличное «уже закрыто».
+    // The card is closed: a repeat press says who answered, not an impersonal "already closed".
     const again = h.button(second, OWNER, card);
     await waitFor(() => expect(again.called('reply')).toBe(true));
     expect(again.said).toContain(ru.restore.answeredBy(`name-${OWNER}`));
   });
 
-  it('запрос разрешения: карточка, «разрешить» доходит вердиктом, в журнале запись', async () => {
+  it('permission request: card, "allow" arrives as a verdict, a journal entry is written', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({
@@ -328,8 +328,8 @@ describe('вопросы и разрешения', () => {
   });
 });
 
-describe('студия: задача, грант, приёмка, документы', () => {
-  it('заявка на задачу и грант: одобрение владельцем, сервис запуска поднимает отдел', async () => {
+describe('studio: goal, grant, review, documents', () => {
+  it('goal and grant request: owner approval, the host service brings up the department', async () => {
     h = await startHarness();
     h.store.setLead(PROJECT, 'lead');
     const lead = await agent('lead');
@@ -366,7 +366,7 @@ describe('студия: задача, грант, приёмка, докумен
     });
     expect(await lead.takeType('ack', (m) => m.of === 'grant')).toMatchObject({ ok: true });
     const [card, ok] = buttonOf(h.channels.decisions, 'gr:');
-    // Не владелец задачи — отказ.
+    // Not the goal owner: refused.
     const denied = h.button(ok, OPERATOR, card);
     await waitFor(() => expect(denied.called('reply')).toBe(true));
     expect(denied.said).toContain(ru.common.goalOwner('Owner'));
@@ -391,7 +391,7 @@ describe('студия: задача, грант, приёмка, докумен
     });
   });
 
-  it('приёмка: «Принять» сразу, «Доработать» — формой с замечанием', async () => {
+  it('review: "Accept" at once, "Rework" through a form with a comment', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({ t: 'review', agent: 'lead', summary: 'Готово: уровень 1', links: [] });
@@ -420,7 +420,7 @@ describe('студия: задача, грант, приёмка, докумен
     await waitFor(() => expect(form.called('reply')).toBe(true));
   });
 
-  it('publish_doc: сообщение в «документах» с файлом и тредом, ссылка в чат, статус при приёмке', async () => {
+  it('publish_doc: a post in the docs channel with file and thread, chat link, status on review', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({
@@ -440,7 +440,7 @@ describe('студия: задача, грант, приёмка, докумен
     expect(h.channels.docs.threadList).toHaveLength(1);
     expect(h.channels.work.sent.some((m) => m.content.includes(String(reply.text)))).toBe(true);
 
-    // Сдача на приёмку переводит документ в «на приёмке».
+    // Submitting for review moves the document to "in review".
     lead.send({ t: 'review', agent: 'lead', summary: 'Смотрите план', links: [] });
     await lead.takeType('ack', (m) => m.of === 'review');
     await waitFor(() => expect(doc?.content).toContain('⏳'));
@@ -450,8 +450,8 @@ describe('студия: задача, грант, приёмка, докумен
   });
 });
 
-describe('тревоги и офис', () => {
-  it('status waiting поднимает карточку с вариантами, кнопка уходит агенту ключом', async () => {
+describe('alerts and office', () => {
+  it('status waiting raises a card with options, a button sends the key to the agent', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({
@@ -486,7 +486,7 @@ describe('тревоги и офис', () => {
     expect(click.said).toContain('~~');
   });
 
-  it('доска офиса: агент и его состояние, кнопки управления', async () => {
+  it('office board: agent and its state, control buttons', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     lead.send({
@@ -502,11 +502,11 @@ describe('тревоги и офис', () => {
     expect(customIds(board)).toEqual(
       expect.arrayContaining([`office:launch:${PROJECT}`, `office:goal:${PROJECT}`]),
     );
-    // Одна доска: новые состояния правят то же сообщение, а не плодят новые.
+    // A single board: new states edit the same message instead of creating new ones.
     expect(h.channels.office.sent).toHaveLength(1);
   });
 
-  it('лимиты: данные сервиса запуска попадают на доску «лимиты»', async () => {
+  it('limits: data from the host service reaches the limits board', async () => {
     h = await startHarness();
     const host = await h.connect(h.tokens.owner, [], hostInfo);
     await host.takeType('welcome');
@@ -535,8 +535,8 @@ describe('тревоги и офис', () => {
   }, 15_000);
 });
 
-describe('язык и отделы', () => {
-  it('/language: каналы переименованы, агенты уведомлены, тексты — на новом языке', async () => {
+describe('language and departments', () => {
+  it('/language: channels renamed, agents notified, texts in the new language', async () => {
     h = await startHarness();
     const lead = await agent('lead');
     const stranger = h.command(STRANGER, 'language', { strings: { language: 'en' } });
@@ -558,18 +558,18 @@ describe('язык и отделы', () => {
       ),
     );
 
-    // Новые сообщения Hub — по-английски.
+    // New Hub messages are in English.
     h.human(STRANGER, h.channels.work, '@lead hi');
     await waitFor(() =>
       expect(h.texts(h.channels.work).join('\n')).toContain(en.route.denied.operator),
     );
-    // Доска офиса перерисована на новом языке.
+    // The office board is redrawn in the new language.
     await waitFor(() =>
       expect(h.channels.office.sent.at(-1)?.embeds[0]?.title).toContain(en.office.titlePrefix),
     );
   });
 
-  it('закрытие отдела: кнопка с подтверждением, сервис запуска исполняет, итог в чате', async () => {
+  it('closing a department: button with confirmation, host service executes, result in chat', async () => {
     h = await startHarness();
     h.store.setLead(PROJECT, 'lead');
     await agent('lead');
@@ -586,7 +586,7 @@ describe('язык и отделы', () => {
     );
     const message = await h.channels.work.send({ content: 'пульт' });
 
-    // Чужой нажать не может.
+    // A stranger cannot press it.
     const stranger = h.button(`ctl:${PROJECT}:combat:closedept`, STRANGER, message);
     await waitFor(() => expect(stranger.called('reply')).toBe(true));
     expect(stranger.said).toContain(ru.ctl.ownerOnly('Owner'));
@@ -626,8 +626,8 @@ describe('язык и отделы', () => {
   });
 });
 
-describe('отказ людям без прав', () => {
-  it('кнопки и команды: запуск, остановка, настройка — только тем, у кого есть право', async () => {
+describe('refusal for people without rights', () => {
+  it('buttons and commands (start, stop, setup): only for those who have the right', async () => {
     h = await startHarness();
     await agent('lead');
     const board = await h.channels.office.send({ content: 'board' });
@@ -661,7 +661,7 @@ describe('отказ людям без прав', () => {
     expect(lead.said).toContain(ru.project.adminOnly);
     expect(new Store(h.state()).lead(PROJECT)).toBeUndefined();
 
-    // Владелец сервера — может.
+    // The server owner can.
     const ownerLead = h.command(OWNER, 'hive', { sub: 'lead', strings: { agent: 'lead' } });
     await waitFor(() => expect(ownerLead.called('reply')).toBe(true));
     expect(new Store(h.state()).lead(PROJECT)).toBe('lead');

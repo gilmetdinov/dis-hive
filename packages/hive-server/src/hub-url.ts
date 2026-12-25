@@ -1,4 +1,4 @@
-/** Адрес Hub, который берут плагин, сервис запуска и адаптер рига: без шифрования — только на этой же машине. */
+/** Hub address used by the plugin, host service and rig adapter: unencrypted only on localhost. */
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -10,9 +10,9 @@ export class HubUrlError extends Error {
 }
 
 /**
- * Проверяет адрес Hub и возвращает его же. `wss://` годится любой; `ws://` (без шифрования, токен
- * ушёл бы открытым текстом) — только для localhost, 127.0.0.1 и [::1]. Остальное — ошибка с
- * пояснением на английском (текст идёт в командную строку и логи).
+ * Validates a Hub address and returns it. Any `wss://` is fine; `ws://` (unencrypted, the token
+ * would travel in clear text) only for localhost, 127.0.0.1 and [::1]. Otherwise an error with an
+ * explanation in English (the text goes to the command line and logs).
  */
 export function checkHubUrl(raw: string): string {
   let url: URL;
@@ -34,7 +34,7 @@ export function checkHubUrl(raw: string): string {
   );
 }
 
-/** То же, но без исключения: для мест, где есть что сказать человеку и без падения. */
+/** Same, but non-throwing: for places that have something to tell the human without crashing. */
 export function hubUrlProblem(raw: string): string | undefined {
   try {
     checkHubUrl(raw);

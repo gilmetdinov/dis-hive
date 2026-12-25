@@ -1,9 +1,9 @@
 import { ruPlural } from '../plural.js';
 
-/** Доска офиса, «Подробнее» и всё, что в них собирается из состояния агентов. */
+/** Office board, "Details" and everything built from agent state in them. */
 export const office = {
   title: (project: string) => `Офис · ${project}`,
-  /** Начало заголовка доски: по нему доску находят в канале (на любом языке и до смены языка). */
+  /** Start of the board title: the board is found by it (in any language, also before a change). */
   titlePrefix: 'Офис',
   footer: 'Обновляется само. Писать агентам — в «чате».',
   empty:
@@ -64,7 +64,7 @@ export const office = {
     subagentsTotal: (n: number) => `субагентов за всё время ${n}`,
   },
   subagentFallback: 'субагент',
-  /** Кнопки и меню под доской. */
+  /** Buttons and menu under the board. */
   peekPlaceholder: 'Что у агента на экране…',
   launch: 'Запустить агента',
   rigStart: (name: string) => `Запустить команду ${name}`,

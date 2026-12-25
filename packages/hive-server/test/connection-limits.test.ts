@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PROJECT, startHarness, type Harness } from './support/hub-harness';
 
 /**
- * Защита сокета Hub от посторонних на настоящем WebSocket: пределы до входа и после, блокировка
- * адресов с неудачными входами (адрес за туннелем — из CF-Connecting-IP), изоляция клиентов друг от друга.
+ * Protecting the Hub socket from outsiders on a real WebSocket: limits before and after sign-in,
+ * blocking addresses with failed logins (behind the tunnel: CF-Connecting-IP), client isolation.
  */
 
 let h: Harness;
@@ -22,7 +22,7 @@ interface Raw {
   refused?: number;
 }
 
-/** Сырое подключение без hello: для проверки поведения до входа. */
+/** A raw connection without hello: for checking behavior before sign-in. */
 function raw(headers: Record<string, string> = {}): Promise<Raw> {
   return new Promise((resolve) => {
     const ws = new WebSocket(`ws://127.0.0.1:${h.port}`, { headers });
@@ -47,28 +47,28 @@ const hello = (token: string) => ({
   agents: [{ name: 'lead', harness: 'claude' }],
 });
 
-describe('до входа', () => {
-  it('сообщение крупнее предела закрывает соединение, Hub и другие клиенты живы', async () => {
+describe('before sign-in', () => {
+  it('a message above the limit closes the connection; Hub and other clients stay alive', async () => {
     h = await startHarness();
     const good = await h.connect(h.tokens.owner, [{ name: 'lead', harness: 'claude' }]);
     await good.takeType('welcome');
     const bad = await raw();
     bad.ws.send(JSON.stringify({ t: 'hello', pad: 'x'.repeat(200_000) }));
     await wait(() => expect(bad.closed?.code).toBe(1009));
-    // Ошибка протокола не должна уронить процесс: соседний клиент по-прежнему общается с Hub.
+    // A protocol error must not crash the process: the other client still talks to Hub.
     good.send({ t: 'ping' });
     await good.takeType('pong');
     expect(h.events.some((e) => e.event === 'ws_error')).toBe(true);
   });
 
-  it('первое сообщение — не hello: отказ и закрытие', async () => {
+  it('first message is not hello: refused and closed', async () => {
     h = await startHarness();
     const conn = await raw();
     conn.ws.send(JSON.stringify({ t: 'ping' }));
     await wait(() => expect(conn.closed?.code).toBe(4001));
   });
 
-  it('второе сообщение до ответа на hello закрывает соединение', async () => {
+  it('a second message before the hello reply closes the connection', async () => {
     h = await startHarness();
     const conn = await raw();
     conn.ws.send(JSON.stringify(hello(h.tokens.owner)));
@@ -76,20 +76,20 @@ describe('до входа', () => {
     await wait(() => expect(conn.closed?.code).toBe(4001));
   });
 
-  it('без hello за отведённое время соединение закрывается', async () => {
+  it('without hello within the allotted time the connection is closed', async () => {
     h = await startHarness({ limits: { helloTimeoutMs: 120 } });
     const conn = await raw();
     await wait(() => expect(conn.closed).toMatchObject({ code: 4001, reason: 'no hello' }));
   });
 
-  it('бинарное первое сообщение — отказ', async () => {
+  it('a binary first message is refused', async () => {
     h = await startHarness();
     const conn = await raw();
     conn.ws.send(Buffer.from([1, 2, 3]));
     await wait(() => expect(conn.closed?.code).toBe(4001));
   });
 
-  it('одновременных не вошедших с одного адреса — не больше предела, остальные получают 429', async () => {
+  it('concurrent unauthenticated ones from one address are capped, the rest get 429', async () => {
     h = await startHarness({ limits: { maxPreAuthPerAddress: 2 } });
     const headers = { 'cf-connecting-ip': '203.0.113.10' };
     const first = await raw(headers);
@@ -98,7 +98,7 @@ describe('до входа', () => {
     expect(first.refused ?? second.refused).toBeUndefined();
     expect(third.refused ?? third.closed?.code).toBeDefined();
     await wait(() => expect(third.refused === 429 || third.closed?.code === 1013).toBe(true));
-    // Другой адрес и локальный клиент без заголовка — не затронуты.
+    // Another address and a local client without the header are unaffected.
     const other = await raw({ 'cf-connecting-ip': '203.0.113.11' });
     const local = await raw();
     expect(other.refused).toBeUndefined();
@@ -106,7 +106,7 @@ describe('до входа', () => {
     for (const conn of [first, second, other, local]) conn.ws.close();
   });
 
-  it('общий предел внешних не мешает локальным клиентам', async () => {
+  it('the total limit for external clients does not hinder local ones', async () => {
     h = await startHarness({ limits: { maxPreAuthRemote: 2, maxPreAuthPerAddress: 2 } });
     const a = await raw({ 'cf-connecting-ip': '198.51.100.1' });
     const b = await raw({ 'cf-connecting-ip': '198.51.100.2' });
@@ -118,7 +118,7 @@ describe('до входа', () => {
     b.ws.close();
   });
 
-  it('серия неудачных входов: адрес на паузу (429 с Retry-After), другие и локальные работают', async () => {
+  it('series of failed logins: the address is paused (429, Retry-After), others and local ones work', async () => {
     h = await startHarness({ limits: { failuresBeforeBan: 3, banBaseMs: 60_000 } });
     const headers = { 'cf-connecting-ip': '203.0.113.50' };
     for (let i = 0; i < 3; i += 1) {
@@ -126,7 +126,7 @@ describe('до входа', () => {
       await conn.takeType('error');
       await wait(() => expect(conn.closed?.code).toBe(4003));
     }
-    // Верный токен с этого адреса во время паузы тоже не пускают.
+    // Even a valid token from this address is not let in during the pause.
     const blocked = await new Promise<{ status?: number; retryAfter?: string }>((resolve) => {
       const ws = new WebSocket(`ws://127.0.0.1:${h.port}`, { headers });
       ws.on('unexpected-response', (_req, res) =>
@@ -137,7 +137,7 @@ describe('до входа', () => {
     });
     expect(blocked.status).toBe(429);
     expect(Number(blocked.retryAfter)).toBeGreaterThan(0);
-    // Чужой адрес за туннелем — пускают.
+    // Another address behind the tunnel is let in.
     const stranger = await h.connect(
       h.tokens.owner,
       [{ name: 'lead', harness: 'claude' }],
@@ -147,12 +147,12 @@ describe('до входа', () => {
       },
     );
     await stranger.takeType('welcome');
-    // Локальный клиент без заголовка — тоже.
+    // So is a local client without the header.
     const local = await h.connect(h.tokens.operator, [{ name: 'op', harness: 'claude' }]);
     await local.takeType('welcome');
   });
 
-  it('локальные клиенты с неверным токеном не блокируют себя и других локальных', async () => {
+  it('local clients with a bad token block neither themselves nor other local ones', async () => {
     h = await startHarness({ limits: { failuresBeforeBan: 2 } });
     for (let i = 0; i < 6; i += 1) {
       const conn = await h.connect('dh_wrong-token-aaaaaaaaaaaa', []);
@@ -162,7 +162,7 @@ describe('до входа', () => {
     await peer.takeType('welcome');
   });
 
-  it('подделка заголовка не нужна и не работает: адрес берётся из CF-Connecting-IP только за туннелем, мусор — отдельная корзина', async () => {
+  it('header spoofing does not work: CF-Connecting-IP counts only behind the tunnel, garbage is separate', async () => {
     h = await startHarness({ limits: { failuresBeforeBan: 2 } });
     for (let i = 0; i < 2; i += 1) {
       const conn = await h.connect('dh_wrong-token-aaaaaaaaaaaa', [], undefined, {
@@ -177,7 +177,7 @@ describe('до входа', () => {
     local.ws.close();
   });
 
-  it('токены не попадают в лог', async () => {
+  it('tokens do not end up in the log', async () => {
     h = await startHarness();
     const wrong = 'dh_wrong-token-aaaaaaaaaaaa';
     const bad = await h.connect(wrong, []);
@@ -190,19 +190,19 @@ describe('до входа', () => {
   });
 });
 
-describe('после входа', () => {
-  it('предел размера поднимается: крупное сообщение (вложения) проходит, а сверх предела — закрытие', async () => {
+describe('after sign-in', () => {
+  it('the size limit goes up: a large message (attachments) passes, above the limit it closes', async () => {
     h = await startHarness({ limits: { postAuthMaxBytes: 300_000 } });
     const peer = await h.connect(h.tokens.owner, [{ name: 'lead', harness: 'claude' }]);
     await peer.takeType('welcome');
-    // Больше предела до входа (40 КБ), но меньше предела после.
+    // Above the pre-sign-in limit (40 KB) but below the limit after it.
     peer.send({ t: 'ping', pad: 'x'.repeat(150_000) });
     await peer.takeType('pong');
     peer.send({ t: 'ping', pad: 'x'.repeat(400_000) });
     await wait(() => expect(peer.closed?.code).toBe(1009));
   });
 
-  it('предел по умолчанию пропускает вложения: 5 файлов по 8 МБ в base64', async () => {
+  it('the default limit lets attachments through: 5 files of 8 MB in base64', async () => {
     h = await startHarness();
     const peer = await h.connect(h.tokens.owner, [{ name: 'lead', harness: 'claude' }]);
     await peer.takeType('welcome');
@@ -210,7 +210,7 @@ describe('после входа', () => {
     await peer.takeType('pong');
   });
 
-  it('частота сообщений: лишнее отбрасывается, соседи не страдают, поток закрывается', async () => {
+  it('message rate: the excess is dropped, neighbors do not suffer, a flood is closed', async () => {
     h = await startHarness({
       limits: { messagesPerSecond: 5, burst: 10, dropsBeforeClose: 40 },
     });
@@ -228,7 +228,7 @@ describe('после входа', () => {
     await calm.takeType('pong');
   });
 
-  it('обычный темп (пинг агента и работа) не задевается пределами по умолчанию', async () => {
+  it('normal pace (agent ping and work) does not hit the default limits', async () => {
     h = await startHarness();
     const peer = await h.connect(h.tokens.owner, [{ name: 'lead', harness: 'claude' }]);
     await peer.takeType('welcome');
@@ -236,7 +236,7 @@ describe('после входа', () => {
     for (let i = 0; i < 40; i += 1) await peer.takeType('pong');
   });
 
-  it('ошибка одного сообщения не мешает следующим и другим клиентам', async () => {
+  it('a failure on one message does not affect the next ones or other clients', async () => {
     h = await startHarness();
     const a = await h.connect(h.tokens.owner, [{ name: 'lead', harness: 'claude' }]);
     await a.takeType('welcome');

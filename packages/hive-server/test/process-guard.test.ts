@@ -23,8 +23,8 @@ function setup(stop: () => Promise<void> = async () => undefined, stopTimeoutMs 
   return { proc, events, exit, guards };
 }
 
-describe('защита процесса', () => {
-  it('необработанный reject пишется в лог с местом, процесс не выходит', () => {
+describe('process guard', () => {
+  it('an unhandled reject is logged with its location, the process does not exit', () => {
     const { proc, events, exit } = setup();
     proc.emit('unhandledRejection', new Error('boom'), Promise.resolve());
     expect(events[0]?.event).toBe('unhandled_rejection');
@@ -33,13 +33,13 @@ describe('защита процесса', () => {
     expect(exit).not.toHaveBeenCalled();
   });
 
-  it('reject не с Error тоже логируется', () => {
+  it('a reject with a non-Error is logged too', () => {
     const { proc, events } = setup();
     proc.emit('unhandledRejection', 'просто строка');
     expect(events[0]?.data?.['error']).toBe('просто строка');
   });
 
-  it('непойманное исключение: лог, stop, затем выход с кодом 1', async () => {
+  it('uncaught exception: log, stop, then exit with code 1', async () => {
     const order: string[] = [];
     const { proc, events, exit } = setup(async () => {
       order.push('stop');
@@ -51,7 +51,7 @@ describe('защита процесса', () => {
     expect(events.map((e) => e.event)).toEqual(['uncaught_exception', 'shutdown']);
   });
 
-  it('SIGTERM и SIGINT останавливают с кодом 0, повторный сигнал при зависшей остановке — выход сразу', async () => {
+  it('SIGTERM and SIGINT stop with code 0; a repeat signal while stop hangs exits at once', async () => {
     const { proc, exit } = setup(() => new Promise(() => undefined), 10_000);
     proc.emit('SIGTERM');
     await Promise.resolve();
@@ -60,14 +60,14 @@ describe('защита процесса', () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
-  it('зависшая остановка обрывается по времени', async () => {
+  it('a hung stop is cut off on timeout', async () => {
     const { proc, exit, events } = setup(() => new Promise(() => undefined), 30);
     proc.emit('SIGTERM');
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0));
     expect(events.some((e) => e.event === 'shutdown_timeout')).toBe(true);
   });
 
-  it('ошибка в stop не мешает выходу', async () => {
+  it('an error in stop does not prevent the exit', async () => {
     const { proc, exit, events } = setup(async () => {
       throw new Error('disk full');
     });
@@ -76,7 +76,7 @@ describe('защита процесса', () => {
     expect(events.some((e) => e.event === 'shutdown_error')).toBe(true);
   });
 
-  it('shutdown по причине (неверный токен): код настройки, повторный вызов — та же остановка', async () => {
+  it('shutdown for a cause (bad token): configuration exit code, a repeat call is the same stop', async () => {
     const stop = vi.fn(async () => undefined);
     const { guards, exit } = setup(stop);
     await Promise.all([
@@ -87,7 +87,7 @@ describe('защита процесса', () => {
     expect(exit).toHaveBeenCalledWith(EXIT_CONFIG);
   });
 
-  it('uninstall снимает обработчики', () => {
+  it('uninstall removes the handlers', () => {
     const { proc, guards } = setup();
     guards.uninstall();
     expect(proc.listenerCount('unhandledRejection')).toBe(0);
@@ -95,22 +95,22 @@ describe('защита процесса', () => {
   });
 });
 
-describe('токены не попадают в лог', () => {
-  it('redact убирает токены приглашений и Discord', () => {
+describe('tokens do not end up in the log', () => {
+  it('redact removes invite and Discord tokens', () => {
     const discord = `MTIzNDU2Nzg5MDEyMzQ1Njc4OQ.GabcDe.${'x'.repeat(27)}`;
     const text = redact(`failed for dh_abcdefghijklmnopqrstuvwx and ${discord}`);
     expect(text).not.toContain('dh_abcdefgh');
     expect(text).not.toContain(discord);
   });
 
-  it('describeError прячет токен из текста ошибки', () => {
+  it('describeError hides a token from the error text', () => {
     const { error } = describeError(new Error('bad token dh_abcdefghijklmnopqrstuvwx'));
     expect(error).toBe('Error: bad token dh_***');
   });
 });
 
-describe('обёртки', () => {
-  it('safely: исключение и reject одного вызова — в лог, следующий вызов работает', async () => {
+describe('wrappers', () => {
+  it('safely: an exception or reject of one call is logged, the next call works', async () => {
     const events: string[] = [];
     let n = 0;
     const run = safely(
@@ -132,7 +132,7 @@ describe('обёртки', () => {
     expect(events).toEqual(['tick_error', 'tick_error']);
   });
 
-  it('background: reject фоновой задачи — в лог', async () => {
+  it('background: a reject of a background task is logged', async () => {
     const events: string[] = [];
     background((event) => events.push(event), 'bg_error', Promise.reject(new Error('x')));
     await Promise.resolve();

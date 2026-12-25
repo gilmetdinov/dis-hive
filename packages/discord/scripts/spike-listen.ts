@@ -1,9 +1,9 @@
 /**
- * Спайк 2, живая часть (spec 12, этап 0; D6, D9, D15). Бот слушает каналы проекта:
- * - каждое сообщение человека пишет в журнал: длина текста, упоминания ролей и людей
- *   (видно, что приходит с MESSAGE_CONTENT и без него — флаг --no-content);
- * - на упоминание роли-департамента отвечает через вебхук под её именем в треде;
- * - публикует кнопку «Стоп проекта» и логирует нажатие (без реального стопа).
+ * Spike 2, live part. The bot listens to the project channels:
+ * - logs every message from a person: text length, role and user mentions
+ *   (shows what arrives with MESSAGE_CONTENT and without it, flag --no-content);
+ * - answers a department role mention via a webhook under its name in a thread;
+ * - posts a "Stop project" button and logs the press (no real stop).
  *   tsx --env-file=.env packages/discord/scripts/spike-listen.ts --project demo --log <file>
  */
 import { appendFileSync } from 'node:fs';
@@ -30,7 +30,7 @@ function arg(name: string): string | undefined {
 const token = process.env['DISCORD_TOKEN'];
 const guildId = process.env['DISCORD_SERVER_ID'];
 if (!token || !guildId) {
-  console.error('нужны DISCORD_TOKEN и DISCORD_SERVER_ID в окружении (--env-file)');
+  console.error('DISCORD_TOKEN and DISCORD_SERVER_ID are required in the environment (--env-file)');
   process.exit(2);
 }
 const projectId = arg('--project') ?? 'demo';
@@ -68,16 +68,16 @@ client.once(Events.ClientReady, async (ready) => {
   ) as TextChannel | undefined;
   log('ready', { bot: ready.user.tag, withContent, work: work?.id ?? null });
 
-  // /stop scope:project|all — детерминированный стоп (9.2), регистрируется на сервер.
+  // /stop scope:project|all: deterministic stop, registered on the server.
   const stop = new SlashCommandBuilder()
     .setName('stop')
-    .setDescription('Аварийный стоп (спайк: ничего не останавливает)')
+    .setDescription('Emergency stop (spike: stops nothing)')
     .addStringOption((option) =>
       option
         .setName('scope')
-        .setDescription('Что останавливать')
+        .setDescription('What to stop')
         .setRequired(true)
-        .addChoices({ name: 'проект', value: 'project' }, { name: 'всё', value: 'all' }),
+        .addChoices({ name: 'project', value: 'project' }, { name: 'all', value: 'all' }),
     );
   await guild.commands.set([stop.toJSON()]);
   log('commands', { registered: ['stop'] });
@@ -86,11 +86,11 @@ client.once(Events.ClientReady, async (ready) => {
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(`stop:project:${projectId}`)
-      .setLabel(`Стоп проекта ${projectId}`)
+      .setLabel(`Stop project ${projectId}`)
       .setStyle(ButtonStyle.Danger),
   );
   await work.send({
-    content: `Спайк 2: упомяните роль департамента (например <@&…> ${projectId}-dept-backend) — ответ придёт в треде от её имени. Кнопка ниже — проверка стопа (ничего не останавливает).`,
+    content: `Spike 2: mention a department role (e.g. <@&…> ${projectId}-dept-backend) and the answer will arrive in a thread under its name. The button below checks stop (it stops nothing).`,
     components: [row],
     allowedMentions: { parse: [] },
   });
@@ -136,8 +136,8 @@ client.on(Events.MessageCreate, async (message) => {
     await hook.send({
       threadId: thread.id,
       username: department.replace(`${projectId}-dept-`, ''),
-      content: `Принято (спайк): ответ роли **${department}** в треде. Текст вопроса ${
-        message.content ? `виден (${message.content.length} симв.)` : 'НЕ виден'
+      content: `Accepted (spike): reply of role **${department}** in a thread. The question text ${
+        message.content ? `is visible (${message.content.length} chars)` : 'is NOT visible'
       }.`,
       allowedMentions: { parse: [] },
     });
@@ -171,7 +171,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       isOwner: interaction.guild?.ownerId === interaction.user.id,
     });
     await interaction.reply({
-      content: `/stop ${scope} принят в #${channelName ?? '?'} (спайк: ничего не остановлено).`,
+      content: `/stop ${scope} accepted in #${channelName ?? '?'} (spike: nothing was stopped).`,
       flags: MessageFlags.Ephemeral,
     });
     return;
@@ -187,8 +187,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
   log('button', { customId: interaction.customId, roles, isOwner, allowed });
   await interaction.reply({
     content: allowed
-      ? `Стоп ${interaction.customId} принят (спайк: ничего не остановлено).`
-      : 'Нет права на стоп этого проекта.',
+      ? `Stop ${interaction.customId} accepted (spike: nothing was stopped).`
+      : 'No permission to stop this project.',
     flags: MessageFlags.Ephemeral,
   });
 });

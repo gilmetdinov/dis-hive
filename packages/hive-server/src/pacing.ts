@@ -1,17 +1,18 @@
 import type { AgentState } from './activity.js';
 
 /**
- * Темп правок доски офиса: Discord ограничивает правки сообщения, а доска меняется от каждого
- * статуса агента. Обычные изменения собираем в одну правку не чаще раза в 15 с; срочные (ждёт
- * ответа, упал, агент появился или пропал, нажата кнопка) — сразу.
+ * Pacing of office board edits: Discord rate-limits message edits, and the board changes on every
+ * agent status. Ordinary changes are batched into one edit at most every 15 s; urgent ones (waiting
+ * for an answer, crashed, agent appeared or gone, button pressed) go out at once.
  */
 export const OFFICE_CALM_MS = 15_000;
 
 /**
- * Когда перерисовать доску. `delay` — срочный запрос (через столько мс, 0 — сразу); без него
- * запрос обычный: не раньше чем через 15 с после прошлой правки. Уже взведённый срок (`pending`)
- * только приближается: срочное обгоняет обычное, обычное срочное не откладывает. Что рисовать,
- * решается в момент отрисовки по свежему состоянию, поэтому последнее изменение не теряется.
+ * When to redraw the board. `delay` is an urgent request (in this many ms, 0 = now); without it the
+ * request is ordinary: no sooner than 15 s after the last edit. An already armed deadline
+ * (`pending`)
+ * only moves closer: urgent overtakes ordinary, ordinary doesn't postpone urgent. What to draw is
+ * decided at render time from fresh state, so the last change is never lost.
  */
 export function officeDue(input: {
   now: number;
@@ -25,7 +26,7 @@ export function officeDue(input: {
   return pending === undefined ? wanted : Math.min(pending, wanted);
 }
 
-/** Статус агента меняет доску срочно: ждёт ответа, упал, появился или пропал. */
+/** An agent status changes the board urgently: waiting for an answer, crashed, appeared or gone. */
 export function statusUrgent(
   before: AgentState | undefined,
   after: AgentState,
@@ -36,7 +37,7 @@ export function statusUrgent(
   return (after === 'waiting' || after === 'error') && after !== before;
 }
 
-/** Сессии сервиса запуска: появилась, пропала, включилась или остановилась — срочно. */
+/** Host service sessions: appeared, gone, started or stopped — urgent. */
 export function sessionsUrgent(
   before: ReadonlyArray<{ name: string; running: boolean }>,
   after: ReadonlyArray<{ name: string; running: boolean }>,

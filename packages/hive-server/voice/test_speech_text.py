@@ -1,8 +1,8 @@
-"""Тесты speech_text.speakable: числа, слова, символы, пути, смешанные фразы агентов.
+"""Tests of speech_text.speakable: numbers, words, symbols, paths, mixed agent phrases.
 
-Запуск: ~/.dis-hive/tts-venv/bin/python -m unittest packages/hive-server/voice/test_speech_text.py
-(из корня репозитория) или `python test_speech_text.py` из этой папки.
-В таблицах ru ударения ('+') сняты: сравнивается чтение; ударения проверяются отдельно.
+Run: ~/.dis-hive/tts-venv/bin/python -m unittest packages/hive-server/voice/test_speech_text.py
+(from the repo root) or `python test_speech_text.py` from this folder.
+In the ru tables stress marks ('+') are removed: the reading is compared; stress is checked separately.
 """
 import os
 import random
@@ -273,7 +273,7 @@ class TestStress(unittest.TestCase):
 
 
 class TestAlphabetInvariant(unittest.TestCase):
-    """Модель молча выбрасывает всё вне алфавита - на выходе его быть не должно."""
+    """The model silently drops everything outside its alphabet: none of it may be in the output."""
 
     def test_all_table_cases(self):
         for cases in RU_GROUPS.values():
@@ -315,7 +315,7 @@ class TestAlphabetInvariant(unittest.TestCase):
 
 
 class TestSentenceSafety(unittest.TestCase):
-    """Вызывающий режет текст по [.!?…]: внутри чисел и имён точек остаться не должно."""
+    """The caller splits text at [.!?…]: no dots may remain inside numbers and names."""
 
     def test_no_dot_inside_numbers_and_names(self):
         for text in ("6.3", "v2.1.348", "3.14159", "hub.ts", "14.12.2026", "10.0.0.1", "$5.50", "node.js"):

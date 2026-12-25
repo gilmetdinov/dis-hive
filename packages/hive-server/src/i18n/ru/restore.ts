@@ -1,26 +1,26 @@
-/** Карточки после перезапуска Hub и ошибки файлов состояния. */
+/** Cards after a Hub restart and state file errors. */
 export const restore = {
-  /** Нажали кнопку карточки, а сессии, которая спрашивала, уже нет (закрыта или перезапущена). */
+  /** A card button was pressed, but the asking session is gone (closed or restarted). */
   sessionGone: (agent: string) =>
     `Сессия **${agent}**, которая это спросила, уже завершена — ответ некому передать.`,
-  /** Имя агента теперь занято агентом другого человека. */
+  /** The agent name is now taken by another person's agent. */
   ownerChanged: (agent: string) =>
     `Имя **${agent}** теперь у агента другого человека — ответ ему не передаётся.`,
-  /** Агент задал тот же вопрос ещё раз: отвечать на новой карточке. */
+  /** The agent asked the same question again: answer on the new card. */
   askedAgain: (link: string) => `Агент спросил это заново — ответьте на новой карточке: ${link}`,
-  /** Строка на старой карточке, когда появилась новая. */
+  /** Line on the old card when a new one appeared. */
   askedAgainLine: (link: string) => `↪️ спросил заново: ${link}`,
-  /** Строка на карточке, когда сессия, задавшая вопрос, завершилась. */
+  /** Line on the card when the session that asked has ended. */
   sessionGoneLine: '⚪ сессия завершена — ответ уже не нужен',
   answeredBy: (by: string) => `Здесь уже ответил ${by}.`,
-  /** Карточку Hub больше не помнит: она старше срока хранения решений. */
+  /** The Hub no longer remembers the card: older than the decision retention period. */
   expired: (days: number) =>
     `Эта карточка устарела: решения по карточкам хранятся ${days} дн. Если вопрос ещё нужен, агент задаст его заново.`,
-  /** Ответ записан, агент сейчас не на связи. */
+  /** Answer recorded, the agent is offline right now. */
   queued: (agent: string) => `-# **${agent}** сейчас не на связи — передадим, когда подключится.`,
 };
 
-/** Файлы состояния Hub: тексты для владельца установки (в консоли и журнале). */
+/** Hub state files: texts for the installation owner (console and log). */
 export const state = {
   corrupt: (file: string, copy: string, error: string) =>
     `Файл состояния dis-hive ${file} повреждён (${error}). Копия сохранена: ${copy}. Hub остановлен и файл не тронут: восстановите его из копии или резервной копии и запустите снова.`,

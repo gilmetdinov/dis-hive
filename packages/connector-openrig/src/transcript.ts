@@ -1,33 +1,32 @@
 import { readFileSync, statSync } from 'node:fs';
 
 /**
- * Порт хвоста JSONL Claude-сита из Telegram-бота владельца
- * (`a Telegram bot`: `SeatTail` + `clean_tui`, F9).
+ * JSONL tail of a Claude seat (`SeatTail` + `clean_tui`).
  *
- * Читаем только новые полные строки транскрипта, собираем текст хода и отдаём
- * его, когда ход закрыт: `system/turn_duration`, `system/stop_hook_summary` или
- * таймаут 8 с после `end_turn`. Файл не переписываем и сессию не трогаем.
+ * We read only new complete transcript lines, collect the turn's text and hand it out when the
+ * turn is closed: `system/turn_duration`, `system/stop_hook_summary` or an 8 s timeout after
+ * `end_turn`. The file is not rewritten and the session is not touched.
  */
 
 export interface TranscriptTurn {
-  /** Финальный ответ хода (тексты после последнего tool_use). */
+  /** Final answer of the turn (texts after the last tool_use). */
   final: string;
-  /** Нарратив до последнего инструмента — не ответ. */
+  /** Narration before the last tool is not the answer. */
   interim: string;
   tools: number;
-  /** Человек прервал ход (Esc): пометку для людей добавляет тот, кто показывает ответ. */
+  /** A person interrupted the turn (Esc): whoever shows the answer adds the note for people. */
   interrupted: boolean;
 }
 
 export interface TranscriptPollResult {
-  /** Сообщения, впитанные в сессию: реплики человека и queued_command. */
+  /** Messages taken into the session: the person's messages and queued_command. */
   inputs: string[];
-  /** Завершённые ходы. */
+  /** Completed turns. */
   turns: TranscriptTurn[];
 }
 
 export interface TranscriptTailOptions {
-  /** 8 секунд в оригинале: end_turn без turn_duration. */
+  /** 8 seconds in the original: end_turn without turn_duration. */
   endTurnTimeoutMs?: number;
   now?: () => number;
 }
@@ -40,14 +39,14 @@ interface TranscriptRecord {
   message?: { content?: unknown; stop_reason?: unknown };
 }
 
-// ANSI-последовательности TUI: контрольные символы здесь и есть цель.
+// TUI ANSI sequences: control characters are exactly the target here.
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
 
 const TUI_JUNK =
   /^[\s─━│╌┃┄╭╮╰╯▔▁]*$|⏵⏵|auto mode|shift\+tab|ctrl\+o|Tip:|esc to interrupt|^\s*❯\s*$|^\s*[✳✻✽✶·*]\s+[\p{L}\p{N}_]+…/u;
 
-/** Очистка TUI-вывода: ANSI, рамки, подсказки клавиш (порт `clean_tui`). */
+/** TUI output cleanup: ANSI, frames, key hints (a port of `clean_tui`). */
 export function cleanTui(text: string): string[] {
   const lines: string[] = [];
   for (const line of text.replace(ANSI, '').split(/\r?\n/)) {
@@ -87,8 +86,8 @@ function assistantBlocks(content: unknown): { texts: string[]; tools: number } {
 }
 
 /**
- * Хвост одного транскрипта. Экземпляр хранит смещение и буфер хода; состояние
- * принадлежит Bridge, поэтому класс не пишет на диск.
+ * Tail of one transcript. The instance keeps the offset and turn buffer; the state belongs to
+ * Bridge, so the class does not write to disk.
  */
 export class TranscriptTail {
   private path: string;
@@ -108,7 +107,7 @@ export class TranscriptTail {
     this.clock = options.now ?? (() => Date.now());
   }
 
-  /** Ставит смещение в конец файла: следим только за новыми записями. */
+  /** Sets the offset to the end of the file: only new records are followed. */
   seekEnd(): void {
     try {
       this.offset = statSync(this.path).size;
@@ -125,7 +124,7 @@ export class TranscriptTail {
     return this.offset;
   }
 
-  /** Переключение на новый транскрипт (компакция/рестарт сессии). */
+  /** Switch to a new transcript (compaction/session restart). */
   switchPath(path: string): void {
     this.path = path;
     this.offset = 0;
@@ -150,7 +149,7 @@ export class TranscriptTail {
       } catch {
         return this.flushByTimeout(result);
       }
-      // Только полные строки: обрезанный хвост дочитаем в следующий poll.
+      // Complete lines only: a truncated tail is finished on the next poll.
       const cut = data.lastIndexOf(0x0a) + 1;
       if (cut > 0) {
         this.offset += cut;

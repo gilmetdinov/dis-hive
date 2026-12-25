@@ -33,15 +33,15 @@ export function formatDelivered(msg: DeliveredMessage): string {
           : '';
     return `[dis-hive] Mail from agent ${msg.author}${role}, id ${msg.id}:\n${msg.text}\n${agentReplyHint(msg.author)}`;
   }
-  // Сообщения самого dis-hive (бюджет, гранты, приёмка): отвечать на них в Discord не нужно.
+  // Messages from dis-hive itself (budget, grants, review): no need to reply to them in Discord.
   if (msg.channel === 'dis-hive')
     return `[dis-hive] Notice from dis-hive, id ${msg.id}:\n${msg.text}`;
   return `[dis-hive] Message from ${msg.author} (Discord #${msg.channel}), id ${msg.id}:\n${msg.text}${replyHint(msg.id)}`;
 }
 
 /**
- * Как ответить — прямо в сообщении: Claude Code может держать инструменты MCP отложенными
- * (tool search), и модель без подсказки решает, что ответить в Discord нечем.
+ * How to reply, right in the message: Claude Code may keep MCP tools deferred
+ * (tool search), and without a hint the model decides it has nothing to reply in Discord with.
  */
 export function toolName(tool: string): string {
   return process.env['CLAUDE_PLUGIN_ROOT']
@@ -49,14 +49,14 @@ export function toolName(tool: string): string {
     : `mcp__dis-hive__${tool}`;
 }
 
-/** Куда людям пишут по-русски или по-английски: язык сервера — в каждом сообщении, чтобы не забывался. */
+/** Whether to write to people in Russian or English: the server language, in every message. */
 export function languageHint(language: Language | undefined): string {
   return language
     ? ` Write to people in ${LANGUAGE_NAME_FOR_AGENTS[language]} (the server language).`
     : '';
 }
 
-/** Как загрузить отложенный инструмент (только Claude). */
+/** How to load a deferred tool (Claude only). */
 function deferredHint(tool: string): string {
   return state.harness === 'claude'
     ? ` If it is deferred, first call ToolSearch with the query "select:${toolName(tool)}".`
@@ -68,12 +68,12 @@ function replyHint(id: string): string {
   return `\n(Reply in Discord with discord_post reply_to="${id}".${deferredHint('discord_post')}${language})`;
 }
 
-/** Письмо агента: отвечают ему же письмом, а не в Discord. */
+/** An agent's message: it is answered with a message back, not in Discord. */
 function agentReplyHint(author: string): string {
   return `(Reply with send_to_agent to="${author}", not in Discord.${deferredHint('send_to_agent')})`;
 }
 
-/** Поручение запоминаем на диск: после сжатия контекста хук напомнит о нём агенту. */
+/** Save the assignment to disk: after compaction the hook reminds the agent of it. */
 function rememberTask(msg: DeliveredMessage): void {
   if (!RECAP_KEY || msg.kind === 'note') return;
   try {
@@ -86,23 +86,23 @@ function rememberTask(msg: DeliveredMessage): void {
       at: Date.now(),
     });
   } catch (error) {
-    log(`поручение не записано: ${String(error)}`);
+    log(`assignment not saved: ${String(error)}`);
   }
 }
 
-/** Агент ответил на поручение (reply_to) или написал его автору — оно больше не висит. */
+/** The agent replied to the assignment (reply_to) or wrote to its author: it no longer hangs. */
 export function settleTask(match: { id?: string; from?: string }): void {
   if (!RECAP_KEY) return;
   try {
     clearTask(RECAP_KEY, match);
   } catch (error) {
-    log(`поручение не снято: ${String(error)}`);
+    log(`assignment not cleared: ${String(error)}`);
   }
 }
 
 /**
- * Канал точно показывает письма в сессии: её запустил dis-hive с флагом канала. В ручной сессии
- * Claude без флага уведомления канала молча пропадают — там входящие остаются единственным путём.
+ * The channel surely shows messages in the session: dis-hive started it with the channel flag. In a
+ * manual Claude session without it, channel notifications vanish silently: only the inbox works.
  */
 export function liveChannel(): boolean {
   return state.channelCapable && Boolean(process.env['DISHIVE_MANAGED']);
@@ -134,7 +134,7 @@ function wakeCodex(): void {
         'A Discord message arrived: fetch it with the check_messages tool and answer.',
       );
     } catch (error) {
-      log(`будильник: ${String(error)}`);
+      log(`alarm: ${String(error)}`);
     }
   }, 2_000);
   state.wakeTimer.unref();
@@ -184,8 +184,8 @@ export function connect(): void {
     }
     onServer(msg);
   });
-  // Встроенный WebSocket Node при неудачном подключении шлёт только `error`, без `close`:
-  // повтор планируем из обоих, но один раз.
+  // Node's built-in WebSocket sends only `error`, no `close`, on a failed connection:
+  // we schedule a retry from both, but only once.
   let retrying = false;
   const retry = () => {
     if (retrying) return;
@@ -208,14 +208,14 @@ export function connect(): void {
   });
   socket.addEventListener('error', () => {
     state.lastError = `cannot reach ${HUB_URL}`;
-    // close() на сокете в CONNECTING снова шлёт error — не вызываем, просто бросаем его.
+    // close() on a CONNECTING socket emits error again: don't call it, just drop the socket.
     if (socket.readyState !== WebSocket.OPEN) retry();
   });
 }
 
 /**
- * Соединение оборвалось: ответа на запросы, отправленные в него, уже не будет. Ждущим — ошибка
- * сразу, а не через таймаут; иначе квитанция нового соединения досталась бы чужому ожиданию.
+ * The connection dropped: requests sent over it will get no reply. Waiters get an error right
+ * away, not by timeout; otherwise the new connection's acknowledgement would reach a stale waiter.
  */
 function failPending(socket: WebSocket): void {
   if (state.ws !== socket) return;
@@ -225,7 +225,7 @@ function failPending(socket: WebSocket): void {
   state.pendingReqs.clear();
 }
 
-/** Запросы разрешения без вердикта — снова в Hub (после переподключения). */
+/** Permission requests without a verdict go to Hub again (after reconnecting). */
 function resendPermissions(): void {
   const old = Date.now() - PERMISSION_KEEP_MS;
   for (const [id, pending] of state.pendingPermissions) {
@@ -239,7 +239,7 @@ function resendPermissions(): void {
   }
 }
 
-/** Запрос разрешения из Claude Code — в Hub; нет связи — уйдёт, когда она появится. */
+/** Permission request from Claude Code to Hub; with no connection it goes once there is one. */
 export function askPermission(payload: Record<string, unknown> & { requestId: string }): void {
   state.pendingPermissions.set(payload.requestId, { payload, at: Date.now() });
   while (state.pendingPermissions.size > PERMISSION_MAX) {
@@ -251,12 +251,12 @@ export function askPermission(payload: Record<string, unknown> & { requestId: st
   void sendHub(payload).catch((error: unknown) => log(`permission: ${String(error)}`));
 }
 
-/** Сколько держать запрос разрешения без вердикта и сколько их помнить. */
+/** How long to hold a permission request without a verdict, and how many to remember. */
 const PERMISSION_KEEP_MS = 6 * 60 * 60_000;
 const PERMISSION_MAX = 20;
 
 function onServer(msg: ServerMessage): void {
-  // Письмо, ответ, вердикт: подтвердить получение; повтор после обрыва агенту не показывать.
+  // Message, answer, verdict: acknowledge receipt; don't show the agent a repeat after a drop.
   const receipt = receiptId(msg);
   if (receipt) {
     if (state.hubReceipts && state.ws?.readyState === WebSocket.OPEN)
@@ -268,7 +268,7 @@ function onServer(msg: ServerMessage): void {
       state.welcome = msg;
       state.connected = true;
       state.backoff = 1000;
-      // Hub мог выдать имя с суффиксом (вторая сессия той же учётки с тем же именем).
+      // Hub may return a suffixed name (a second session of the same account with the same name).
       if (!msg.agents.includes(state.agentName) && msg.agents.length === 1 && msg.agents[0]) {
         state.agentName = msg.agents[0];
       }
@@ -278,7 +278,7 @@ function onServer(msg: ServerMessage): void {
       state.serverLanguage = welcomeLanguage(msg.lang);
       rememberLanguage(state.serverLanguage);
       state.hubReceipts = msg.features?.includes(FEATURE_RECEIPTS) ?? false;
-      log(`подключено: проект ${msg.project} как ${msg.user.name}`);
+      log(`connected: project ${msg.project} as ${msg.user.name}`);
       reportCodexUsage(true);
       resendPermissions();
       return;
@@ -331,7 +331,8 @@ function onServer(msg: ServerMessage): void {
       return;
     case 'verdict':
       state.pendingPermissions.delete(msg.requestId);
-      // Ответ владельца на запрос разрешения — обратно в Claude Code (кто первый ответил: Discord или терминал).
+      // Owner's answer to a permission request goes back to Claude Code (Discord or terminal, first
+      // wins).
       if (state.channelCapable)
         notify('notifications/claude/channel/permission', {
           request_id: msg.requestId,
@@ -343,7 +344,7 @@ function onServer(msg: ServerMessage): void {
       return;
     case 'error':
       log(`Hub: ${msg.message}`);
-      // Ошибка конкретного запроса — сразу тому вызову, а не таймаутом через 15 с.
+      // A specific request's error goes to that call at once, not as a 15 s timeout.
       if (msg.ackId) {
         takeAckWaiter(msg.ackId)?.reject(new Error(msg.message));
         return;
@@ -377,17 +378,19 @@ function reportCodexUsage(force = false): void {
 
 setInterval(() => reportCodexUsage(), 60_000).unref();
 
-/** Квитанция с id — тому, кто спрашивал; без id (старый Hub) — первому в очереди. */
+/** Ack with an id goes to whoever asked; without one (old Hub), to the first in the queue. */
 function takeAckWaiter(id: string | undefined): (typeof state.pendingAcks)[number] | undefined {
   const index = id ? state.pendingAcks.findIndex((w) => w.id === id) : 0;
   return index >= 0 ? state.pendingAcks.splice(index, 1)[0] : undefined;
 }
 
-/** Сколько ждать квитанцию: Hub отвечает после публикации в Discord, а тот под нагрузкой медлит. */
+/** How long to wait for an ack: Hub replies after posting to Discord, which is slow under load. */
 const ACK_TIMEOUT_MS = 45_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-/** Таймаут — не отказ: запрос мог дойти. Агенту — что делать, чтобы не задвоить. */
+/**
+ * A timeout is not a refusal: the request may have arrived. Tell the agent how not to duplicate.
+ */
 function notConfirmed(seconds: number): Error {
   return new Error(
     `Hub has not confirmed this within ${seconds} s (Discord is probably slow). It may still go through: do not repeat it right away — check with read_history first, or wait for a reply.`,

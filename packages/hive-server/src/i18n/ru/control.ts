@@ -1,4 +1,4 @@
-/** Управление агентами из Discord: экран, кнопки, запуск, эффорт, риг. */
+/** Controlling agents from Discord: screen, buttons, launch, effort, rig. */
 export const ctl = {
   notConnected: 'агент не подключён',
   timeout: 'не ответил вовремя (обнови dis-hive на компьютере агента)',
@@ -178,7 +178,7 @@ export const rig = {
     `команда ${name}: ${action} (${by}) — ${ok ? 'ок' : 'ошибка'}`,
 };
 
-/** Заметки под сообщением человека: кому передано, кто выключен. */
+/** Notes under a person's message: who it went to, who is switched off. */
 export const route = {
   denied: {
     operator: 'нет права ставить задачи в проекте',

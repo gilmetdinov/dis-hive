@@ -12,7 +12,7 @@ import type { RigPort } from './rig.js';
 import type { Seat } from './seats.js';
 
 export const RETRY_MS = 15_000;
-/** Сколько держим недоставленное сообщение, прежде чем сдаться. */
+/** How long to hold an undelivered message before giving up. */
 export const QUEUE_TTL_MS = REPLY_WINDOW_MS;
 const SEATS_CACHE_MS = 3_000;
 
@@ -21,7 +21,7 @@ interface QueueItem {
   seatId: string;
   agent: string;
   text: string;
-  /** Discord msg id (для deliver) — по нему ловим начало хода. */
+  /** Discord msg id (for deliver): the start of the turn is caught by it. */
   msgId?: string;
   enqueuedAt: number;
   nextTryAt: number;
@@ -35,19 +35,19 @@ interface SeatRuntime {
 
 export interface AdapterOptions {
   rig: RigPort;
-  /** Отправка `post` в Hub. */
+  /** Send a `post` to Hub. */
   post: (agent: string, text: string, replyTo?: string, notice?: Coded, tail?: Coded) => void;
-  /** Язык сервера (сообщает Hub): на нём агент пишет людям. */
+  /** Server language (reported by Hub): the agent writes to people in it. */
   language?: () => Language | undefined;
   dryRun?: boolean;
   now?: () => number;
   log?: (line: string) => void;
-  /** Управляемая компакция по файлам проекта (подменяется в тестах). */
+  /** Managed compaction from project files (replaced in tests). */
   compactionActive?: (seat: Seat) => boolean;
   makeTail?: (path: string) => TranscriptTail;
 }
 
-/** Склейка: Hub-события ↔ `rig` CLI. Вся ветвящаяся логика — в чистых модулях. */
+/** Wiring: Hub events ↔ `rig` CLI. All branching logic is in pure modules. */
 export class RigAdapter {
   private readonly rig: RigPort;
   private readonly post: AdapterOptions['post'];
@@ -58,7 +58,7 @@ export class RigAdapter {
   private readonly compactionActive: (seat: Seat) => boolean;
   private readonly makeTail: (path: string) => TranscriptTail;
 
-  /** имя агента → место */
+  /** agent name → seat */
   private agentToSeat = new Map<string, string>();
   private seats = new Map<string, Seat>();
   private seatsAt = 0;
@@ -78,7 +78,7 @@ export class RigAdapter {
     this.makeTail = options.makeTail ?? ((path) => new TranscriptTail(path));
   }
 
-  /** Обнаружение мест и декларации агентов для `hello`. */
+  /** Seat discovery and agent declarations for `hello`. */
   async discover(): Promise<AgentDecl[]> {
     await this.refreshSeats(true);
     const names = assignAgentNames([...this.seats.keys()]);
@@ -104,7 +104,7 @@ export class RigAdapter {
     return this.agentToSeat.get(agent);
   }
 
-  /** Риг для офиса: сколько мест запущено. */
+  /** The rig for the office: how many seats are running. */
   rigSummary(): { running: number; total: number } {
     const seats = [...this.seats.values()].filter((s) => s.nodeKind === 'agent');
     return {
@@ -113,7 +113,7 @@ export class RigAdapter {
     };
   }
 
-  /** Статус каждого места для офиса Discord: состояние, шаг, модель, контекст. */
+  /** Status of each seat for the Discord office: state, step, model, context. */
   async statuses(): Promise<AgentStatus[]> {
     await this.refreshSeats(false);
     const out: AgentStatus[] = [];
@@ -131,7 +131,7 @@ export class RigAdapter {
         out.push(status);
         continue;
       }
-      // Работает ли место — знает риг; что именно делает — транскрипт.
+      // The rig knows whether a seat is working; the transcript, what exactly it does.
       const rigBusy = ['running', 'working', 'busy'].includes(seat.activity);
       status.state = rigBusy ? 'working' : 'idle';
       if (seat.transcriptPath && existsSync(seat.transcriptPath)) {
@@ -146,7 +146,7 @@ export class RigAdapter {
           if (activity.lastAt) status.lastAt = activity.lastAt;
           if (!status.model && activity.model) status.model = activity.model;
         } catch {
-          // транскрипт не прочитался — по активности рига
+          // transcript unreadable: go by rig activity
         }
       }
       if (seat.needsAttention) {
@@ -172,7 +172,7 @@ export class RigAdapter {
     return cleanScreen(await this.rig.screen(seatId, 45));
   }
 
-  /** Вариант диалога: цифрой или стрелками по меню без номеров (`p2`). */
+  /** Dialog option: by digit, or by arrows in an unnumbered menu (`p2`). */
   async choose(agent: string, key: string): Promise<void> {
     if (/^\d$/.test(key)) return this.key(agent, key as `${number}`);
     const n = Number(/^p(\d)$/.exec(key)?.[1] ?? NaN);
@@ -203,7 +203,7 @@ export class RigAdapter {
   onStop(agent: string, by: string): void {
     const seatId = this.agentToSeat.get(agent);
     if (!seatId) return this.log(`stop for an unknown agent ${agent}`);
-    // Ещё не доставленные задачи этому месту теряют смысл: стоп их отменяет.
+    // Tasks for this seat not delivered yet become pointless: stop cancels them.
     this.queue = this.queue.filter((q) => !(q.seatId === seatId && q.kind === 'deliver'));
     this.enqueue({ kind: 'stop', seatId, agent, text: formatStop(by) });
   }
@@ -217,7 +217,7 @@ export class RigAdapter {
     return this.queue.length;
   }
 
-  /** Один шаг: очередь доставки + хвосты транскриптов. Не реентерабелен. */
+  /** One step: delivery queue + transcript tails. Not reentrant. */
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
@@ -240,7 +240,7 @@ export class RigAdapter {
     const list = await this.rig.listSeats();
     this.seats = new Map(list.map((s) => [s.id, s]));
     this.seatsAt = t;
-    // Транскрипт мог смениться (компакция/рестарт места).
+    // The transcript may have changed (compaction/seat restart).
     for (const [seatId, rt] of this.runtimes) {
       const path = this.seats.get(seatId)?.transcriptPath;
       if (path && path !== rt.tail.currentPath()) rt.tail.switchPath(path);
@@ -257,7 +257,7 @@ export class RigAdapter {
         this.post(item.agent, lost.text, undefined, lost.coded);
         continue;
       }
-      // Порядок внутри места сохраняем: пока первое не ушло, остальные ждут.
+      // Order within a seat is kept: until the first one leaves, the rest wait.
       if (blocked.has(item.seatId) || t < item.nextTryAt) {
         blocked.add(item.seatId);
         remaining.push(item);
@@ -293,7 +293,7 @@ export class RigAdapter {
     try {
       return screenShowsCompacting(await this.rig.capture(seat.id));
     } catch {
-      // не смогли прочитать экран — не блокируем по догадке
+      // could not read the screen: don't block on a guess
       return false;
     }
   }
@@ -301,7 +301,7 @@ export class RigAdapter {
   private async sendOut(item: QueueItem, seat: Seat | undefined): Promise<boolean> {
     const runtime =
       item.kind === 'deliver' && !this.dryRun ? this.runtimeFor(item.seatId, seat) : undefined;
-    // База хвоста — до отправки, чтобы не пропустить свой ввод.
+    // Tail baseline before sending, so our own input is not missed.
     runtime?.tail.seekEnd();
     if (this.dryRun) {
       this.log(`[dry-run] rig send ${item.seatId} ${JSON.stringify(item.text)}`);
@@ -350,8 +350,9 @@ export class RigAdapter {
         const stopped = out.turn.interrupted ? coded('rig.interrupted', {}) : undefined;
         this.post(agent, text, out.replyTo, undefined, stopped);
       } else if (out.turn.interrupted) {
-        // Ход прервали до ответа: пометка — вся реплика. Кодом и текстом (старый Hub не знает `tail`,
-        // а пустое сообщение Discord не примет).
+        // Turn interrupted before an answer: the note is the whole reply. As code and text (an old
+        // Hub
+        // does not know `tail`, and Discord rejects an empty message).
         const stopped = said('rig.interrupted', {});
         this.post(agent, stopped.text, out.replyTo, stopped.coded);
       }

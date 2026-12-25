@@ -37,7 +37,7 @@ export interface ExistingGuild {
     name: string;
     type: string;
     parentName?: string;
-    /** Если состояние канала известно, сравнение идёт и по overwrites. */
+    /** If the channel's state is known, overwrites are compared too. */
     overwrites?: OverwritePlan[];
   }>;
 }
@@ -47,7 +47,7 @@ export interface GuildDiff {
   rolesToUpdate: RolePlan[];
   channelsToCreate: ChannelPlan[];
   channelsToUpdate: ChannelPlan[];
-  /** Существующее, чего нет в плане: не удаляем и не переименовываем. */
+  /** Existing items absent from the plan: neither deleted nor renamed. */
   untouchedRoles: string[];
   untouchedChannels: string[];
 }
@@ -93,17 +93,19 @@ function planChannel(
   return plan;
 }
 
-/** Проект плана; `names` — имена его каналов, если они не по шаблону (сервер ещё на прежнем языке). */
+/**
+ * A plan project; `names`: its channel names if not per template (server still on old language).
+ */
 export interface PlanProject {
   id: string;
   names?: Partial<ChannelNames>;
 }
 
 /**
- * План сервера: роли и каналы каждого проекта (`{proj}` → id) плюс общие роли и
- * каналы сервера ровно один раз. Имена каналов, которые на сервере уже называются иначе
- * (идёт смена языка), передаются в `names`, чтобы план не завёл дубли. Общие каналы не зависят от состава проектов,
- * поэтому добавление проекта не переписывает их права (spec 8.5, идемпотентность).
+ * Server plan: roles and channels of every project (`{proj}` → id) plus the shared server roles
+ * and channels exactly once. Channel names that differ on the server already (a language change
+ * is under way) are passed in `names` so the plan makes no duplicates. Shared channels do not
+ * depend on the project set, so adding a project does not rewrite their permissions (idempotent).
  */
 export function planGuild(
   template: GuildTemplate,
@@ -139,10 +141,10 @@ export function planGuild(
 }
 
 /**
- * Discord не даёт выставлять в overwrites права, которых у бота нет в этом канале,
- * а при создании канала в категории — в самой категории. Поэтому allow у `@bot`
- * расширяется до всех прав, которые канал (для категории — и её дочерние каналы)
- * разрешает или запрещает. Найдено в спайке 2: без этого `POST /channels` → 50013.
+ * Discord does not let overwrites set permissions the bot lacks in that channel, and when
+ * creating a channel in a category, in the category itself. So the `@bot` allow is widened to
+ * every permission the channel (for a category, also its children) allows or denies.
+ * Found the hard way: without this `POST /channels` → 50013.
  */
 function withBotAccess(channels: ChannelPlan[]): ChannelPlan[] {
   const namesIn = (channel: ChannelPlan) =>
@@ -165,7 +167,7 @@ function withBotAccess(channels: ChannelPlan[]): ChannelPlan[] {
   });
 }
 
-/** Все overwrites шаблона, без подстановки проекта. */
+/** All template overwrites, without project substitution. */
 function templateOverwrites(template: GuildTemplate): OverwritePlan[] {
   return [...template.projectChannels, ...template.serverChannels].flatMap((channel) =>
     Object.entries(channel.access).map(([role, access]) => overwriteFor(role, access)),
@@ -173,10 +175,10 @@ function templateOverwrites(template: GuildTemplate): OverwritePlan[] {
 }
 
 /**
- * Минимальные права бота для применения плана (spec 8.5). Discord не даёт без
- * `ADMINISTRATOR` выставлять в overwrites права, которых нет у самого бота, поэтому
- * к базовому набору добавляется каждое право, встречающееся в allow/deny шаблона.
- * `ADMINISTRATOR` не запрашивается никогда: проверяется тестом.
+ * Minimal bot permissions to apply the plan. Without `ADMINISTRATOR` Discord does not allow
+ * setting in overwrites permissions the bot itself lacks, so every permission found in the
+ * template's allow/deny is added to the base set.
+ * `ADMINISTRATOR` is never requested: a test checks it.
  */
 export function requiredBotPermissions(template: GuildTemplate): bigint {
   const bits = new Set<bigint>([
@@ -202,7 +204,7 @@ export function requiredBotPermissions(template: GuildTemplate): bigint {
   return [...bits].reduce((acc, value) => acc | value, 0n);
 }
 
-/** Права, которые план использует в overwrites: список имён для проверок и UI. */
+/** Permissions the plan uses in overwrites: a list of names for checks and UI. */
 export function plannedPermissions(plan: GuildPlan): string[] {
   const names = new Set<string>();
   for (const channel of plan.channels) {
@@ -230,8 +232,8 @@ function sameOverwrites(a: OverwritePlan[], b: OverwritePlan[]): boolean {
 }
 
 /**
- * Сравнение желаемого с существующим (spec 8.5): дубликаты не создаются,
- * чужое не удаляется, отличия — только создание/обновление.
+ * Compares desired with existing: no duplicates are created, foreign items are not deleted,
+ * differences only mean create/update.
  */
 export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff {
   const existingRoles = new Map(existing.roles.map((role) => [role.name, role]));
@@ -268,7 +270,7 @@ export function diffPlan(desired: GuildPlan, existing: ExistingGuild): GuildDiff
       continue;
     }
     if (current.overwrites === undefined) {
-      // Состояние прав неизвестно — обновляем, чтобы не оставить канал с чужими правами.
+      // Permission state unknown: update, so the channel is not left with foreign permissions.
       channelsToUpdate.push(channel);
       continue;
     }

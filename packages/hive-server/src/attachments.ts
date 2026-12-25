@@ -5,23 +5,23 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { DeliveredMessage } from './wire.js';
 
-/** Вложения из Discord: скачать в ~/.dis-hive/inbox/<msg>/ и дать агенту строки с путями. */
+/** Discord attachments: download to ~/.dis-hive/inbox/<msg>/, give the agent lines with paths. */
 
-/** Файл больше — не скачиваем; считается по фактическим байтам, а не по заявленному размеру. */
+/** A larger file is not downloaded; counted by actual bytes, not by the declared size. */
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
-/** Всего на одно сообщение. */
+/** Total for one message. */
 export const MAX_MESSAGE_BYTES = 100 * 1024 * 1024;
-/** На скачивание одного файла (подключение и тело вместе). */
+/** For downloading one file (connection and body together). */
 export const DOWNLOAD_TIMEOUT_MS = 60_000;
-/** Сколько хранить скачанное. */
+/** How long to keep downloads. */
 export const INBOX_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
-/** Файлы вложений Discord лежат только здесь. */
+/** Discord attachment files live only here. */
 export const ALLOWED_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net'];
 
 export const defaultInbox = (): string => join(homedir(), '.dis-hive', 'inbox');
 
 export interface DownloadOptions {
-  /** Подмена для тестов. */
+  /** Override for tests. */
   fetch?: typeof fetch;
   maxFileBytes?: number;
   maxMessageBytes?: number;
@@ -29,7 +29,7 @@ export interface DownloadOptions {
   now?: () => number;
 }
 
-/** Адрес вложения: только https и CDN Discord, без логина и нестандартного порта. */
+/** Attachment URL: only https and the Discord CDN, no credentials or non-standard port. */
 export function checkAttachmentUrl(raw: string): URL {
   let url: URL;
   try {
@@ -46,7 +46,7 @@ export function checkAttachmentUrl(raw: string): URL {
 
 class TooLarge extends Error {}
 
-/** Тело ответа — в файл потоком; сверх лимита обрываем и не оставляем ничего на диске. */
+/** Stream the response body to a file; over the limit we abort and leave nothing on disk. */
 async function saveBody(
   response: Response,
   path: string,
@@ -81,7 +81,7 @@ async function saveBody(
     renameSync(part, path);
     return total;
   } catch (error) {
-    // Оборванный поток может создать файл уже после удаления — сначала дождаться его закрытия.
+    // An aborted stream may create the file after removal: wait for it to close first.
     if (!file.closed) await new Promise<void>((done) => file.once('close', () => done()));
     rmSync(part, { force: true });
     throw error;
@@ -103,13 +103,13 @@ export async function downloadAttachments(
     timeoutMs = DOWNLOAD_TIMEOUT_MS,
     now = Date.now,
   } = options;
-  // Прибираем старое при очередной загрузке, но не чаще раза в час.
+  // Old files are cleaned up on the next download, but no more than once an hour.
   if (now() - lastClean > 60 * 60_000) {
     lastClean = now();
     try {
       cleanInbox(root, now());
     } catch {
-      // уборка не должна мешать доставке
+      // cleanup must not get in the way of delivery
     }
   }
   const dir = join(root, safeId(msg.id));
@@ -123,7 +123,7 @@ export async function downloadAttachments(
       const url = checkAttachmentUrl(file.url);
       if (used >= maxMessageBytes) throw new TooLarge();
       const signal = AbortSignal.timeout(timeoutMs);
-      // Редиректы не идём: ответ с другого адреса — уже не CDN Discord.
+      // No redirects followed: a response from another address is no longer the Discord CDN.
       const response = await doFetch(url, { signal, redirect: 'manual' });
       if (!response.ok) {
         await response.body?.cancel();
@@ -155,12 +155,12 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Имя папки сообщения: только буквы, цифры, `_` и `-`; пустое не бывает. */
+/** Message folder name: only letters, digits, `_` and `-`; never empty. */
 function safeId(id: string): string {
   return id.replace(/[^\w-]/g, '').slice(0, 40) || 'message';
 }
 
-/** Путь файла внутри папки сообщения; выйти за неё имя, пришедшее от человека, не может. */
+/** File path inside the message folder; a human-supplied name cannot escape it. */
 function fileIn(dir: string, index: number, name: string): string {
   const path = resolve(dir, `${index}-${safeName(name)}`);
   if (!path.startsWith(`${resolve(dir)}${sep}`)) throw new Error('unsafe file name');
@@ -170,7 +170,7 @@ function fileIn(dir: string, index: number, name: string): string {
 const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 
 export function safeName(name: string): string {
-  // Разделители обоих видов вырезаем сами: basename() на macOS не знает `\`, а имя могли дать с Windows.
+  // Strip both separators ourselves: basename() on macOS ignores `\`, the name may be from Windows.
   let clean = basename(name.replace(/\\/g, '/'))
     .replace(/[^\p{L}\p{N}._ -]/gu, '_')
     .replace(/^[. ]+/, '')
@@ -180,7 +180,7 @@ export function safeName(name: string): string {
   return clean || 'file';
 }
 
-/** Удалить из inbox папки сообщений, к которым не прикасались дольше недели. Возвращает число удалённых. */
+/** Delete inbox message folders untouched for over a week. Returns the number deleted. */
 export function cleanInbox(
   root = defaultInbox(),
   now = Date.now(),
@@ -201,7 +201,7 @@ export function cleanInbox(
       rmSync(path, { recursive: true, force: true });
       removed += 1;
     } catch {
-      // исчезло или занято — в другой раз
+      // gone or busy: another time
     }
   }
   return removed;

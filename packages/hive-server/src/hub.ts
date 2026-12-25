@@ -32,10 +32,10 @@ import {
 import { ConnectionGate, DEFAULT_WS_LIMITS, clientAddress, type WsLimits } from './ws-limits.js';
 
 /**
- * Hub: сборка частей, запуск и остановка. Вся работа — в модулях, которые получают общий
- * контекст `HubCtx` явно: гильдия (`guild-setup`), сообщения людей (`inbound`), команды и кнопки
- * (`command-handlers`, `buttons`), WebSocket агентов (`ws-server`, `ws-chat`, `ws-state`),
- * офис, карточки, студия и голос — см. модули рядом.
+ * Hub: assembling the parts, start and stop. All the work is in modules that receive the shared
+ * `HubCtx` context explicitly: guild (`guild-setup`), human messages (`inbound`), commands and
+ * buttons (`command-handlers`, `buttons`), agent WebSocket (`ws-server`, `ws-chat`, `ws-state`),
+ * office, cards, studio and voice: see the neighbouring modules.
  */
 export class Hub {
   private readonly ctx: HubCtx;
@@ -43,11 +43,11 @@ export class Hub {
   private readonly gate: ConnectionGate;
   private readonly sleeper = new Sleeper();
   private failed = false;
-  /** Агенты, поднятые с диска: не вернутся за обычный срок — забываются, как любые отключившиеся. */
+  /** Agents loaded from disk: not back in the usual time, forgotten like any disconnected one. */
   private restored: Map<Project, string[]>;
   /**
-   * Что делать, когда запуск не лечится повтором (неверный токен, не включены intents, бот не на
-   * сервере): сообщение человеку и выход. CLI подменяет это на остановку с сохранением состояния.
+   * What to do when retrying can't fix startup (bad token, intents off, bot not on the server):
+   * message the person and exit. The CLI replaces this with a stop that saves state.
    */
   onFatal: (error: FatalStartupError) => void = (error) => {
     this.ctx.log('fatal', { message: error.message });
@@ -55,7 +55,7 @@ export class Hub {
     process.exit(EXIT_CONFIG);
   };
 
-  /** Паузы повторов запуска (в тестах короткие). */
+  /** Startup retry delays (short in tests). */
   private readonly retry: BackoffOptions;
 
   constructor(
@@ -82,8 +82,8 @@ export class Hub {
         GatewayIntentBits.GuildVoiceStates,
       ],
       partials: [Partials.Message],
-      // Переименования каналов Discord лимитирует жёстко (дважды за 10 минут на канал): при такой
-      // остановке не ждём десять минут молча, а откладываем повтор (`ChannelRenamer`).
+      // Discord strictly limits channel renames (twice per 10 minutes per channel): on such a stop
+      // we don't silently wait ten minutes but defer a retry (`ChannelRenamer`).
       rest: { rejectOnRateLimit: (data) => ctx.renamer.rejects(data) },
     });
     const ctx: HubCtx = {
@@ -128,7 +128,7 @@ export class Hub {
       t: messages(lang),
     };
     this.ctx = ctx;
-    // Рестарт незаметен: почта, вопросы, карточки и связи сообщений — с диска.
+    // Restart goes unnoticed: mail, questions, cards and message links come from disk.
     this.restored = restoreVolatile(ctx);
   }
 
@@ -138,7 +138,7 @@ export class Hub {
     for (const [project, names] of this.restored) forgetLater(ctx, project, names);
     this.restored.clear();
     client.once(Events.ClientReady, () => void this.whenReady());
-    // Без этих обработчиков ошибка соединения с Discord роняет весь процесс.
+    // Without these handlers a Discord connection error brings the whole process down.
     client.on(Events.Error, (error) => log('discord_error', describeError(error)));
     client.on(Events.ShardError, (error, shard) =>
       log('discord_shard_error', { shard, ...describeError(error) }),
@@ -180,7 +180,7 @@ export class Hub {
           log('modal_error', { error: String(error) }),
         );
     });
-    // Каждое отправленное, поправленное и удалённое сообщение — в счётчик, раз в минуту в лог.
+    // Every sent, edited and deleted message goes to the counter, logged once a minute.
     client.rest.on(
       'response',
       safely(log, 'traffic_error', (request, response) => {
@@ -194,7 +194,7 @@ export class Hub {
       }),
       60_000,
     ).unref();
-    // Сеть или Discord недоступны — ждём с нарастающей паузой; неверный токен или intents — исключение с пояснением.
+    // Network or Discord down: wait with growing delay; bad token or intents: throw and explain.
     const loggedIn = await retryStartup(
       async () => {
         await client.login(ctx.options.token);
@@ -207,7 +207,7 @@ export class Hub {
     const wss = new WebSocketServer({
       port: ctx.options.port,
       host: '127.0.0.1',
-      // До входа — малый предел сообщения; после `hello` ws-server поднимает его под вложения агентов.
+      // Small message limit before login; after `hello` ws-server raises it for agent attachments.
       maxPayload: limits.preAuthMaxBytes,
       verifyClient: (info, done) => {
         const refusal = this.gate.check(clientAddress(info.req));
@@ -234,7 +234,7 @@ export class Hub {
     wss.on('error', (error) => log('wss_error', describeError(error)));
     setInterval(() => heartbeat(ctx), 30_000).unref();
     ctx.desk.start();
-    // Офис: «свободен N мин» стареет — перерисовка раз в минуту (без изменений не трогаем).
+    // Office: "idle for N min" goes stale, so redraw every minute (untouched if unchanged).
     setInterval(
       safely(log, 'office_error', () => {
         for (const project of ctx.projects.values()) scheduleOffice(ctx, project);
@@ -244,7 +244,7 @@ export class Hub {
     log('listening', { port: (wss.address() as AddressInfo).port });
   }
 
-  /** Бот подключился: готовим сервер Discord; временный сбой — повтор, неисправимый — `onFatal`. */
+  /** Bot connected: prepare the Discord server; retry on temporary failure, else `onFatal`. */
   private async whenReady(): Promise<void> {
     const { ctx } = this;
     try {
@@ -268,9 +268,9 @@ export class Hub {
   async stop(): Promise<void> {
     this.sleeper.stop();
     this.ctx.renamer.stop();
-    // Оперативное состояние — на диск до закрытия соединений: следующий Hub продолжит с него.
+    // Operational state goes to disk before connections close: the next Hub continues from it.
     stopSaving(this.ctx, true);
-    // Клиентам — «сервер останавливается» (они переподключатся сами), а не тишина и таймаут.
+    // Tell clients "server is stopping" (they reconnect by themselves), not silence and a timeout.
     for (const ws of this.wss?.clients ?? []) {
       try {
         ws.close(1001, 'hub stopping');

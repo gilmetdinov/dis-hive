@@ -30,7 +30,7 @@ function setup(opts: { dryRun?: boolean } = {}) {
     lifecycle: vi.fn(async () => 'ok'),
   };
   const posts: Array<[string, string, string | undefined]> = [];
-  /** Коды служебных фраз и пометок, что ушли вместе с постами. */
+  /** Codes of the service phrases and notes sent along with posts. */
   const codes: string[] = [];
   const pollQueue: Array<{
     inputs: string[];
@@ -66,7 +66,7 @@ const msg = {
 };
 
 describe('RigAdapter', () => {
-  it('объявляет места агентами', async () => {
+  it('announces seats as agents', async () => {
     const { adapter } = setup();
     expect(await adapter.discover()).toEqual([
       {
@@ -80,7 +80,7 @@ describe('RigAdapter', () => {
     ]);
   });
 
-  it('доставляет свободному месту и зеркалит ответ', async () => {
+  it('delivers to a free seat and mirrors the reply', async () => {
     const { adapter, rig, posts, pollQueue } = setup();
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
@@ -99,7 +99,7 @@ describe('RigAdapter', () => {
     expect(posts).toEqual([['dev-build.tl', 'сделано', '9']]);
   });
 
-  it('при компакции держит в очереди, один раз пишет уведомление, ретрай через 15 с', async () => {
+  it('queues during compaction, posts a notice once, retries after 15 s', async () => {
     const { adapter, rig, state, posts, codes, advance } = setup();
     await adapter.discover();
     state.screen = '✻ Compacting conversation… (3s)\n';
@@ -119,7 +119,7 @@ describe('RigAdapter', () => {
     expect(adapter.queued).toBe(0);
   });
 
-  it('stop снимает недоставленные задачи и уходит как сообщение', async () => {
+  it('stop drops undelivered tasks and goes out as a message', async () => {
     const { adapter, rig, state } = setup();
     await adapter.discover();
     state.seat = mkSeat({ needsAttention: true });
@@ -134,7 +134,7 @@ describe('RigAdapter', () => {
     );
   });
 
-  it('язык сервера доходит до места: агенту подсказано, на чём писать людям', async () => {
+  it('the server language reaches the seat: the agent is told how to write to people', async () => {
     const { adapter, rig } = setup({ language: () => 'en' });
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
@@ -142,7 +142,7 @@ describe('RigAdapter', () => {
     expect(rig.send.mock.calls[0]?.[1]).toContain('Write to people in English');
   });
 
-  it('прерванный ход с ответом: текст как есть, пометка кодом в хвосте (Hub скажет её на языке сервера)', async () => {
+  it('interrupted turn with a reply: text as is, note as a tail code (Hub localizes it)', async () => {
     const { adapter, posts, codes, pollQueue } = setup();
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
@@ -158,7 +158,7 @@ describe('RigAdapter', () => {
     expect(codes).toEqual(['rig.interrupted']);
   });
 
-  it('прерванный ход без ответа: пометка — вся реплика, и кодом, и текстом (старый Hub не примет пустую)', async () => {
+  it('interrupted turn without a reply: the note is the whole post, code and text', async () => {
     const { adapter, posts, codes, pollQueue } = setup();
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
@@ -174,7 +174,7 @@ describe('RigAdapter', () => {
     expect(codes).toEqual(['rig.interrupted']);
   });
 
-  it('dry-run не вызывает rig send', async () => {
+  it('dry-run does not call rig send', async () => {
     const { adapter, rig } = setup({ dryRun: true });
     await adapter.discover();
     adapter.onDeliver('dev-build.tl', msg);
@@ -183,7 +183,7 @@ describe('RigAdapter', () => {
     expect(adapter.queued).toBe(0);
   });
 
-  it('сдаётся через 30 минут', async () => {
+  it('gives up after 30 minutes', async () => {
     const { adapter, state, posts, codes, advance } = setup();
     await adapter.discover();
     state.seat = mkSeat({ lifecycleState: 'recoverable' });
@@ -197,7 +197,7 @@ describe('RigAdapter', () => {
     expect(codes).toContain('rig.undelivered');
   });
 
-  it('статус места для офиса: работает / ждёт / не в сети', async () => {
+  it('seat status for the office: working / waiting / offline', async () => {
     const { adapter, state, advance } = setup();
     await adapter.discover();
     state.seat = { ...state.seat, activity: 'running' };

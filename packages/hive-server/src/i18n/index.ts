@@ -7,7 +7,7 @@ export type { Said } from './said.js';
 export type { Code, CodeParams, CodeTexts, Coded } from './codes.js';
 export { enPlural, roundPct, ruPlural } from './plural.js';
 
-/** Языки сервера: один на весь сервер, хранится в состоянии Hub. */
+/** Server languages: one for the whole server, kept in the Hub state. */
 export const LANGUAGES = ['ru', 'en'] as const;
 export type Language = (typeof LANGUAGES)[number];
 
@@ -24,25 +24,27 @@ export function isLanguage(value: unknown): value is Language {
 }
 
 /**
- * Язык сервера из приветствия Hub. Hub, который язык не присылает, старше перевода — его сервер
- * русский: без этого агенты с английскими подсказками писали бы людям по-английски.
+ * Server language from the Hub greeting. A Hub that sends none predates translation, so its server
+ * is Russian: otherwise agents with English hints would write to people in English.
  */
 export function welcomeLanguage(value: unknown): Language {
   return isLanguage(value) ? value : 'ru';
 }
 
-/** Как язык называется для агентов: их тексты английские, язык сервера они берут отсюда. */
+/** What the language is called for agents: their texts are English, the server language is here. */
 export const LANGUAGE_NAME_FOR_AGENTS: Record<Language, string> = {
   ru: 'Russian',
   en: 'English',
 };
 
-/** Значения одного поля словаря на всех языках: так находят свои же сообщения и каналы. */
+/** Values of one dictionary field in all languages: to find our own messages and channels. */
 export function inAllLanguages<T>(pick: (m: Messages) => T): T[] {
   return LANGUAGES.map((language) => pick(DICTIONARIES[language]));
 }
 
-/** Все имена каждого канала продукта (на любом языке сервера): так каналы узнаются после смены языка. */
+/**
+ * All names of each product channel (in any server language): found even after a language change.
+ */
 export function knownChannelNames(): { [K in keyof Messages['channels']]: string[] } {
   const keys = Object.keys(ru.channels) as Array<keyof Messages['channels']>;
   return Object.fromEntries(keys.map((key) => [key, inAllLanguages((m) => m.channels[key])])) as {

@@ -1,14 +1,14 @@
 /**
- * Файлы состояния на диске: атомарная запись и межпроцессная блокировка.
+ * State files on disk: atomic writes and an inter-process lock.
  *
- * Запись — во временный файл с уникальным именем (pid + случайный хвост: два процесса не пишут в
- * один и тот же `.tmp`), `fsync` и `rename` поверх. Читатель видит либо старый файл целиком, либо
- * новый целиком; права — 0600 (в файлах хеши токенов и переписка).
+ * A write goes to a temporary file with a unique name (pid + random tail: two processes never write
+ * the same `.tmp`), then `fsync` and `rename` over. A reader sees either the whole old file or the
+ * whole new one; mode 0600 (the files hold token hashes and messages).
  *
- * Блокировка — файл `<имя>.lock`, созданный с `O_EXCL`: кто создал, тот и держит. Внутри — pid,
- * хост, время и случайная метка владельца. Блокировку умершего процесса (тот же хост, pid не
- * отвечает) или слишком старую (держат миллисекунды, а не минуты) забирают переименованием —
- * переименовать один файл может только один из спорящих.
+ * The lock is a `<name>.lock` file created with `O_EXCL`: whoever creates it holds it. Inside: pid,
+ * host, time and a random owner tag. The lock of a dead process (same host, pid not responding) or
+ * a too old one (it's held for milliseconds, not minutes) is taken over by renaming — only one of
+ * the contenders can rename a given file.
  */
 import { randomBytes } from 'node:crypto';
 import {
@@ -29,7 +29,7 @@ import { dirname } from 'node:path';
 
 export type StateLog = (event: string, data?: Record<string, unknown>) => void;
 
-/** Записать файл целиком: уникальный временный файл, fsync, rename. Права 0600. */
+/** Write a whole file: unique temporary file, fsync, rename. Mode 0600. */
 export function writeAtomic(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
@@ -46,13 +46,15 @@ export function writeAtomic(file: string, text: string): void {
     try {
       unlinkSync(tmp);
     } catch {
-      // временного файла уже нет
+      // the temporary file is already gone
     }
     throw error;
   }
 }
 
-/** Отложить копию повреждённого файла рядом с ним; сам файл не трогаем. Возвращает путь копии. */
+/**
+ * Put a copy of a damaged file next to it; the file itself is untouched. Returns the copy's path.
+ */
 export function keepCorruptCopy(file: string): string {
   const copy = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
   copyFileSync(file, copy);
@@ -70,9 +72,9 @@ export class LockTimeoutError extends Error {
 }
 
 export interface LockOptions {
-  /** Сколько ждать чужую живую блокировку, прежде чем сдаться. */
+  /** How long to wait for someone's live lock before giving up. */
   timeoutMs?: number;
-  /** Блокировка старше этого считается брошенной, даже если процесс вроде бы жив. */
+  /** A lock older than this counts as abandoned even if the process seems alive. */
   staleMs?: number;
   log?: StateLog;
 }
@@ -108,14 +110,14 @@ function processAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    // EPERM — процесс есть, просто чужой.
+    // EPERM: the process exists, it's just someone else's.
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
 /**
- * Брошенная ли блокировка, и если да — забрать её. `true` — пробовать взять снова сразу,
- * `false` — блокировка живая, ждать.
+ * Whether the lock is abandoned, and if so, take it. `true`: try to acquire again at once,
+ * `false`: the lock is live, wait.
  */
 function breakIfStale(lock: string, staleMs: number, log: StateLog | undefined): boolean {
   let raw: string;
@@ -124,10 +126,10 @@ function breakIfStale(lock: string, staleMs: number, log: StateLog | undefined):
     raw = readFileSync(lock, 'utf8');
     mtime = statSync(lock).mtimeMs;
   } catch {
-    return true; // её уже сняли
+    return true; // already removed
   }
   const info = parseLock(raw);
-  // Пустой файл — владелец ещё не успел записать о себе: возраст считаем по времени файла.
+  // Empty file: the owner hasn't written itself yet; take age from the file time.
   const age = Date.now() - (info?.at ?? mtime);
   const dead = info !== undefined && info.host === hostname() && !processAlive(info.pid);
   if (!dead && age < staleMs) return false;
@@ -135,20 +137,20 @@ function breakIfStale(lock: string, staleMs: number, log: StateLog | undefined):
   try {
     renameSync(lock, aside);
   } catch {
-    return true; // другой сборщик успел первым
+    return true; // another collector got there first
   }
   let taken = '';
   try {
     taken = readFileSync(aside, 'utf8');
   } catch {
-    // переименованный файл исчез — нечего проверять
+    // the renamed file vanished: nothing to check
   }
   if (taken !== raw) {
-    // Между чтением и переименованием блокировку взял живой процесс: возвращаем её на место.
+    // A live process took the lock between the read and the rename: put it back.
     try {
       linkSync(aside, lock);
     } catch {
-      // место уже занято новой блокировкой
+      // the place is already taken by a new lock
     }
   } else {
     log?.('state_lock_broken', {
@@ -161,12 +163,12 @@ function breakIfStale(lock: string, staleMs: number, log: StateLog | undefined):
   try {
     unlinkSync(aside);
   } catch {
-    // уже убран
+    // already removed
   }
   return true;
 }
 
-/** Выполнить `fn` под межпроцессной блокировкой файла `file` (блокировка — `file.lock`). */
+/** Run `fn` under the inter-process lock of `file` (the lock is `file.lock`). */
 export function withFileLock<T>(file: string, fn: () => T, options: LockOptions = {}): T {
   const lock = `${file}.lock`;
   const timeoutMs = options.timeoutMs ?? 10_000;
@@ -199,7 +201,7 @@ export function withFileLock<T>(file: string, fn: () => T, options: LockOptions 
         const info = parseLock(readFileSync(lock, 'utf8'));
         if (info) holder = `${info.host}:${info.pid}`;
       } catch {
-        // блокировку сняли прямо сейчас
+        // the lock was removed just now
       }
       throw new LockTimeoutError(lock, holder);
     }
@@ -208,11 +210,11 @@ export function withFileLock<T>(file: string, fn: () => T, options: LockOptions 
   try {
     return fn();
   } finally {
-    // Снимаем только свою: если её забрали как брошенную, чужую не трогаем.
+    // Remove only our own: if it was taken as abandoned, leave the other one.
     try {
       if (parseLock(readFileSync(lock, 'utf8'))?.token === token) unlinkSync(lock);
     } catch {
-      // блокировки уже нет
+      // the lock is already gone
     }
   }
 }

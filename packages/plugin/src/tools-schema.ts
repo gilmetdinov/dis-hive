@@ -278,7 +278,7 @@ export const TOOLS = [
   },
 ];
 
-/** Инструменты студии — только в сессиях, запущенных dis-hive. */
+/** Studio tools: only in sessions started by dis-hive. */
 export const STUDIO_TOOLS = new Set([
   'propose_goal',
   'spawn_department',

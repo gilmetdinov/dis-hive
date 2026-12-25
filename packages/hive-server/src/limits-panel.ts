@@ -1,4 +1,4 @@
-/** Канал «лимиты»: панель лимитов подписок людей, кнопки «показать/скрыть». */
+/** "limits" channel: panel of people's subscription limits, show/hide buttons. */
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -31,14 +31,14 @@ export async function onLimitsButton(ctx: HubCtx, interaction: ButtonInteraction
   return;
 }
 
-/** Лимиты подписок от подключения: сливаем по провайдеру. */
+/** Subscription limits from a connection: merged by provider. */
 export function onUsage(
   ctx: HubCtx,
   conn: Connection,
   msg: Extract<ClientMessage, { t: 'usage' }>,
 ): void {
-  // Лимиты шлёт сервис запуска (Claude и Codex) и плагин в Codex (Windows — без сервиса):
-  // сливаем по провайдеру, свежие цифры побеждают.
+  // Limits come from the host service (Claude and Codex) and the Codex plugin (Windows, no
+  // service): merge by provider, fresh figures win.
   const prev = ctx.limits.byUser.get(conn.invite.userId)?.accounts ?? [];
   const merged = new Map(prev.map((a) => [a.provider, a]));
   for (const account of msg.accounts) {
@@ -56,20 +56,20 @@ export function limitsChannel(ctx: HubCtx): TextChannel | undefined {
   return ctx.limits.channel;
 }
 
-/** Канал «лимиты» найден: найти на нём доску и нарисовать свежую. */
+/** "limits" channel found: locate the board in it and draw a fresh one. */
 export async function attachLimitsChannel(ctx: HubCtx, channel: TextChannel): Promise<void> {
   ctx.limits.channel = channel;
   ctx.limits.message = await findLimitsBoard(ctx, channel);
   scheduleLimits(ctx, 0);
 }
 
-/** Язык сменился: доску перерисовать целиком. */
+/** Language changed: redraw the whole board. */
 export function resetLimits(ctx: HubCtx): void {
   delete ctx.limits.key;
   scheduleLimits(ctx, 0);
 }
 
-/** Человека отозвали: его цифры с доски убрать. */
+/** Person was revoked: remove their figures from the board. */
 export function forgetUsage(ctx: HubCtx, userId: string): void {
   ctx.limits.byUser.delete(userId);
   scheduleLimits(ctx, 0);
@@ -83,12 +83,12 @@ function scheduleLimits(ctx: HubCtx, delay = 3_000): void {
   }, delay);
 }
 
-/** Показывает ли человек свои лимиты: решил сам, иначе — только владелец сервера. */
+/** Whether a person shows their limits: their own choice, else only the server owner. */
 function sharesUsage(ctx: HubCtx, userId: string): boolean {
   return ctx.store.shareUsage(userId) ?? userId === ctx.guild?.ownerId;
 }
 
-/** Доска лимитов в канале; лишние копии убираем. */
+/** Limits board in the channel; extra copies are removed. */
 async function findLimitsBoard(ctx: HubCtx, channel: TextChannel): Promise<Message | undefined> {
   const recent = await channel.messages.fetch({ limit: 100 });
   const [board, ...extra] = [...recent.values()].filter(

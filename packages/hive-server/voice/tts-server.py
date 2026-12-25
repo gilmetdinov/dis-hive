@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""dis-hive TTS: локальный синтез речи Silero для голосового канала (ru и en).
+"""dis-hive TTS: local Silero speech synthesis for the voice channel (ru and en).
 
-POST /tts  {"text": "...", "speaker": "aidar", "lang": "ru"}  ->  PCM s16le 48 кГц моно
-GET  /health  ->  {"ok": true, "languages": {"ru": [...голоса], "en": [...голоса]}, "speakers": [...ru]}
+POST /tts  {"text": "...", "speaker": "aidar", "lang": "ru"}  ->  PCM s16le 48 kHz mono
+GET  /health  ->  {"ok": true, "languages": {"ru": [...voices], "en": [...voices]}, "speakers": [...ru]}
 
-`lang` не указан — ru (старый Hub). Язык без модели: 501 {"error": "no_model", "lang": ...} — Hub
-такой язык не озвучивает. Голос из запроса, которого нет у модели языка, подбирается по хешу
-имени: у одного агента голос стабильный и на русском, и на английском.
+No `lang` means ru (old Hub). A language without a model: 501 {"error": "no_model", "lang": ...}, and
+the Hub doesn't speak it. A requested voice the language's model lacks is picked by a hash of the
+name: an agent has a stable voice in both Russian and English.
 
-Слушает только 127.0.0.1. Модели (torch.package), каждая грузится, только если файл есть:
+Listens on 127.0.0.1 only. Models (torch.package), each loaded only if the file exists:
   ru: ~/.dis-hive/models/silero_v4_ru.pt   (DISHIVE_TTS_MODEL)
   en: ~/.dis-hive/models/silero_v3_en.pt   (DISHIVE_TTS_MODEL_EN)
-Один поток синтеза за раз (лок) — Mac не перегружается при наплыве реплик.
+One synthesis thread at a time (lock), so the Mac isn't overloaded by a burst of remarks.
 """
 import json
 import os
@@ -34,15 +34,15 @@ from speech_text import speakable  # noqa: E402
 
 PORT = int(os.environ.get("DISHIVE_TTS_PORT", "8792"))
 RATE = 48000
-TEXT_MAX = 1500  # после раскрытия чисел и слов; сверх — по границе слова
-CHUNK_MAX = 800  # предел Silero на один вызов
+TEXT_MAX = 1500  # after expanding numbers and words; beyond that cut at a word
+CHUNK_MAX = 800  # Silero's limit per call
 MODEL_FILES = {
     "ru": os.path.expanduser(os.environ.get("DISHIVE_TTS_MODEL", "~/.dis-hive/models/silero_v4_ru.pt")),
     "en": os.path.expanduser(os.environ.get("DISHIVE_TTS_MODEL_EN", "~/.dis-hive/models/silero_v3_en.pt")),
 }
-# Английская модель знает en_0…en_117; для агентов берём небольшой набор, а не все подряд.
+# The English model knows en_0…en_117; agents get a small set rather than all of them.
 EN_VOICES = ["en_0", "en_5", "en_21", "en_41", "en_56", "en_73", "en_89", "en_99"]
-# То, что бот говорит вместо кода и ссылок.
+# What the bot says instead of code and links.
 PHRASES = {
     "ru": {"code": " (код — в треде) ", "link": " ссылка в треде "},
     "en": {"code": " (code in the thread) ", "link": " link in the thread "},
@@ -60,7 +60,7 @@ for lang, path in MODEL_FILES.items():
     names = [s for s in getattr(loaded, "speakers", []) if s != "random"]
     speakers[lang] = names or ["aidar", "baya", "kseniya", "xenia", "eugene"]
 if not models:
-    print(f"dis-hive-tts: нет ни одной модели ({', '.join(MODEL_FILES.values())})", file=sys.stderr, flush=True)
+    print(f"dis-hive-tts: no models at all ({', '.join(MODEL_FILES.values())})", file=sys.stderr, flush=True)
     sys.exit(1)
 lock = threading.Lock()
 
@@ -70,12 +70,12 @@ def clean(text: str, lang: str) -> str:
     text = re.sub(r"```.*?```", phrases["code"], text, flags=re.S)
     text = re.sub(r"`([^`]*)`", r"\1", text)
     text = re.sub(r"https?://\S+", phrases["link"], text)
-    # Модель молча выбрасывает всё вне своего алфавита — числа и чужие буквы раскрываем в слова.
+    # The model silently drops all outside its alphabet: numbers and foreign letters become words.
     return (pieces(speakable(text, lang), TEXT_MAX) or [""])[0]
 
 
 def pieces(text: str, limit: int) -> list:
-    """Куски не длиннее limit, по возможности по границе слова."""
+    """Chunks no longer than limit, split at a word boundary where possible."""
     out = []
     text = text.strip()
     while len(text) > limit:
@@ -106,7 +106,7 @@ def synth(text: str, speaker: str, lang: str) -> bytes:
     model = models[lang]
     speaker = pick_speaker(lang, speaker)
     out = []
-    # Silero ограничен длиной входа — синтезируем по предложениям.
+    # Silero limits input length: synthesise sentence by sentence.
     for sentence in re.split(r"(?<=[.!?…])\s+", text):
         sentence = sentence.strip()
         if not sentence:
@@ -115,12 +115,12 @@ def synth(text: str, speaker: str, lang: str) -> bytes:
             with lock:
                 audio = model.apply_tts(text=chunk, speaker=speaker, sample_rate=RATE)
             out.append((audio.clamp(-1, 1) * 32767).to(torch.int16).numpy().tobytes())
-            out.append(b"\x00\x00" * int(RATE * 0.12))  # короткая пауза между фразами
+            out.append(b"\x00\x00" * int(RATE * 0.12))  # short pause between phrases
     return b"".join(out)
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, fmt, *args):  # тихо: в логах только ошибки
+    def log_message(self, fmt, *args):  # quiet: only errors in the logs
         pass
 
     def _send(self, code: int, body: bytes, kind: str) -> None:
@@ -159,5 +159,5 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"dis-hive-tts: 127.0.0.1:{PORT}, языки {sorted(models)}", flush=True)
+    print(f"dis-hive-tts: 127.0.0.1:{PORT}, languages {sorted(models)}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

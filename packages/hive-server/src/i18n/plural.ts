@@ -1,4 +1,4 @@
-/** Число со словом: русские формы (1 сотрудник, 2 сотрудника, 5 сотрудников). */
+/** Number with a word: Russian forms (1 сотрудник, 2 сотрудника, 5 сотрудников — staff member). */
 export function ruPlural(n: number, one: string, few: string, many: string): string {
   const d = n % 10;
   const h = n % 100;
@@ -6,12 +6,12 @@ export function ruPlural(n: number, one: string, few: string, many: string): str
   return `${n} ${word}`;
 }
 
-/** Число со словом: английские формы (1 member, 2 members). */
+/** Number with a word: English forms (1 member, 2 members). */
 export function enPlural(n: number, one: string, many: string = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
-/** Число без лишних нулей: до 10 — один знак после запятой, дальше — целое. */
+/** Number without extra zeros: below 10 one decimal place, above that an integer. */
 export function roundPct(n: number): number {
   return n < 10 ? Math.round(n * 10) / 10 : Math.round(n);
 }

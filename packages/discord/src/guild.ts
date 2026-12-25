@@ -3,15 +3,15 @@ import { BOT, CHANNEL_KEYS, EVERYONE, type ChannelKey, type ChannelNames } from 
 import type { ChannelPlan, ExistingGuild, OverwritePlan } from './plan.js';
 
 /**
- * Состояние сервера в форме REST API Discord и чистые функции над ним (spec 8.5):
- * сырое состояние → `ExistingGuild` для `diffPlan`, план → overwrites API,
- * эффективные права участника в канале. Сеть — в `apply.ts`, здесь её нет.
+ * Server state in Discord REST API form and pure functions over it:
+ * raw state → `ExistingGuild` for `diffPlan`, plan → API overwrites,
+ * a member's effective permissions in a channel. Networking is in `apply.ts`, not here.
  */
 
 export interface RawRole {
   id: string;
   name: string;
-  /** Битовое поле прав строкой, как его отдаёт API. */
+  /** Permission bit field as a string, as the API returns it. */
   permissions: string;
   position: number;
   managed?: boolean;
@@ -19,7 +19,7 @@ export interface RawRole {
   tags?: { bot_id?: string };
 }
 
-/** 0 — роль, 1 — участник. */
+/** 0: role, 1: member. */
 export interface RawOverwrite {
   id: string;
   type: 0 | 1;
@@ -30,7 +30,7 @@ export interface RawOverwrite {
 export interface RawChannel {
   id: string;
   name: string;
-  /** 0 — текст, 2 — голос, 4 — категория; остальные нам не нужны. */
+  /** 0: text, 2: voice, 4: category; we need no others. */
   type: number;
   parent_id?: string | null;
   position?: number;
@@ -63,7 +63,7 @@ export function permissionBits(names: string[]): bigint {
   }, 0n);
 }
 
-/** Имя subject'а overwrite в терминах плана: `@everyone`, `@bot`, имя роли или `member:<id>`. */
+/** Overwrite subject name in plan terms: `@everyone`, `@bot`, role name or `member:<id>`. */
 function subjectName(overwrite: RawOverwrite, guild: RawGuild, rolesById: Map<string, RawRole>) {
   if (overwrite.type === 0 && overwrite.id === guild.guildId) return EVERYONE;
   if (overwrite.type === 1 && overwrite.id === guild.botUserId) return BOT;
@@ -72,8 +72,8 @@ function subjectName(overwrite: RawOverwrite, guild: RawGuild, rolesById: Map<st
 }
 
 /**
- * Сырой сервер → `ExistingGuild`. `@everyone` и управляемые роли (боты,
- * интеграции) в список ролей не попадают: план ими не управляет.
+ * Raw server → `ExistingGuild`. `@everyone` and managed roles (bots, integrations) are not in
+ * the role list: the plan does not manage them.
  */
 export function toExistingGuild(guild: RawGuild): ExistingGuild {
   const rolesById = new Map(guild.roles.map((role) => [role.id, role]));
@@ -103,17 +103,17 @@ export function toExistingGuild(guild: RawGuild): ExistingGuild {
   };
 }
 
-/** Каналы продукта, как они называются на сервере сейчас: каналы проекта и общие. */
+/** Product channels as named on the server now: project channels and shared ones. */
 export interface LiveChannelNames {
   project: Partial<ChannelNames>;
   server: Partial<ChannelNames>;
 }
 
 /**
- * Имена каналов продукта на сервере сейчас, если канал назван любым из известных имён (`known`:
- * имена на всех языках). Язык сервера могли сменить, а переименование ещё не дошло (лимит
- * Discord, перезапуск): план с этими именами обновит каналы на месте, а не заведёт дубли.
- * Каналы проекта ищутся в его категории, общие — вне категорий.
+ * Current server names of product channels, if a channel is named with any known name (`known`:
+ * names in all languages). The server language may have changed before the rename landed (Discord
+ * limit, restart): a plan with these names updates channels in place instead of duplicating them.
+ * Project channels are looked up in the project category, shared ones outside categories.
  */
 export function liveChannelNames(
   guild: Pick<RawGuild, 'channels'>,
@@ -135,7 +135,7 @@ export function liveChannelNames(
   return out;
 }
 
-/** Overwrites плана → формат API. Неизвестная роль — ошибка: план применяется после ролей. */
+/** Plan overwrites → API format. Unknown role is an error: the plan is applied after roles. */
 export function toApiOverwrites(
   overwrites: OverwritePlan[],
   guild: Pick<RawGuild, 'guildId' | 'botUserId' | 'roles'>,
@@ -160,10 +160,10 @@ export function toApiOverwrites(
 }
 
 /**
- * Эффективные права участника в канале по алгоритму Discord: права `@everyone` и
- * ролей на сервере → overwrite `@everyone` → сумма overwrites ролей (deny, потом
- * allow) → overwrite участника. `Administrator` даёт всё. Владелец сервера здесь
- * не учитывается — проверяем обычных участников.
+ * A member's effective permissions in a channel, by Discord's algorithm: server permissions of
+ * `@everyone` and roles → `@everyone` overwrite → sum of role overwrites (deny, then allow) →
+ * member overwrite. `Administrator` grants everything. The server owner is not considered here:
+ * we check ordinary members.
  */
 export function effectivePermissions(
   guild: RawGuild,
@@ -205,7 +205,7 @@ export function effectivePermissions(
     perms |= BigInt(memberOverwrite.allow);
   }
 
-  // Без ViewChannel в канале нет ничего.
+  // Without ViewChannel there is nothing in the channel.
   if ((perms & PermissionFlagsBits.ViewChannel) === 0n) return 0n;
   return perms;
 }

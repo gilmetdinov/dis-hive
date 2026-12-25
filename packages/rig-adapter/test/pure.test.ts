@@ -24,21 +24,21 @@ const seat = (patch: Partial<Seat> = {}): Seat => ({
 });
 
 describe('names', () => {
-  it('seat id → имя агента', () => {
+  it('seat id → agent name', () => {
     expect(sanitizeSeatName('orch-lead@tl')).toBe('orch-lead.tl');
     expect(sanitizeSeatName('Dev Build@TL')).toBe('dev.build.tl');
     expect(sanitizeSeatName('@@x')).toBe('seat-x');
   });
-  it('имя проходит wire-схему', () => {
+  it('the name passes the wire schema', () => {
     for (const s of ['orch-lead@tl', 'ДА@tl', 'a', 'x'.repeat(80) + '@tl']) {
       expect(agentNameSchema.safeParse(sanitizeSeatName(s)).success).toBe(true);
     }
   });
-  it('коллизии разводятся суффиксом', () => {
+  it('collisions get a suffix', () => {
     const m = assignAgentNames(['a@tl', 'A@tl', 'a.tl']);
     expect([...m.values()]).toEqual(['a.tl', 'a.tl-2', 'a.tl-3']);
   });
-  it('роль', () => {
+  it('role', () => {
     expect(sanitizeRole('orch')).toBe('orch');
     expect(sanitizeRole('Ops Team!')).toBe('ops-team');
     expect(sanitizeRole('x')).toBeUndefined();
@@ -47,28 +47,28 @@ describe('names', () => {
 });
 
 describe('format', () => {
-  it('доставка и стоп', () => {
+  it('delivery and stop', () => {
     expect(formatDelivery('Иван', '42', 'сделай\nдело')).toBe(
       `[from Discord, from Иван, msg 42] сделай\nдело${DELIVERY_HINT}`,
     );
     expect(formatStop('Иван')).toBe('🛑 STOP from Discord, from Иван: stop what you are doing');
   });
-  it('язык сервера дописан в подсказку, остальное то же', () => {
+  it('server language appended to the hint, the rest unchanged', () => {
     const ru = formatDelivery('u', '1', 'x', 'ru');
     const en = formatDelivery('u', '1', 'x', 'en');
     expect(ru).toContain('Write to people in Russian (the server language).)');
     expect(en).toContain('Write to people in English (the server language).)');
     expect(en.startsWith('[from Discord, from u, msg 1] x')).toBe(true);
   });
-  it('ник и текст очищаются от управляющих символов', () => {
+  it('nickname and text are stripped of control characters', () => {
     const out = formatDelivery('a]\x1b[b', '1', 'x\x1b[31my');
     expect(out).not.toContain('\x1b');
     expect(out.startsWith('[from Discord, from a b, msg 1] ')).toBe(true);
   });
-  it('маркер находится в отформатированном тексте', () => {
+  it('the marker is found in the formatted text', () => {
     expect(formatDelivery('u', '77', 't')).toContain(deliveryMarker('77'));
   });
-  it('усечение до 1800', () => {
+  it('truncation to 1800', () => {
     expect(truncateReply('  ok  ')).toBe('ok');
     const out = truncateReply('я'.repeat(5000));
     expect(out.length).toBe(1800);
@@ -77,7 +77,7 @@ describe('format', () => {
 });
 
 describe('readiness', () => {
-  it('состояния', () => {
+  it('states', () => {
     expect(decideReadiness(undefined, false)).toMatchObject({ state: 'dead', ready: false });
     expect(decideReadiness(seat({ lifecycleState: 'recoverable' }), false).ready).toBe(false);
     expect(decideReadiness(seat(), true)).toMatchObject({ state: 'compacting', ready: false });
@@ -91,7 +91,7 @@ describe('readiness', () => {
     });
     expect(decideReadiness(seat(), false)).toMatchObject({ state: 'free', ready: true });
   });
-  it('компакция по экрану', () => {
+  it('compaction from the screen', () => {
     expect(screenShowsCompacting('foo\n✻ Compacting conversation… (12s)\n')).toBe(true);
     expect(screenShowsCompacting('просто текст про compaction в коде\nready')).toBe(false);
     expect(screenShowsCompacting('Compacting conversation\n' + 'x\n'.repeat(20))).toBe(false);
@@ -99,7 +99,7 @@ describe('readiness', () => {
 });
 
 describe('parseSeats', () => {
-  it('разбор узлов rig ps', () => {
+  it('parsing rig ps nodes', () => {
     const seats = parseSeats([
       {
         canonicalSessionName: 'orch-lead@tl',
@@ -128,12 +128,12 @@ describe('parseSeats', () => {
 
 describe('ReplyGate', () => {
   const turn = { final: 'готово', interim: '', tools: 1, interrupted: false };
-  it('ход до нашего ввода не зеркалится', () => {
+  it('a turn before our input is not mirrored', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
     expect(g.feed({ inputs: [], turns: [turn] }, 1000)).toBeNull();
   });
-  it('ход после ввода с маркером отдаётся один раз', () => {
+  it('a turn after the marked input is returned once', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
     expect(g.feed({ inputs: ['[from Discord, from u, msg 5] hi'], turns: [] }, 1000)).toBeNull();
@@ -141,14 +141,14 @@ describe('ReplyGate', () => {
     expect(g.active).toBe(false);
     expect(g.feed({ inputs: [], turns: [turn] }, 3000)).toBeNull();
   });
-  it('вне 30-минутного окна — молчим', () => {
+  it('outside the 30-minute window: silent', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
     g.feed({ inputs: ['msg 5]'], turns: [] }, 1000);
     expect(g.feed({ inputs: [], turns: [turn] }, 31 * 60_000)).toBeNull();
     expect(g.active).toBe(false);
   });
-  it('msg 5] не путается с msg 15]', () => {
+  it('msg 5] is not confused with msg 15]', () => {
     const g = new ReplyGate();
     g.armed('5', 0);
     g.feed({ inputs: ['[x, msg 15] hi'], turns: [] }, 1);

@@ -28,10 +28,10 @@ async function handle(message: Json): Promise<void> {
         : 'other';
     state.channelCapable = state.harness === 'claude';
     state.rigSeat = detectRigSeat();
-    if (state.rigSeat) state.channelCapable = false; // входящие месту доставляет адаптер рига (rig send)
+    if (state.rigSeat) state.channelCapable = false; // the rig adapter delivers to the seat (rig send)
     state.mode = hiveMode(process.env, process.argv[1] ?? '');
     if (state.mode === 'off') {
-      // Не наша сессия: отвечаем пустым сервером и в Hub не ходим.
+      // Not our session: answer as an empty server and stay away from Hub.
       write({
         jsonrpc: '2.0',
         id,
@@ -88,8 +88,9 @@ async function handle(message: Json): Promise<void> {
     return;
   }
   if (method === 'notifications/claude/channel/permission_request') {
-    // Claude Code (auto mode) всё-таки спросил разрешение — карточка ✅/🛑 владельцу в Discord.
-    // Ждёт он вердикта сколько угодно: запрос держим, пока вердикт не придёт (и после обрыва).
+    // Claude Code (auto mode) asked for permission anyway: a ✅/🛑 card for the owner in Discord.
+    // It waits for a verdict indefinitely: we hold the request until one arrives (also after a
+    // drop).
     askPermission({
       t: 'permission',
       agent: state.agentName,
@@ -126,7 +127,7 @@ export function main(): void {
       try {
         void handle(JSON.parse(line) as Json);
       } catch {
-        log('не JSON на stdin');
+        log('non-JSON on stdin');
       }
     }
   });

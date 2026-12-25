@@ -1,10 +1,10 @@
 /**
- * Тексты, которые подключения (плагин, сервис запуска, адаптер рига) показывают человеку в Discord,
- * идут по проводу кодом и параметрами: Hub собирает фразу на языке сервера. Поле `text` остаётся
- * рядом как запасное (английское) — для старого Hub и для кодов, которых он ещё не знает.
+ * Texts that connections (plugin, host service, rig adapter) show a person in Discord travel over
+ * the wire as a code with parameters: the Hub builds the phrase in the server language. The `text`
+ * field stays next to it as an English fallback, for an old Hub and codes it doesn't know yet.
  */
 export interface CodeParams {
-  // Сервис запуска (host.ts)
+  // Host service (host.ts)
   'host.started': { name: string; cwd: string };
   'host.resumed': { name: string };
   'host.restarting': { name: string };
@@ -28,7 +28,7 @@ export interface CodeParams {
   'host.wtProtected': { path: string };
   'host.wtBusy': { path: string };
   'host.wtGit': { path: string; error: string };
-  // Плагин внутри сессии (mcp.ts)
+  // Plugin inside a session (mcp.ts)
   'seat.pressed': Record<string, never>;
   'seat.chosen': { key: string };
   'seat.noTerminal': Record<string, never>;
@@ -40,7 +40,7 @@ export interface CodeParams {
   'seat.screenViaTranscript': Record<string, never>;
   'seat.noScreen': { harness: string; windows: number };
   'seat.recentCalls': { calls: string };
-  // Адаптер OpenRig (rig-adapter)
+  // OpenRig adapter (rig-adapter)
   'rig.queued': Record<string, never>;
   'rig.undelivered': Record<string, never>;
   'rig.pressed': Record<string, never>;
@@ -50,11 +50,11 @@ export interface CodeParams {
   'rig.noSeat': { agent: string };
   'rig.waiting': Record<string, never>;
   'rig.interrupted': Record<string, never>;
-  // Причины «ждёт ответа» по экрану терминала
+  // Reasons for "waiting for an answer" from the terminal screen
   'dialog.trust': Record<string, never>;
   'dialog.choice': Record<string, never>;
   'dialog.terminal': Record<string, never>;
-  // Что делает агент (по журналу сессии)
+  // What the agent is doing (from the session log)
   'act.waitMessages': Record<string, never>;
   'act.post': Record<string, never>;
   'act.ask': Record<string, never>;
@@ -81,7 +81,7 @@ export interface CodeParams {
 export type Code = keyof CodeParams;
 export type Params<K extends Code> = CodeParams[K];
 
-/** Код с параметрами, как он идёт по проводу. */
+/** A code with parameters, as it travels over the wire. */
 export interface Coded<K extends Code = Code> {
   code: K;
   params: Params<K>;
@@ -91,10 +91,10 @@ export function coded<K extends Code>(code: K, params: Params<K>): Coded<K> {
   return { code, params };
 }
 
-/** Словарь текстов по кодам: у каждого кода своя функция с его параметрами. */
+/** Dictionary of texts by code: each code has its own function with its parameters. */
 export type CodeTexts = { [K in Code]: (params: CodeParams[K]) => string };
 
-/** Фраза по коду; неизвестный код (новый плагин, старый Hub) — `undefined`. */
+/** Phrase for a code; unknown code (new plugin, old Hub): `undefined`. */
 export function renderCode(
   texts: CodeTexts,
   code: string,

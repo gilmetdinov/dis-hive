@@ -1,4 +1,4 @@
-/** Управление агентами: запросы подключениям, кнопки пульта, забывание и остановка, команды OpenRig. */
+/** Agent control: connection requests, control buttons, forgetting, stopping, OpenRig commands. */
 import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
@@ -33,10 +33,10 @@ import {
 import type { HubCtx } from './hub-ctx.js';
 
 /**
- * Временные агенты (обычные сессии) после отключения через 10 минут исчезают из проекта —
- * этого хватает, чтобы пережить перезапуск сессии. Остаются: места рига (их состав знает риг),
- * отделы из реестра, слушатель проекта, те, кому ждут недоставленные сообщения, и те, чьи вопросы
- * и запросы разрешений ещё без ответа.
+ * Temporary agents (ordinary sessions) disappear from the project 10 minutes after disconnecting:
+ * enough to survive a session restart. These stay: rig seats (the rig knows its members),
+ * departments from the registry, the project listener, those with undelivered messages waiting,
+ * and those whose questions and permission requests are still unanswered.
  */
 export function forgetLater(ctx: HubCtx, project: Project, names: string[]): void {
   setTimeout(() => {
@@ -63,7 +63,7 @@ export function forgetLater(ctx: HubCtx, project: Project, names: string[]): voi
   }, 10 * 60_000).unref();
 }
 
-/** У агента есть вопросы или разрешения без ответа: ответ ему ещё понадобится доставить. */
+/** The agent has unanswered questions or permissions: the answer still has to be delivered. */
 function hasOpenCards(ctx: HubCtx, project: Project, agent: AgentEntry): boolean {
   const his = (ref: { project: string; agent: string; owner?: string }) =>
     ref.project === project.id && ref.agent === agent.name && ref.owner === agent.ownerId;
@@ -72,7 +72,7 @@ function hasOpenCards(ctx: HubCtx, project: Project, agent: AgentEntry): boolean
   );
 }
 
-/** Агента больше нет: пропадает из офиса, списков и адресатов; его вопросы закрываются. */
+/** The agent is gone: removed from the office, lists and recipients; its questions are closed. */
 export function forgetAgent(ctx: HubCtx, project: Project, name: string, why: string): void {
   const agent = project.agents.get(name);
   if (!agent) return;
@@ -89,8 +89,8 @@ export function forgetAgent(ctx: HubCtx, project: Project, name: string, why: st
 }
 
 /**
- * Сессия пропала из списка сервиса запуска — её закрыли насовсем (лид: retire_department,
- * человек: «Убрать из офиса»). Выключенная остаётся в списке, её не трогаем.
+ * The session vanished from the host service list: it was closed for good (lead: retire_department,
+ * human: "Remove from office"). A stopped one stays in the list; we leave it alone.
  */
 export function dropRetired(
   ctx: HubCtx,
@@ -112,7 +112,7 @@ export function dropRetired(
   }
 }
 
-/** Убрать выключенного: запись у сервиса запуска (если есть) и в офисе. */
+/** Remove a stopped one: the host service entry (if any) and the one in the office. */
 async function removeAgent(
   ctx: HubCtx,
   project: Project,
@@ -134,7 +134,7 @@ async function removeAgent(
   return { ok: true, text: ctx.t.prune.removed(name) };
 }
 
-/** «Убрать выключенных»: сначала список, потом — по подтверждению. */
+/** "Remove stopped agents": first the list, then act on confirmation. */
 export async function onPrune(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -188,7 +188,7 @@ export function stopAgent(agent: AgentEntry, by: string, scope: 'project' | 'ses
   send(agent.conn, { t: 'stop', agent: agent.name, scope, by });
 }
 
-/** Запрос подключению (агенту, адаптеру рига, сервису запуска) и ожидание ответа. */
+/** Request to a connection (agent, rig adapter, host service) and waiting for the reply. */
 export function controlConn(
   ctx: HubCtx,
   conn: Connection | undefined,
@@ -277,7 +277,7 @@ export async function showPeek(
   });
 }
 
-/** Кнопки `ctl:<проект>:<агент>:<действие>[:<аргумент>]` — под экраном и в карточках. */
+/** Buttons `ctl:<project>:<agent>:<action>[:<argument>]`: under the screen and on cards. */
 export async function onAgentControl(ctx: HubCtx, interaction: ButtonInteraction): Promise<void> {
   const [, projectId = '', name = '', action = '', arg = ''] = interaction.customId.split(':');
   const project = ctx.projects.get(projectId);
@@ -410,7 +410,7 @@ export async function onAgentControl(ctx: HubCtx, interaction: ButtonInteraction
     return;
   }
   if (action === 'restart' && agent) {
-    // Отдел без сервиса запуска: живой перезапускается сам, упавшего поднимает сессия владельца.
+    // No host service: a live department restarts itself, the owner's session revives a dead one.
     const helper = agent.conn
       ? agent
       : [...project.agents.values()].find(
@@ -433,7 +433,7 @@ export async function onAgentControl(ctx: HubCtx, interaction: ButtonInteraction
   await interaction.editReply(ctx.t.ctl.unavailable);
 }
 
-/** Кнопки команды OpenRig: `rig:<проект>:rig_up|rig_down|rig_restart[:yes]`. */
+/** OpenRig team buttons: `rig:<project>:rig_up|rig_down|rig_restart[:yes]`. */
 export async function onRigButton(ctx: HubCtx, interaction: ButtonInteraction): Promise<void> {
   const [, projectId = '', action = '', confirmed] = interaction.customId.split(':');
   const project = ctx.projects.get(projectId);
@@ -500,7 +500,7 @@ export async function onRigButton(ctx: HubCtx, interaction: ButtonInteraction): 
   scheduleOffice(ctx, project, 0);
 }
 
-/** Выбор эффорта под экраном агента: `effort:<проект>:<агент>`. */
+/** Effort picker under the agent screen: `effort:<project>:<agent>`. */
 export async function onEffort(
   ctx: HubCtx,
   interaction: StringSelectMenuInteraction,

@@ -1,6 +1,6 @@
 /**
- * Отдельный процесс, который пишет в общий hub.json (как CLI `dis-hive invite` рядом с Hub):
- * `store-writer.ts <файл> <метка> <сколько>` выдаёт столько приглашений и заводит столько проектов.
+ * A separate process writing to the shared hub.json (like the `dis-hive invite` CLI next to Hub):
+ * `store-writer.ts <file> <label> <count>` issues that many invites and creates as many projects.
  */
 import { Store } from '../../src/store';
 

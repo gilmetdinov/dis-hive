@@ -2,11 +2,11 @@ import { z } from 'zod';
 import type { Language } from './i18n/index.js';
 
 /**
- * Протокол MVP «плагин ↔ Hub» (wire v1): JSON-объект на WebSocket-сообщение.
+ * MVP protocol "plugin ↔ Hub" (wire v1): one JSON object per WebSocket message.
  *
- * Отклонение от spec 6.2 на время MVP: Bridge не отдельный демон устройства, а MCP-сервер
- * внутри каждой сессии (плагин Claude/Codex) или адаптер OpenRig, объявляющий несколько
- * агентов. Поля названы так, чтобы позже лечь на конверт `protocol` без потерь.
+ * MVP simplification: the Bridge is not a separate device daemon but an MCP server inside each
+ * session (Claude/Codex plugin) or the OpenRig adapter, which declares several agents. Fields are
+ * named so they can later map onto the `protocol` envelope without loss.
  */
 
 export const WIRE_VERSION = 1;
@@ -14,8 +14,8 @@ export const WIRE_VERSION = 1;
 export const harnessSchema = z.enum(['claude', 'codex', 'openrig', 'other']);
 export type Harness = z.infer<typeof harnessSchema>;
 
-/** Имя агента: видно в Discord и используется для адресации (`@имя`, `send_to_agent`). */
-/** Больше сотрудников в одном отделе не поднимаем. */
+/** Agent name: visible in Discord and used for addressing (`@name`, `send_to_agent`). */
+/** We don't bring up more staff than this in one department. */
 export const MAX_TEAM = 6;
 
 export const agentNameSchema = z
@@ -27,30 +27,33 @@ export const agentNameSchema = z
 export const agentDeclSchema = z.object({
   name: agentNameSchema,
   harness: harnessSchema,
-  /** Департамент для упоминания ролью `<проект>-dept-<role>` (вариант A, 8.4). */
+  /** Department for mention by the `<project>-dept-<role>` role. */
   role: z
     .string()
     .regex(/^[a-z0-9-]{2,24}$/)
     .optional(),
   cwd: z.string().max(300).optional(),
-  /** Принимать задачи не только от владельца, но и от других операторов проекта. */
+  /** Accept assignments not only from the owner but also from other project operators. */
   open: z.boolean().default(false),
   /**
-   * «Руки» уже существующего агента того же владельца (плагин внутри места OpenRig): инструменты
-   * действуют от имени агента, но доставка остаётся у его основного подключения (адаптера рига).
+   * "Hands" of an already existing agent of the same owner (plugin inside an OpenRig seat): tools
+   * act on behalf of the agent, but delivery stays on its main connection (the rig adapter).
    */
   attach: z.boolean().default(false),
-  /** Постоянный агент (отдел из реестра): остаётся в офисе и не в сети — с кнопкой перезапуска. */
+  /**
+   * Permanent agent (department from the registry): stays in the office offline, with a restart
+   * button.
+   */
   persistent: z.boolean().default(false),
   /**
-   * Метка процесса сессии (случайная при каждом запуске плагина). Hub сверяет её с той, что была
-   * у вопроса или разрешения: другая метка — спрашивавшей сессии уже нет. Старые клиенты не шлют.
+   * Session process tag (random on every plugin start). The Hub compares it with the one at the
+   * question or permission: a different tag means the asking session is gone. Old clients omit it.
    */
   session: z.string().min(1).max(64).optional(),
 });
 export type AgentDecl = z.infer<typeof agentDeclSchema>;
 
-/** Состояние агента для офиса (и тревог): одинаково от плагина и от адаптера рига. */
+/** Agent state for the office (and alerts): the same from the plugin and the rig adapter. */
 export const agentStateSchema = z.enum([
   'working',
   'idle',
@@ -62,15 +65,15 @@ export const agentStateSchema = z.enum([
   'error',
 ]);
 
-/** Что подключение умеет делать с агентом по кнопкам из Discord. */
+/** What the connection can do with the agent via Discord buttons. */
 export type AgentState = z.infer<typeof agentStateSchema>;
 
 export const controlSchema = z.enum(['peek', 'keys', 'restart']);
 export type Control = z.infer<typeof controlSchema>;
 
 /**
- * Фраза для человека кодом: Hub собирает её на языке сервера (`i18n/codes.ts`). Старый Hub код
- * не знает и показывает обычный текст рядом, поэтому поле всегда дополняет `text`, а не заменяет.
+ * A phrase for a human, as a code: the Hub builds it in the server language (`i18n/codes.ts`). An
+ * old Hub doesn't know the code and shows the plain text next to it, so it adds to `text` only.
  */
 export const codedSchema = z.object({
   code: z.string().min(1).max(64),
@@ -95,19 +98,21 @@ export const agentStatusSchema = z.object({
   subagents: z.number().int().nonnegative().optional(),
   outputTokens: z.number().int().nonnegative().optional(),
   lastAt: z.string().max(40).optional(),
-  /** Что делает: код с параметрами; `activity` — запасной английский текст. */
+  /** What it's doing: code with parameters; `activity` is the English fallback text. */
   act: codedSchema.optional(),
-  /** Почему ждёт/упал — для тревоги. */
+  /** Why it waits/crashed, for the alert. */
   reason: z.string().max(300).optional(),
-  /** Причина кодом (`dialog.*`, `rig.waiting`); `reason` — запасной английский текст. */
+  /** Reason as a code (`dialog.*`, `rig.waiting`); `reason` is the English fallback text. */
   reasonCode: codedSchema.optional(),
-  /** Вопрос в терминале (диалог Claude/Codex): текст и варианты — кнопками в «решениях». */
+  /**
+   * Question in the terminal (Claude/Codex dialog): text and options, as buttons in "decisions".
+   */
   dialog: dialogSchema.optional(),
   controls: z.array(controlSchema).default([]),
 });
 export type AgentStatus = z.infer<typeof agentStatusSchema>;
 
-/** Файл во вложении: имя и содержимое base64 (до 8 МБ). */
+/** Attached file: name and base64 content (up to 8 MB). */
 const fileSchema = z.object({
   name: z.string().min(1).max(120),
   data: z.string().max(11_200_000),
@@ -118,39 +123,39 @@ export const controlActionSchema = z.enum([
   'enter',
   'escape',
   'restart',
-  /** Нажать клавишу варианта ответа (target — «1», «2»…). */
+  /** Press the key of an answer option (target: "1", "2"…). */
   'key',
-  /** Сервис запуска: поднять новую сессию (target — JSON LaunchRequest). */
+  /** Host service: start a new session (target: JSON LaunchRequest). */
   'launch',
-  /** Сервис запуска: выключить сессию (агент остаётся в списке выключенным). */
+  /** Host service: stop a session (the agent stays in the list as switched off). */
   'shutdown',
-  /** Сервис запуска: убрать выключенную сессию из списка. */
+  /** Host service: remove a switched-off session from the list. */
   'forget',
-  /** Сервис запуска: сменить эффорт сессии (target — уровень). */
+  /** Host service: change session effort (target: level). */
   'effort',
   'rig_up',
   'rig_down',
   'rig_restart',
-  /** Сервис запуска: закрыть отдел целиком или часть сотрудников (target — JSON CloseRequest). */
+  /** Host service: close a whole department or some staff (target: JSON CloseRequest). */
   'close_dept',
-  /** Сервис запуска: удалить worktree по решению человека (target — JSON WorktreeRemoval). */
+  /** Host service: delete a worktree by human decision (target: JSON WorktreeRemoval). */
   'worktree_remove',
 ]);
 export type ControlAction = z.infer<typeof controlActionSchema>;
 
-/** Уровни эффорта Claude Code (`--effort`); у Codex max → xhigh. */
+/** Claude Code effort levels (`--effort`); for Codex max → xhigh. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export const effortSchema = z.enum(EFFORTS);
 export type Effort = z.infer<typeof effortSchema>;
 
-/** Что запустить: harness и модель, имя агента, папка, первая задача. */
+/** What to launch: harness and model, agent name, folder, first task. */
 export const launchRequestSchema = z.object({
   name: agentNameSchema,
   harness: z.enum(['claude', 'codex']),
   model: z.string().max(40).optional(),
   effort: effortSchema.optional(),
   role: z.string().max(24).optional(),
-  /** Отдел, в который нанимают эту сессию. */
+  /** Department this session is hired into. */
   dept: agentNameSchema.optional(),
   cwd: z.string().max(500).optional(),
   task: z.string().max(8000).optional(),
@@ -158,15 +163,15 @@ export const launchRequestSchema = z.object({
 });
 export type LaunchRequest = z.infer<typeof launchRequestSchema>;
 
-/** Сессия, которую держит сервис запуска на компьютере владельца. */
+/** Session held by the host service on the owner's computer. */
 export const managedSessionSchema = z.object({
   name: agentNameSchema,
   harness: z.string().max(20),
   model: z.string().max(40).optional(),
   effort: z.string().max(10).optional(),
-  /** Фоновых задач у сессии (шеллы, субагенты) — число из подвала экрана. */
+  /** Background tasks of the session (shells, subagents): the number from the screen footer. */
   background: z.number().int().min(0).max(99).optional(),
-  /** Субагенты, которые работают прямо сейчас. */
+  /** Subagents running right now. */
   subagents: z
     .array(
       z.object({
@@ -177,74 +182,74 @@ export const managedSessionSchema = z.object({
     )
     .max(50)
     .optional(),
-  /** Сколько субагентов сессия запустила за всё время. */
+  /** How many subagents the session has launched in total. */
   subagentsTotal: z.number().int().nonnegative().optional(),
   role: z.string().max(24).optional(),
   dept: agentNameSchema.optional(),
-  /** Лид проекта: отделы закрываются, лид — никогда. */
+  /** Project lead: departments get closed, the lead never. */
   lead: z.boolean().optional(),
-  /** Когда сессию завели в реестре (ISO): свежую сверка не трогает. */
+  /** When the session was put in the registry (ISO): reconciliation leaves a fresh one alone. */
   startedAt: z.string().max(40).optional(),
-  /** Стоимость разговора по строке состояния Claude, USD (оценка расхода отдела). */
+  /** Conversation cost per the Claude status line, USD (to estimate department spend). */
   costUsd: z.number().min(0).optional(),
-  /** Сколько долларов весит 1% недели на моделях этой сессии. */
+  /** How many dollars make 1% of the week on this session's models. */
   usdPerPct: z.number().positive().optional(),
   running: z.boolean(),
-  /** Вопрос на экране сессии, пока агент ещё не подключился (доверие папке и т.п.). */
+  /** Question on the session screen before the agent has connected (folder trust etc.). */
   dialog: dialogSchema.optional(),
 });
 export type ManagedSessionInfo = z.infer<typeof managedSessionSchema>;
 
-/** Окно лимита подписки: сессия (5 ч), неделя, неделя по модели. */
+/** Subscription limit window: session (5 h), week, week per model. */
 export const usageWindowSchema = z.object({
   kind: z.enum(['session', 'week', 'week_model']),
-  /** Для week_model — какая модель («Fable»). */
+  /** For week_model: which model ("Fable"). */
   label: z.string().max(40).optional(),
   usedPct: z.number().min(0).max(1000),
-  /** Unix-время сброса, секунды. */
+  /** Unix time of the reset, seconds. */
   resetsAt: z.number().int().optional(),
 });
 export const usageAccountSchema = z.object({
   provider: z.enum(['claude', 'codex']),
   plan: z.string().max(40).optional(),
   windows: z.array(usageWindowSchema).max(6),
-  /** Когда цифры сняты (ISO). */
+  /** When the figures were taken (ISO). */
   at: z.string().max(40),
 });
 export type UsageAccount = z.infer<typeof usageAccountSchema>;
 
-/** Сервис запуска (dis-hive host): что умеет и где работает. */
+/** Host service (dis-hive host): what it can do and where it runs. */
 export const hostInfoSchema = z.object({
   platform: z.string().max(20),
   canLaunch: z.boolean(),
   harnesses: z.array(z.enum(['claude', 'codex'])).max(2),
   cwd: z.string().max(500).optional(),
   why: z.string().max(300).optional(),
-  /** То же, что `why`, кодом (`host.why*`). */
+  /** Same as `why`, as a code (`host.why*`). */
   whyCode: codedSchema.optional(),
-  /** Что умеет сервис запуска сверх прежнего (`close_dept`): старый их не присылает. */
+  /** What the host service can do beyond before (`close_dept`): old ones don't send them. */
   features: z.array(z.string().max(40)).max(20).optional(),
 });
 export type HostInfo = z.infer<typeof hostInfoSchema>;
 
-/** Сервис запуска умеет закрывать отдел сам (сессии, реестр, worktree). */
+/** The host service can close a department itself (sessions, registry, worktrees). */
 export const FEATURE_CLOSE_DEPT = 'close_dept';
 
 /**
- * Квитанции о доставке. Hub держит письмо, ответ и вердикт у себя (и на диске), пока клиент не
- * пришлёт `got` с его id; после обрыва и переподключения шлёт заново тот же id. Клиент повтор
- * узнаёт по id и агенту не показывает (`Receipts`): письмо не теряется и не задваивается.
+ * Delivery acknowledgements. The Hub keeps a message, answer or verdict (and on disk) until the
+ * client sends `got` with its id; after a drop and reconnect it resends the same id. The client
+ * recognises a repeat by id and doesn't show it (`Receipts`): nothing is lost or doubled.
  */
 export const FEATURE_RECEIPTS = 'receipts';
 
-/** Сколько последних id помнит клиент для отсева повторов. */
+/** How many recent ids the client remembers to drop repeats. */
 const RECEIPTS_SEEN = 2000;
 
-/** Сторона клиента: что уже получено (повтор после обрыва — не показывать) и что подтвердить. */
+/** Client side: what is already received (don't show a repeat) and what to acknowledge. */
 export class Receipts {
   private readonly seen = new Set<string>();
 
-  /** Первый раз видим это письмо: `true` — показать агенту; `false` — повтор. */
+  /** First time we see this message: `true` — show the agent; `false` — a repeat. */
   fresh(agent: string, id: string): boolean {
     const key = `${agent}/${id}`;
     if (this.seen.has(key)) return false;
@@ -257,7 +262,7 @@ export class Receipts {
   }
 }
 
-/** Id сообщения Hub, на которое нужна квитанция (`deliver`, `answer`, `verdict`). */
+/** Id of a Hub message that needs an acknowledgement (`deliver`, `answer`, `verdict`). */
 export function receiptId(msg: ServerMessage): { agent: string; id: string } | undefined {
   if (msg.t === 'deliver') return { agent: msg.agent, id: msg.msg.id };
   if ((msg.t === 'answer' || msg.t === 'verdict') && msg.id)
@@ -265,7 +270,7 @@ export function receiptId(msg: ServerMessage): { agent: string; id: string } | u
   return undefined;
 }
 
-/** Почему отдел закрывается. */
+/** Why the department is closing. */
 export const closeReasonSchema = z.enum([
   'goal_done',
   'lead',
@@ -276,7 +281,7 @@ export const closeReasonSchema = z.enum([
 ]);
 export type CloseReason = z.infer<typeof closeReasonSchema>;
 
-/** Закрыть отдел: `whole` — все его сессии (по метке отдела в реестре), иначе только `members`. */
+/** Close a department: `whole` — all its sessions (by department tag), else only `members`. */
 export const closeRequestSchema = z.object({
   dept: agentNameSchema,
   members: z.array(agentNameSchema).max(50),
@@ -285,33 +290,33 @@ export const closeRequestSchema = z.object({
 });
 export type CloseRequest = z.infer<typeof closeRequestSchema>;
 
-/** Worktree, который отдел оставил с работой: решение за человеком. */
+/** Worktree the department left with work in it: a human decides. */
 export const keptWorktreeSchema = z.object({
   repo: z.string().max(500),
   path: z.string().max(500),
   branch: z.string().max(200).optional(),
-  /** Изменённых отслеживаемых файлов. */
+  /** Modified tracked files. */
   changed: z.number().int().nonnegative(),
-  /** Неотслеживаемых файлов не из .gitignore. */
+  /** Untracked files not in .gitignore. */
   untracked: z.number().int().nonnegative(),
-  /** Коммитов, которых нет ни в одной другой ветке. */
+  /** Commits not present in any other branch. */
   unmerged: z.number().int().nonnegative(),
-  /** Там ещё работает процесс. */
+  /** A process is still working there. */
   busy: z.boolean().default(false),
 });
 export type KeptWorktree = z.infer<typeof keptWorktreeSchema>;
 
-/** Итог закрытия от сервиса запуска. */
+/** Closing result from the host service. */
 export const closeReportSchema = z.object({
   stopped: z.array(agentNameSchema).max(50),
-  /** Не отдел (лид, ручной агент) или нет в реестре: не тронуты. */
+  /** Not a department (lead, manual agent) or not in the registry: untouched. */
   skipped: z.array(agentNameSchema).max(50).default([]),
   removed: z
     .array(
       z.object({
         path: z.string().max(500),
         branch: z.string().max(200).optional(),
-        /** Ветку удалили (`git branch -d`); нет — осталась (не влита в текущую). */
+        /** Branch deleted (`git branch -d`); no: it remains (not merged into the current one). */
         branchDeleted: z.boolean().default(false),
       }),
     )
@@ -322,20 +327,20 @@ export const closeReportSchema = z.object({
 });
 export type CloseReport = z.infer<typeof closeReportSchema>;
 
-/** Удалить worktree по решению человека: работа в нём пропадёт. */
+/** Delete a worktree by human decision: work in it will be lost. */
 export const worktreeRemovalSchema = z.object({
   repo: z.string().max(500),
   path: z.string().max(500),
 });
 export type WorktreeRemoval = z.infer<typeof worktreeRemovalSchema>;
 
-// ── плагин → Hub ─────────────────────────────────────────────────────────────
+// ── plugin → Hub ─────────────────────────────────────────────────────────────
 
 /**
- * Id запроса, на который Hub отвечает `ack`: Hub возвращает его в `ack.id` (и в `error.ackId`).
- * Hub обрабатывает запросы параллельно, и квитанции приходят не по порядку: без id клиент
- * сопоставлял их очередью и при параллельных вызовах отдавал инструменту чужой ответ.
- * Старый клиент id не шлёт — ему квитанции по-прежнему без id, по порядку.
+ * Request id the Hub answers with `ack`: it returns it in `ack.id` (and `error.ackId`). The Hub
+ * handles requests in parallel and acks arrive out of order: without an id the client matched them
+ * by queue and, on parallel calls, handed a tool someone else's answer.
+ * An old client sends no id: it still gets acks without id, in order.
  */
 const ackIdSchema = z.string().min(1).max(64).optional();
 
@@ -345,9 +350,9 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     v: z.literal(WIRE_VERSION),
     token: z.string().min(16).max(256),
     agents: z.array(agentDeclSchema).max(50),
-    /** Подключение — сервис запуска сессий на компьютере владельца (без своих агентов). */
+    /** The connection is the session host service on the owner's computer (no own agents). */
     host: hostInfoSchema.optional(),
-    /** Что клиент умеет сверх v1 (`receipts`); старый Hub поле отбрасывает. */
+    /** What the client can do beyond v1 (`receipts`); an old Hub drops the field. */
     features: z.array(z.string().max(40)).max(20).optional(),
   }),
   z.object({
@@ -355,13 +360,16 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     ackId: ackIdSchema,
     agent: agentNameSchema,
     text: z.string().max(8000),
-    /** Discord message id, на который отвечаем (иначе — в последний тред агента). */
+    /** Discord message id we reply to (otherwise, the agent's last thread). */
     replyTo: z.string().optional(),
-    /** Публиковать в основной канал проекта, а не в тред. */
+    /** Publish in the project's main channel, not a thread. */
     channel: z.enum(['work', 'decisions', 'artifacts']).optional(),
-    /** Служебная фраза кодом (адаптер рига): `text` — запасной английский вариант. */
+    /** Service phrase as a code (rig adapter): `text` is the English fallback. */
     notice: codedSchema.optional(),
-    /** Пометка в конце текста кодом (адаптер рига: «ход прерван»); старый Hub её не покажет. */
+    /**
+     * Note at the end of the text as a code (rig adapter: "turn interrupted"); old Hub won't show
+     * it.
+     */
     tail: codedSchema.optional(),
     files: z.array(fileSchema).max(5).optional(),
   }),
@@ -380,7 +388,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     to: agentNameSchema,
     text: z.string().min(1).max(8000),
   }),
-  /** Пометка «к сведению» агенту любого владельца: информация, не задача. */
+  /** An FYI note to any owner's agent: information, not a task. */
   z.object({
     t: z.literal('note'),
     ackId: ackIdSchema,
@@ -388,7 +396,9 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     to: agentNameSchema,
     text: z.string().min(1).max(8000),
   }),
-  /** История канала проекта или треда: work|decisions|artifacts, id треда или ссылка Discord. */
+  /**
+   * History of a project channel or thread: work|decisions|artifacts, thread id or Discord link.
+   */
   z.object({
     t: z.literal('history'),
     reqId: z.string().min(1).max(64),
@@ -397,7 +407,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     limit: z.number().int().min(1).max(100).default(30),
   }),
   z.object({ t: z.literal('threads'), reqId: z.string().min(1).max(64), agent: agentNameSchema }),
-  /** Уборка: архивировать треды проекта (обратимо — тред оживает, если в него написать). */
+  /** Cleanup: archive project threads (reversible — a thread revives if written to). */
   z.object({
     t: z.literal('archive'),
     reqId: z.string().min(1).max(64),
@@ -408,7 +418,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
       .max(50),
     reason: z.string().max(200).default(''),
   }),
-  /** Запрос разрешения из сессии (канал Claude): карточка ✅/🛑 владельцу в decisions. */
+  /** Permission request from a session (Claude channel): ✅/🛑 card to the owner in decisions. */
   z.object({
     t: z.literal('permission'),
     ackId: ackIdSchema,
@@ -418,7 +428,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     description: z.string().max(1000).default(''),
     preview: z.string().max(1500).default(''),
   }),
-  /** Документ: полный текст и вложения — в канал «документы», в чат — одна строка со ссылкой. */
+  /** Document: full text and attachments go to the "documents" channel, chat gets a link line. */
   z.object({
     t: z.literal('doc'),
     reqId: z.string().min(1).max(64),
@@ -428,7 +438,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     markdown: z.string().max(200_000).default(''),
     files: z.array(fileSchema).max(5).optional(),
   }),
-  /** Приёмка: карточка владельцу в «решения» — принять / доработать / отклонить. */
+  /** Review: a card to the owner in "decisions": accept / rework / reject. */
   z.object({
     t: z.literal('review'),
     ackId: ackIdSchema,
@@ -437,7 +447,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     links: z.array(z.string().max(300)).max(5).default([]),
     files: z.array(fileSchema).max(5).optional(),
   }),
-  /** Лид предлагает супер-грант: задачу, собранную из разговора с владельцем, и её бюджет. */
+  /** The lead proposes a super-grant: a goal assembled from talk with the owner, and its budget. */
   z.object({
     t: z.literal('goal'),
     ackId: ackIdSchema,
@@ -448,7 +458,7 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     budgetPct: z.number().min(1).max(100),
     links: z.array(z.string().max(300)).max(5).default([]),
   }),
-  /** Заявка лида на грант отдела из бюджета задачи (новый отдел или прибавка). */
+  /** The lead's request for a department grant from the goal budget (new department or top-up). */
   z.object({
     t: z.literal('grant'),
     ackId: ackIdSchema,
@@ -457,57 +467,59 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
     pct: z.number().min(0.5).max(100),
     reason: z.string().min(1).max(600),
     brief: z.string().max(4000).default(''),
-    /** Сколько сотрудников (сессий) в отделе. */
+    /** How many staff (sessions) in the department. */
     sessions: z.number().int().min(1).max(MAX_TEAM).optional(),
-    /** Кто с чего начинает: по строке на сотрудника. */
+    /** Who starts with what: one line per staff member. */
     parts: z.array(z.string().max(600)).max(MAX_TEAM).optional(),
     role: z.string().max(24).optional(),
     model: z.string().max(40).optional(),
     effort: effortSchema.optional(),
   }),
-  /** Статус агентов подключения (шлётся при изменении и раз в ~30 с). */
+  /** Status of the connection's agents (sent on change and every ~30 s). */
   z.object({
     t: z.literal('status'),
     agents: z.array(agentStatusSchema).max(50),
-    /** Подключение — адаптер рига: имя и состояние рига (для кнопок up/down/restart). */
+    /** The connection is a rig adapter: rig name and state (for up/down/restart buttons). */
     rig: z
       .object({ name: z.string().max(60), running: z.number().int(), total: z.number().int() })
       .optional(),
   }),
-  /** Ответ на `control` из Discord. */
+  /** Answer to a `control` from Discord. */
   z.object({
     t: z.literal('control_result'),
     reqId: z.string().min(1).max(64),
     ok: z.boolean(),
     text: z.string().max(6000).default(''),
-    /** Итог кодом: Hub скажет его на языке сервера; `text` — запасной английский вариант. */
+    /** Result as a code: the Hub says it in the server language; `text` is the English fallback. */
     result: codedSchema.optional(),
-    /** Пометка над текстом (над экраном агента: «экрана нет, вот шаги по журналу»). */
+    /**
+     * Note above the text (above the agent screen: "no screen, here are the steps from the log").
+     */
     note: codedSchema.optional(),
-    /** Итог `close_dept`: старый Hub это поле не знает и отбрасывает. */
+    /** `close_dept` result: an old Hub doesn't know the field and drops it. */
     closed: closeReportSchema.optional(),
   }),
-  /** Лид закрывает отдел или сотрудника: закрывает Hub через сервис запуска владельца. */
+  /** The lead closes a department or staff member: the Hub does it via the owner's host service. */
   z.object({
     t: z.literal('retire'),
     reqId: z.string().min(1).max(64),
     agent: agentNameSchema,
     name: agentNameSchema,
   }),
-  /** Сервис запуска: лимиты подписок владельца компьютера (Claude, Codex). */
+  /** Host service: subscription limits of the computer's owner (Claude, Codex). */
   z.object({ t: z.literal('usage'), accounts: z.array(usageAccountSchema).max(4) }),
-  /** Сервис запуска: сессии, которые он держит (включённые и выключенные). */
+  /** Host service: the sessions it holds (on and off). */
   z.object({
     t: z.literal('sessions'),
     sessions: z.array(managedSessionSchema).max(50),
-    /** Сколько долларов весит 1% недельного лимита Claude владельца (для бюджета задач). */
+    /** How many dollars make 1% of the owner's Claude weekly limit (for goal budgets). */
     usdPerPct: z.number().positive().optional(),
   }),
   z.object({ t: z.literal('list'), reqId: z.string().min(1).max(64) }),
   z.object({ t: z.literal('ping') }),
   /**
-   * Квитанция: письма (`deliver`), ответы (`answer`) и вердикты (`verdict`) с этими id получены.
-   * Шлёт только клиент, которому Hub в `welcome` объявил `receipts`.
+   * Acknowledgement: messages (`deliver`), answers (`answer`) and verdicts (`verdict`) with these
+   * ids are received. Sent only by a client the Hub told `receipts` in `welcome`.
    */
   z.object({
     t: z.literal('got'),
@@ -517,22 +529,26 @@ export const clientMessageSchema = z.discriminatedUnion('t', [
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
-// ── Hub → плагин ─────────────────────────────────────────────────────────────
+// ── Hub → plugin ─────────────────────────────────────────────────────────────
 
 export interface DeliveredMessage {
-  /** Discord message id (для `replyTo`) или id сообщения шины. */
+  /** Discord message id (for `replyTo`) or bus message id. */
   id: string;
-  /** human — человек; agent — задача от агента того же владельца; note — «к сведению» от чужого агента. */
+  /**
+   * human — a person; agent — a task from the same owner's agent; note — FYI from another's agent.
+   */
   kind: 'human' | 'agent' | 'note';
-  /** Отображаемое имя автора: ник Discord или имя агента. */
+  /** Author's display name: Discord nickname or agent name. */
   author: string;
   authorId: string;
-  /** Письмо агента: кто он в проекте — `lead` или его отдел (для шапки письма). */
+  /**
+   * A message from an agent: who it is in the project — `lead` or its department (for the header).
+   */
   authorRole?: string;
   text: string;
   channel: string;
   threadId?: string;
-  /** Вложения сообщения Discord: подключение само скачивает их и даёт агенту путь. */
+  /** Discord message attachments: the connection downloads them and gives the agent the path. */
   attachments?: Array<{ name: string; url: string; size: number; contentType?: string }>;
 }
 
@@ -542,20 +558,20 @@ export interface AgentListing {
   harness: Harness;
   role?: string;
   online: boolean;
-  /** Отдел агента (по гранту или по записи сервиса запуска). */
+  /** Agent's department (by grant or the host service record). */
   dept?: string;
-  /** Лид проекта. */
+  /** Project lead. */
   lead?: boolean;
-  /** Состояние по последнему статусу: working, idle, listening, waiting… */
+  /** State per the last status: working, idle, listening, waiting… */
   state?: AgentState;
-  /** Что делает сейчас (по последнему статусу). */
+  /** What it's doing now (per the last status). */
   activity?: string;
 }
 
 export interface HistoryMessage {
   id: string;
   at: string;
-  /** Ник человека или подпись вебхука агента («имя · владелец»). */
+  /** A person's nickname or an agent webhook signature ("name · owner"). */
   author: string;
   kind: 'human' | 'agent' | 'bot';
   text: string;
@@ -564,7 +580,7 @@ export interface HistoryMessage {
 export interface ThreadListing {
   id: string;
   name: string;
-  /** Последняя активность (ISO), если известна. */
+  /** Last activity (ISO), if known. */
   lastActive?: string;
   parent: string;
   messages: number;
@@ -578,15 +594,17 @@ export type ServerMessage =
       project: string;
       user: { id: string; name: string };
       agents: string[];
-      /** Язык сервера: на нём пишем людям в Discord, в документах и голосом. */
+      /** Server language: we write to people in Discord, documents and voice in it. */
       lang?: Language;
-      /** Что Hub умеет сверх v1 (`receipts`): клиент включает это, только увидев здесь. */
+      /**
+       * What the Hub can do beyond v1 (`receipts`): the client enables it only on seeing it here.
+       */
       features?: string[];
     }
-  /** Язык сервера сменили. */
+  /** The server language was changed. */
   | { t: 'lang'; lang: Language }
   | { t: 'deliver'; agent: string; msg: DeliveredMessage }
-  /** `id` — для квитанции и защиты от повтора (нет у старого Hub). */
+  /** `id`: for the acknowledgement and repeat protection (absent with an old Hub). */
   | { t: 'answer'; agent: string; askId: string; answer: string; author: string; id?: string }
   | { t: 'list'; reqId: string; agents: AgentListing[] }
   | { t: 'stop'; agent: string; scope: 'project' | 'session'; by: string }
@@ -611,7 +629,7 @@ export type ServerMessage =
       requestId: string;
       behavior: 'allow' | 'deny';
       by: string;
-      /** `id` — для квитанции и защиты от повтора (нет у старого Hub). */
+      /** `id`: for the acknowledgement and repeat protection (absent with an old Hub). */
       id?: string;
     }
   | {
@@ -619,10 +637,10 @@ export type ServerMessage =
       of: 'post' | 'ask' | 'send' | 'note' | 'permission' | 'review' | 'grant' | 'goal';
       ok: boolean;
       error?: string;
-      /** `ackId` запроса; нет — запрос пришёл без него (старый клиент). */
+      /** `ackId` of the request; absent: the request came without one (old client). */
       id?: string;
     }
-  /** Ответ на запрос с reqId (документ): ссылка или ошибка. */
+  /** Answer to a request with reqId (document): a link or an error. */
   | { t: 'reply'; reqId: string; ok: boolean; text?: string; error?: string }
   | {
       t: 'control';
@@ -630,14 +648,14 @@ export type ServerMessage =
       agent: string;
       action: ControlAction;
       by: string;
-      /** Для restart: отдел, который поднять заново (если он сам не в сети). */
+      /** For restart: the department to bring up again (if it isn't online itself). */
       target?: string;
     }
   | { t: 'pong' }
-  /** Сбой запроса: `ackId`/`reqId` — какого именно (клиент сразу отдаёт ошибку этому вызову). */
+  /** Request failure: `ackId`/`reqId` — which one (the client returns the error to that call). */
   | { t: 'error'; message: string; fatal?: boolean; ackId?: string; reqId?: string };
 
-/** Чей это запрос: `ackId` или `reqId` из сообщения клиента (даже не прошедшего проверку). */
+/** Whose request: `ackId` or `reqId` from the client message (even one that failed validation). */
 export function correlation(data: unknown): { ackId?: string; reqId?: string } {
   if (typeof data !== 'object' || data === null) return {};
   const out: { ackId?: string; reqId?: string } = {};

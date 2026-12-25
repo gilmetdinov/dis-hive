@@ -1,4 +1,4 @@
-/** Документы агентов в «документах» и приёмка работы человеком (Принять / Доработать). */
+/** Agent documents in "docs" and human review of the work (Accept / Rework). */
 import { randomUUID } from 'node:crypto';
 import {
   ActionRowBuilder,
@@ -74,7 +74,7 @@ export async function publishDoc(
       agent: agent.name,
       owner: agent.ownerId,
     });
-  // Новая версия того же документа — старой ставим «устарел».
+  // A new version of the same document: mark the old one "outdated".
   const versionKey = `${project.id}/${agent.name}/${msg.title.toLowerCase()}`;
   const previous = docVersionOf(ctx, versionKey);
   rememberDocVersion(ctx, versionKey, sent.id);
@@ -87,7 +87,7 @@ export async function publishDoc(
   return { ok: true, text: sent.url };
 }
 
-/** Эмодзи статуса в заголовке документа и в названии его треда. */
+/** Status emoji in the document heading and in its thread name. */
 async function setDocStatus(
   ctx: HubCtx,
   project: Project,
@@ -124,7 +124,7 @@ export async function requestReview(
   const channel = project.channels.decisions ?? project.channels.work;
   if (!channel) throw new Error(ctx.t.common.noProjectChannel);
   const key = randomUUID().slice(0, 8);
-  // Документы этой сдачи: ссылки на «документы» в заявке + опубликованные после прошлой сдачи.
+  // Documents of this submission: "docs" links in the request + those published since the last one.
   const docsId = project.channels.docs?.id;
   const linked = msg.links.flatMap((link) => {
     const m = /channels\/\d+\/(\d+)\/(\d+)/.exec(link);
@@ -164,7 +164,7 @@ export async function requestReview(
   scheduleOffice(ctx, project);
 }
 
-/** Решение по приёмке: агенту — сообщение, карточке — итог. */
+/** Review decision: a message to the agent, the outcome on the card. */
 function resolveReview(
   ctx: HubCtx,
   key: string,
@@ -200,7 +200,7 @@ function resolveReview(
   return ctx.t.review.result(ctx.t.review.verdict[verdict], by.name, note);
 }
 
-/** Карточка приёмки и её агент; нет — нажавшему объяснено почему, `undefined`. */
+/** Review card and its agent; if missing, the presser is told why and we return `undefined`. */
 async function openReview(
   ctx: HubCtx,
   interaction: ButtonInteraction | ModalSubmitInteraction,
@@ -299,7 +299,7 @@ export async function onReviewForm(
   else await interaction.reply({ content: result, flags: MessageFlags.Ephemeral });
 }
 
-/** Статус документа: эмодзи в заголовке и в названии треда; подпись — на языке сервера. */
+/** Document status: emoji in the heading and thread name; label in the server language. */
 type DocStatus = 'fresh' | 'review' | 'redo' | 'ok' | 'no' | 'old';
 
 const DOC_ICON: Record<DocStatus, string> = {

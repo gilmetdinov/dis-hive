@@ -25,7 +25,7 @@ const git = (cwd: string, ...args: string[]) =>
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
-/** Репозиторий с одним коммитом и .gitignore (`ignored/`). */
+/** A repository with one commit and a .gitignore (`ignored/`). */
 function repo(): { root: string; main: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dh-wt-')));
   const main = join(root, 'repo');
@@ -41,8 +41,8 @@ function repo(): { root: string; main: string } {
 const wtOf = (main: string, path: string): Worktree =>
   listWorktrees(main)?.find((w) => w.path === path) as Worktree;
 
-describe('список worktree', () => {
-  it('porcelain: главный первым, ветка, detached, locked, prunable', () => {
+describe('worktree list', () => {
+  it('porcelain: main first, branch, detached, locked, prunable', () => {
     const list = parseWorktreeList(
       [
         'worktree /r',
@@ -73,7 +73,7 @@ describe('список worktree', () => {
     ]);
   });
 
-  it('не git — undefined; папка внутри worktree — within', () => {
+  it('not git: undefined; a folder inside a worktree: within', () => {
     expect(listWorktrees(mkdtempSync(join(tmpdir(), 'dh-nogit-')))).toBeUndefined();
     expect(within('/r/wt/src/deep', '/r/wt')).toBe(true);
     expect(within('/r/wt', '/r/wt')).toBe(true);
@@ -82,8 +82,8 @@ describe('список worktree', () => {
   });
 });
 
-describe('следы сессии в журнале', () => {
-  it('где работала (cwd, git worktree add) и что трогали инструменты', () => {
+describe('session traces in the journal', () => {
+  it('where it worked (cwd, git worktree add) and what the tools touched', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dh-journal-'));
     const file = join(dir, 's.jsonl');
     const lines = [
@@ -114,7 +114,7 @@ describe('следы сессии в журнале', () => {
     expect(journalTouched(join(dir, 'none.jsonl'))).toEqual({ worked: [], mentioned: [] });
   });
 
-  it('заявленные worktree хранятся рядом с реестром', () => {
+  it('claimed worktrees are stored next to the registry', () => {
     const registry = join(mkdtempSync(join(tmpdir(), 'dh-reg-')), 'departments.json');
     addReported(registry, 'p', 'art-1', '/r/wt');
     addReported(registry, 'p', 'art-1', '/r/wt');
@@ -123,7 +123,7 @@ describe('следы сессии в журнале', () => {
   });
 });
 
-describe('чей worktree', () => {
+describe('whose worktree', () => {
   const wt = (path: string, extra: Partial<Worktree> = {}): Worktree => ({
     path,
     bare: false,
@@ -141,7 +141,7 @@ describe('чей worktree', () => {
     wt('/r/untouched'),
   ];
 
-  it('появился при отделе и отдел там был — его; иначе не трогаем', () => {
+  it('appeared during the department and the department was there: theirs; otherwise leave it', () => {
     const result = ownedWorktrees({
       worktrees,
       baseline: ['/r', '/r/old'],
@@ -152,15 +152,15 @@ describe('чей worktree', () => {
     expect(result.disputed.map((w) => w.path)).toEqual(['/r/shared']);
   });
 
-  it('снимка при запуске нет — доказать нечем, ничего не приписываем', () => {
+  it('no snapshot taken at launch: nothing to prove with, attribute nothing', () => {
     expect(
       ownedWorktrees({ worktrees, baseline: undefined, mine: ['/r/new'], others: [] }).owned,
     ).toEqual([]);
   });
 });
 
-describe('состояние и удаление на настоящем git', () => {
-  it('чистый влитый: удаляется без --force, ветка — через -d; игнорируемые файлы не мешают', () => {
+describe('state and removal on real git', () => {
+  it('clean and merged: removed without --force, branch with -d; ignored files do not matter', () => {
     const { root, main } = repo();
     const path = join(root, 'clean');
     git(main, 'worktree', 'add', '-q', path, '-b', 'art/clean');
@@ -177,7 +177,7 @@ describe('состояние и удаление на настоящем git', (
     expect(git(main, 'branch', '--list', 'art/clean')).toBe('');
   });
 
-  it('грязный, неотслеживаемый и невлитые коммиты — не чистые', () => {
+  it('dirty, untracked files and unmerged commits are not clean', () => {
     const { root, main } = repo();
     const dirty = join(root, 'dirty');
     const fresh = join(root, 'fresh');
@@ -205,12 +205,12 @@ describe('состояние и удаление на настоящем git', (
       untracked: 0,
       unmerged: 1,
     });
-    // коммит влили в main — worktree снова чистый
+    // the commit was merged into main: the worktree is clean again
     git(main, 'merge', '-q', 'art/ahead');
     expect(isClean(inspectWorktree(main, wtOf(main, ahead)))).toBe(true);
   });
 
-  it('по подтверждению человека: удаляется с работой; главный, locked и пропавший — нет', () => {
+  it("with a person's confirmation: removed with its work; main, locked and missing ones are not", () => {
     const { root, main } = repo();
     const dirty = join(root, 'dirty');
     const locked = join(root, 'locked');

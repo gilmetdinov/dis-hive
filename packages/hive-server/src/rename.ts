@@ -1,6 +1,6 @@
 import { RateLimitError, type RateLimitData } from 'discord.js';
 
-/** Канал, который можно переименовать (текстовый или голосовой). */
+/** A channel that can be renamed (text or voice). */
 export interface Renamable {
   id: string;
   name: string;
@@ -14,40 +14,41 @@ export interface RenameTarget {
 
 export interface RenameResult {
   renamed: number;
-  /** Сколько каналов упёрлось в лимит Discord и ждёт повтора. */
+  /** How many channels hit the Discord limit and are waiting for a retry. */
   pending: number;
-  /** Через сколько мс Discord позволит повторить самый строгий из них. */
+  /** In how many ms Discord will allow retrying the strictest of them. */
   retryMs: number;
 }
 
 export interface RenamerOptions {
-  /** Что переименовать сейчас: считается заново при каждом проходе (по именам каналов на сервере). */
+  /** What to rename now: recomputed on every pass (from the channel names on the server). */
   targets: () => RenameTarget[];
-  /** Причина для журнала аудита Discord. */
+  /** Reason for the Discord audit log. */
   reason: () => string;
   log: (event: string, data?: Record<string, unknown>) => void;
-  /** Не раньше, чем через сколько мс повторять после лимита (Discord: дважды за 10 минут на канал). */
+  /** Minimum ms before retrying after a limit (Discord: twice per 10 minutes per channel). */
   minRetryMs?: number;
 }
 
 /**
- * Сколько ждать после отказа по лимиту. Лимит на имя канала у Discord — «подлимит»: заголовки
- * корзины в ответе 429 обычные (`timeToReset` — секунды), а настоящее ожидание (до 10 минут)
- * только в `Retry-After` — его discord.js кладёт в `retryAfter` и `sublimitTimeout`.
+ * How long to wait after a rate limit refusal. Discord's channel name limit is a "sublimit": the
+ * bucket headers in the 429 response are ordinary (`timeToReset` is seconds), while the real wait
+ * (up to 10 minutes) is only in `Retry-After` — discord.js puts it in `retryAfter` and
+ * `sublimitTimeout`.
  */
 export function rateLimitWait(error: RateLimitError): number {
   return Math.max(error.retryAfter, error.sublimitTimeout, error.timeToReset, 0);
 }
 
 /**
- * Приведение имён каналов к языку сервера: переименование на месте, история остаётся. Discord
- * разрешает менять имя канала дважды за 10 минут: канал, упёршийся в лимит, ждёт таймер
- * (ожидание не блокирует бота), остальные переименовываются сразу. Что переименовывать,
- * определяет само состояние каналов, поэтому повторный проход и проход после перезапуска
- * безопасны: переименованное уже не цель, дублей не бывает. Проходы идут строго по одному.
+ * Brings channel names to the server language: renamed in place, history stays. Discord allows
+ * changing a channel name twice per 10 minutes: a channel that hit the limit waits on a timer
+ * (the wait doesn't block the bot), the rest are renamed at once. What to rename is defined by
+ * the channels' own state, so a repeat pass and a pass after a restart are safe: a renamed
+ * channel is no longer a target, there are no duplicates. Passes run strictly one at a time.
  */
 export class ChannelRenamer {
-  /** Канал, который переименовывается прямо сейчас: только его запрос при лимите отклоняется сразу. */
+  /** Channel being renamed right now: only its request is rejected at once on a limit. */
   private current?: string;
   private timer?: NodeJS.Timeout;
   private running: Promise<unknown> = Promise.resolve();
@@ -59,9 +60,10 @@ export class ChannelRenamer {
   }
 
   /**
-   * Для `rest.rejectOnRateLimit` клиента discord.js: по умолчанию он молча ждёт конца лимита
-   * (до 10 минут) в очереди. Отклоняем только переименование, которое делает этот класс, —
-   * остальные запросы бота (треды документов, правки прав) ждут, как обычно.
+   * For the discord.js client's `rest.rejectOnRateLimit`: by default it silently waits out the
+   * limit
+   * (up to 10 minutes) in a queue. We reject only the rename this class performs — the bot's other
+   * requests (document threads, permission edits) wait as usual.
    */
   rejects(data: Pick<RateLimitData, 'method' | 'url'>): boolean {
     if (this.current === undefined || data.method.toUpperCase() !== 'PATCH') return false;
@@ -72,7 +74,9 @@ export class ChannelRenamer {
     }
   }
 
-  /** Проход по всем целям. Вызов во время другого прохода ждёт его конца, а не идёт параллельно. */
+  /**
+   * Pass over all targets. A call during another pass waits for it instead of running in parallel.
+   */
   sync(): Promise<RenameResult> {
     const run = this.running.then(() => this.pass());
     this.running = run.catch(() => undefined);
@@ -121,7 +125,7 @@ export class ChannelRenamer {
     return { renamed, pending: waiting, retryMs };
   }
 
-  /** Отменить отложенный повтор (остановка Hub, новый проход). */
+  /** Cancel the scheduled retry (Hub stop, new pass). */
   stop(): void {
     clearTimeout(this.timer);
     delete this.timer;

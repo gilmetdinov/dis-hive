@@ -3,8 +3,8 @@ import { updateBoard } from '../src/board';
 
 const gone = Object.assign(new Error('Unknown Message'), { code: 10008 });
 
-describe('доска в канале', () => {
-  it('обрыв связи: новую не шлём, ошибку отдаём на повтор', async () => {
+describe('board in a channel', () => {
+  it('connection lost: do not send a new one, return the error for a retry', async () => {
     const send = vi.fn(() => Promise.resolve('new'));
     const find = vi.fn(() => Promise.resolve('old'));
     const edit = () => Promise.reject(new Error('Connect Timeout Error'));
@@ -12,7 +12,7 @@ describe('доска в канале', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('доску удалили — одна новая; нашлась другая — правим её', async () => {
+  it('board deleted: one new one; another one found: edit it', async () => {
     const send = vi.fn(() => Promise.resolve('new'));
     const edit = (m: string) => (m === 'old' ? Promise.reject(gone) : Promise.resolve());
     const none = () => Promise.resolve(undefined);

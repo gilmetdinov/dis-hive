@@ -12,25 +12,25 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 /**
- * Git worktree отделов. Отдел временный: после закрытия от него не должно оставаться
- * worktree, но и чужую или несохранённую работу трогать нельзя. Поэтому worktree
- * приписывается отделу только при доказательстве (появился за время жизни отдела и сессия
- * отдела там была), удаляется сам только чистый и влитый, остальное решает человек.
+ * Department git worktrees. A department is temporary: after closing, no worktree of it should
+ * remain, but others' or unsaved work must not be touched. So a worktree is attributed to a
+ * department only with proof (appeared during the department's life and its session was there),
+ * is removed automatically only when clean and merged, the rest is up to a human.
  */
 
 export interface Worktree {
   path: string;
   head?: string;
-  /** Ветка без `refs/heads/`; нет — detached HEAD. */
+  /** Branch without `refs/heads/`; absent: detached HEAD. */
   branch?: string;
   bare: boolean;
   locked: boolean;
   prunable: boolean;
-  /** Главный worktree репозитория (первый в списке git). */
+  /** The repository's main worktree (first in git's list). */
   main: boolean;
 }
 
-/** `git worktree list --porcelain` → записи; первая — главный worktree. */
+/** `git worktree list --porcelain` → entries; the first is the main worktree. */
 export function parseWorktreeList(text: string): Worktree[] {
   const out: Worktree[] = [];
   for (const block of text.split(/\n\s*\n/)) {
@@ -71,7 +71,7 @@ function git(cwd: string, args: string[]): GitResult {
   };
 }
 
-/** Worktree репозитория, в котором лежит папка; `undefined` — это не git (или git нет). */
+/** Worktrees of the repository containing the folder; `undefined`: not git (or no git). */
 export function listWorktrees(cwd: string): Worktree[] | undefined {
   if (!existsSync(cwd)) return undefined;
   const result = git(cwd, ['worktree', 'list', '--porcelain']);
@@ -80,7 +80,7 @@ export function listWorktrees(cwd: string): Worktree[] | undefined {
   return list.length > 0 ? list : undefined;
 }
 
-/** Путь в каноническом виде (симлинки раскрыты), если он есть на диске. */
+/** Canonical path (symlinks resolved), if it exists on disk. */
 export function canonical(path: string): string {
   try {
     return realpathSync(path);
@@ -89,7 +89,7 @@ export function canonical(path: string): string {
   }
 }
 
-/** Варианты написания одной папки: на macOS /tmp и /var — ссылки на /private/…. */
+/** Spellings of one folder: on macOS /tmp and /var are links to /private/…. */
 function spellings(dir: string): string[] {
   const out = new Set([dir, canonical(dir)]);
   for (const d of [...out]) {
@@ -99,20 +99,20 @@ function spellings(dir: string): string[] {
   return [...out];
 }
 
-/** `path` — сама папка `dir` или что-то внутри неё. */
+/** `path` is the folder `dir` itself or something inside it. */
 export function within(path: string, dir: string): boolean {
   const base = dir.endsWith(sep) ? dir.slice(0, -1) : dir;
   return path === base || path.startsWith(`${base}${sep}`);
 }
 
-/** Есть ли среди путей хотя бы один в папке (в любом её написании). */
+/** Whether at least one path is in the folder (in any spelling of it). */
 export function touches(paths: Iterable<string>, dir: string): boolean {
   const names = spellings(dir);
   for (const path of paths) if (names.some((name) => within(path, name))) return true;
   return false;
 }
 
-/** Путь из `git worktree add [опции] <путь>` в команде шелла. */
+/** Path from `git worktree add [options] <path>` in a shell command. */
 function worktreeAddTargets(command: string, cwd: string | undefined): string[] {
   const out: string[] = [];
   const tokens = command.split(/[\s;&|()]+/).filter(Boolean);
@@ -134,7 +134,7 @@ function worktreeAddTargets(command: string, cwd: string | undefined): string[] 
   return out;
 }
 
-/** Абсолютные пути в строке (аргументы инструментов: file_path, команды шелла). */
+/** Absolute paths in a string (tool arguments: file_path, shell commands). */
 function absolutePaths(text: string): string[] {
   const out: string[] = [];
   for (const raw of text.split(/[\s"'`=;|&()<>,]+/)) {
@@ -153,9 +153,9 @@ function strings(value: unknown, out: string[] = []): string[] {
 }
 
 /**
- * Где сессия была по журналу Claude Code (`~/.claude/projects/…/<id>.jsonl`). `worked` — где она
- * работала: рабочие папки записей и папки, созданные `git worktree add`; `mentioned` — пути в
- * аргументах её инструментов (читала, правила, запускала там).
+ * Where the session was, per the Claude Code log (`~/.claude/projects/…/<id>.jsonl`). `worked`:
+ * where it worked — working folders of records and folders created by `git worktree add`;
+ * `mentioned`: paths in its tool arguments (read, edited, ran there).
  */
 export function journalTouched(file: string): { worked: string[]; mentioned: string[] } {
   const worked = new Set<string>();
@@ -189,7 +189,7 @@ export function journalTouched(file: string): { worked: string[]; mentioned: str
   return { worked: [...worked], mentioned: [...mentioned] };
 }
 
-/** Журналы сессии Claude: сам разговор и её субагенты. */
+/** Claude session logs: the conversation itself and its subagents. */
 export function sessionJournals(projectDir: string, sessionId: string): string[] {
   if (!sessionId) return [];
   const out = [join(projectDir, `${sessionId}.jsonl`)].filter((f) => existsSync(f));
@@ -198,12 +198,12 @@ export function sessionJournals(projectDir: string, sessionId: string): string[]
     for (const name of readdirSync(subagents))
       if (name.endsWith('.jsonl')) out.push(join(subagents, name));
   } catch {
-    // субагентов не было
+    // there were no subagents
   }
   return out;
 }
 
-/** Файл, куда сессия отдела записывает свои worktree (`report_worktree`). */
+/** File where a department session records its worktrees (`report_worktree`). */
 export function reportedFile(registry: string, project: string, name: string): string {
   return join(dirname(registry), 'worktrees', `${project}--${name}.json`);
 }
@@ -230,11 +230,11 @@ export function dropReported(registry: string, project: string, name: string): v
 }
 
 /**
- * Какие worktree принадлежат закрываемому отделу. Нужны оба условия: worktree появился за время
- * жизни отдела (его нет в снимке при запуске; снимка нет — доказать нечем) и закрываемые сессии
- * там были (`mine`: работали, создали, трогали инструментами, заявили). Если там работала или
- * его создала другая сессия (`others`) — спорный: не приписываем. Главный, locked, bare и
- * пропавшие с диска не трогаем вообще.
+ * Which worktrees belong to the closing department. Both are required: the worktree appeared during
+ * the department's life (not in the launch snapshot; no snapshot — no proof) and the closing
+ * sessions were there (`mine`: worked, created, touched with tools, reported). If another session
+ * (`others`) worked there or created it, it's disputed: not attributed. Main, locked, bare and
+ * ones gone from disk aren't touched at all.
  */
 export function ownedWorktrees(input: {
   worktrees: Worktree[];
@@ -259,11 +259,11 @@ export function ownedWorktrees(input: {
 }
 
 export interface WorktreeState {
-  /** Изменённые отслеживаемые файлы (в индексе или на диске). */
+  /** Modified tracked files (in the index or on disk). */
   changed: number;
-  /** Неотслеживаемые файлы не из .gitignore. */
+  /** Untracked files not in .gitignore. */
   untracked: number;
-  /** Коммиты HEAD, которых нет ни в одной другой ветке (локальной или удалённой). */
+  /** HEAD commits not present in any other branch (local or remote). */
   unmerged: number;
   error?: string;
 }
@@ -294,8 +294,8 @@ export function isClean(state: WorktreeState): boolean {
 }
 
 /**
- * Папки, где работает какой-нибудь процесс (его рабочая папка внутри). `undefined` — проверить
- * не удалось: тогда удалять нельзя.
+ * Folders where some process works (its cwd is inside). `undefined`: couldn't check, so deleting
+ * isn't allowed.
  */
 export function busyDirs(dirs: string[]): Set<string> | undefined {
   if (dirs.length === 0) return new Set();
@@ -313,7 +313,7 @@ export function busyDirs(dirs: string[]): Set<string> | undefined {
   return new Set(dirs.filter((dir) => touches(cwds, dir)));
 }
 
-/** Удалить чистый влитый worktree: `git worktree remove` без --force, ветку — только `-d`. */
+/** Remove a clean merged worktree: `git worktree remove` without --force, branch only with `-d`. */
 export function removeCleanWorktree(
   repo: string,
   wt: Worktree,
@@ -326,8 +326,8 @@ export function removeCleanWorktree(
 }
 
 /**
- * Удалить worktree по подтверждению человека (работа в нём пропадёт). Проверяем заново: это
- * worktree этого репозитория, не главный, не locked, и в нём никто не работает.
+ * Remove a worktree on a human's confirmation (work in it is lost). Check again: it is a worktree
+ * of this repository, not main, not locked, and nobody works in it.
  */
 export function removeConfirmedWorktree(
   repo: string,
@@ -343,7 +343,7 @@ export function removeConfirmedWorktree(
   if (!busy || busy.size > 0) return { ok: false, why: 'busy' };
   const removed = git(repo, ['worktree', 'remove', '--force', wt.path]);
   if (!removed.ok) return { ok: false, why: 'git', error: removed.err };
-  // Ветку берём у самого worktree: имя из карточки могло с тех пор указывать на другое.
+  // Take the branch from the worktree itself: the card's name may point elsewhere since.
   if (!wt.branch) return { ok: true, branchDeleted: false };
   const deleted = git(repo, ['branch', '-D', wt.branch]);
   return { ok: true, branch: wt.branch, branchDeleted: deleted.ok };

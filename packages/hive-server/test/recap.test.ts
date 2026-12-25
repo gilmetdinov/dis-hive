@@ -40,8 +40,8 @@ const dep = (patch: Partial<ManagedSession> = {}): ManagedSession => ({
   ...patch,
 });
 
-describe('порог автосжатия', () => {
-  it('по умолчанию 400000, свой — только целый от 100000', () => {
+describe('autocompaction threshold', () => {
+  it('400000 by default, a custom one only as an integer from 100000', () => {
     expect(autoCompactWindow(undefined)).toBe(AUTOCOMPACT_DEFAULT);
     expect(autoCompactWindow(250_000)).toBe(250_000);
     expect(autoCompactWindow(99_999)).toBe(AUTOCOMPACT_DEFAULT);
@@ -49,7 +49,7 @@ describe('порог автосжатия', () => {
     expect(autoCompactWindow(1.5e5 + 0.5)).toBe(AUTOCOMPACT_DEFAULT);
   });
 
-  it('команда Claude несёт --autocompact для нового запуска и для resume', () => {
+  it('the Claude command carries --autocompact for a new launch and for resume', () => {
     for (const mode of [{ kind: 'new' }, { kind: 'resume' }] as const) {
       const cmd = sessionCommand(dep(), mode, 'привет');
       expect(cmd[cmd.indexOf('--autocompact') + 1]).toBe('400000');
@@ -59,7 +59,7 @@ describe('порог автосжатия', () => {
     expect(own.at(-1)).toBe('привет');
   });
 
-  it('Codex: порог передаём, только если он ниже порога модели', () => {
+  it("Codex: the threshold is passed only if it is below the model's", () => {
     const home = mkdtempSync(join(tmpdir(), 'dh-codex-'));
     mkdirSync(join(home, '.codex'));
     writeFileSync(
@@ -78,8 +78,8 @@ describe('порог автосжатия', () => {
   });
 });
 
-describe('--settings сессии', () => {
-  it('строка состояния и хук SessionStart с matcher compact', () => {
+describe('session --settings', () => {
+  it('status line and a SessionStart hook with the compact matcher', () => {
     const settings = JSON.parse(agentSettings(self)) as {
       statusLine: { command: string };
       hooks: {
@@ -95,7 +95,7 @@ describe('--settings сессии', () => {
     );
   });
 
-  it('старой записи при перезапуске возвращаются настройки и порог; Codex без них', () => {
+  it('an old record gets settings and threshold back on restart; Codex goes without them', () => {
     const old = dep({ settings: '{"statusLine":{}}' });
     const next = refreshedSession(old, self, 300_000);
     expect(next.settings).toBe(agentSettings(self));
@@ -104,8 +104,8 @@ describe('--settings сессии', () => {
   });
 });
 
-describe('памятка после сжатия', () => {
-  it('сотрудник отдела: имя, проект, роль, вводная, куда отвечать', () => {
+describe('recap after compaction', () => {
+  it('department member: name, project, role, brief, where to reply', () => {
     const text = recapText(dep(), []);
     expect(text).toContain('the dis-hive agent "combat-1" of project demo');
     expect(text).toContain('a member of the department "combat"');
@@ -114,7 +114,7 @@ describe('памятка после сжатия', () => {
     expect(text).toContain('The plugin remembers no unanswered assignments.');
   });
 
-  it('лид и канал плагина', () => {
+  it('lead and the plugin channel', () => {
     const lead = dep({ name: 'lead', role: 'lead', dept: undefined, lead: true, brief: undefined });
     delete (lead as { dept?: string }).dept;
     const text = recapText({ ...lead, channel: 'plugin:dis-hive@dis-hive' }, []);
@@ -123,19 +123,19 @@ describe('памятка после сжатия', () => {
     expect(text).toContain('There was no task at launch');
   });
 
-  it('запись старого формата без lead: роль lead без отдела — лид', () => {
+  it('an old-format record without lead: role lead with no department means the lead', () => {
     const old = dep({ role: 'lead' });
     delete (old as { dept?: string }).dept;
     expect(recapText(old, [])).toContain('lead agent of the project');
   });
 
-  it('памятка называет язык сервера, когда он известен', () => {
+  it('the recap names the server language when known', () => {
     expect(recapText(dep(), [], 'ru')).toContain('in Russian');
     expect(recapText(dep(), [], 'en')).toContain('in English');
     expect(recapText(dep(), [])).toContain('server language');
   });
 
-  it('язык сервера запоминается на диске для хука', () => {
+  it('the server language is saved on disk for the hook', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'dis-hive-lang-')), 'language');
     expect(recalledLanguage(file)).toBeUndefined();
     rememberLanguage('en', file);
@@ -144,7 +144,7 @@ describe('памятка после сжатия', () => {
     expect(recalledLanguage(file)).toBe('ru');
   });
 
-  it('токены и секреты не попадают в памятку', () => {
+  it('tokens and secrets do not get into the recap', () => {
     const text = recapText(
       dep({
         brief:
@@ -168,7 +168,7 @@ describe('памятка после сжатия', () => {
     expect(redact('обычный текст про token budget')).toBe('обычный текст про token budget');
   });
 
-  it('поручения: ведутся, снимаются ответом и сообщением автору', () => {
+  it('assignments: tracked, cleared by a reply and by a message to the author', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dh-pending-'));
     const task = (id: string, from: string) => ({
       id,
@@ -193,7 +193,7 @@ describe('памятка после сжатия', () => {
   });
 });
 
-describe('хук --recap', () => {
+describe('the --recap hook', () => {
   const setup = () => {
     const root = mkdtempSync(join(tmpdir(), 'dh-recap-'));
     const registry = join(root, 'departments.json');
@@ -208,7 +208,7 @@ describe('хук --recap', () => {
       }
     ).hookSpecificOutput;
 
-  it('находит свою сессию по DISHIVE_SESSION_ID и отдаёт additionalContext', () => {
+  it('finds its session by DISHIVE_SESSION_ID and returns additionalContext', () => {
     const { root, registry } = setup();
     trackTask(
       'sid-1',
@@ -229,7 +229,7 @@ describe('хук --recap', () => {
     expect(out.additionalContext).toContain('почини перекат');
   });
 
-  it('без DISHIVE_SESSION_ID — по session_id события, затем по имени агента', () => {
+  it('without DISHIVE_SESSION_ID: by the event session_id, then by agent name', () => {
     const { root, registry } = setup();
     const pending = join(root, 'pending');
     expect(
@@ -241,7 +241,7 @@ describe('хук --recap', () => {
     ).toContain('чужое');
   });
 
-  it('неизвестная сессия и пустой реестр — пустой вывод, без ошибок', () => {
+  it('unknown session and empty registry: empty output, no errors', () => {
     const { root, registry } = setup();
     expect(recapHook('{}', { DISHIVE_SESSION_ID: 'нет' }, registry, root)).toBe('');
     expect(recapHook('', {}, join(root, 'нет.json'), root)).toBe('');

@@ -1,8 +1,8 @@
 /**
- * Спайк 2 (spec 12, этап 0): применить шаблон к тестовому серверу и сверить
- * фактические права с матрицей 9.1. Токен и id сервера — только из окружения:
+ * Spike 2: apply the template to a test server and compare actual permissions with the
+ * permission matrix. Token and server id come from the environment only:
  *   tsx --env-file=.env packages/discord/scripts/spike-apply.ts --project demo [--dry-run]
- * Ничего не удаляет; повторный запуск должен давать «изменений нет».
+ * Deletes nothing; a second run must report "no changes".
  */
 import { REST, Routes } from 'discord.js';
 import {
@@ -14,7 +14,7 @@ import {
   verifyMatrix,
 } from '../src/index';
 
-/** Имена каналов спайка (английские: так создаётся новая установка). */
+/** Spike channel names (English: that is how a new installation is created). */
 const names = {
   work: 'chat',
   office: 'office',
@@ -33,13 +33,13 @@ function arg(name: string): string | undefined {
 const token = process.env['DISCORD_TOKEN'];
 const guildId = process.env['DISCORD_SERVER_ID'];
 if (!token || !guildId) {
-  console.error('нужны DISCORD_TOKEN и DISCORD_SERVER_ID в окружении (--env-file)');
+  console.error('DISCORD_TOKEN and DISCORD_SERVER_ID are required in the environment (--env-file)');
   process.exit(2);
 }
 
 const projectId = arg('--project') ?? 'demo';
 if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(projectId)) {
-  console.error('id проекта: строчные латинские буквы, цифры и дефис (имена каналов Discord)');
+  console.error('project id: lowercase Latin letters, digits and hyphen (Discord channel names)');
   process.exit(2);
 }
 const departments = (arg('--departments') ?? 'backend,devops').split(',').filter(Boolean);
@@ -48,17 +48,17 @@ const dryRun = process.argv.includes('--dry-run');
 const rest = new REST({ version: '10' }).setToken(token);
 const me = (await rest.get(Routes.user('@me'))) as { id: string; username: string };
 console.log(
-  `бот ${me.username} · сервер ${guildId} · проект ${projectId}${dryRun ? ' · dry-run' : ''}`,
+  `bot ${me.username} · server ${guildId} · project ${projectId}${dryRun ? ' · dry-run' : ''}`,
 );
 
 const plan = planGuild(guildTemplate(names), { id: projectId });
 const first = await applyGuildPlan(rest, { guildId, botUserId: me.id, plan, dryRun });
 console.log(
-  first.actions.length > 0 ? first.actions.map((a) => `  ${a}`).join('\n') : '  изменений нет',
+  first.actions.length > 0 ? first.actions.map((a) => `  ${a}`).join('\n') : '  no changes',
 );
 if (first.diff.untouchedChannels.length > 0 || first.diff.untouchedRoles.length > 0) {
   console.log(
-    `  не трогаем: роли [${first.diff.untouchedRoles.join(', ')}], каналы [${first.diff.untouchedChannels.join(', ')}]`,
+    `  left alone: roles [${first.diff.untouchedRoles.join(', ')}], channels [${first.diff.untouchedChannels.join(', ')}]`,
   );
 }
 if (dryRun) process.exit(0);
@@ -66,29 +66,29 @@ if (dryRun) process.exit(0);
 for (const department of departments) {
   const name = `${projectId}-dept-${department}`;
   const role = await ensureMentionableRole(rest, guildId, name);
-  console.log(`  департамент ${name}: ${role.created ? 'создан' : 'есть'} (${role.id})`);
+  console.log(`  department ${name}: ${role.created ? 'created' : 'exists'} (${role.id})`);
 }
 
-// Идемпотентность: второй прогон по свежему состоянию не должен ничего менять.
+// Idempotency: a second run on the fresh state must change nothing.
 const second = await applyGuildPlan(rest, { guildId, botUserId: me.id, plan, dryRun: true });
 console.log(
   second.actions.length === 0
-    ? 'идемпотентность: OK (второй прогон — изменений нет)'
-    : `идемпотентность: FAIL\n${second.actions.map((a) => `  ${a}`).join('\n')}`,
+    ? 'idempotency: OK (second run: no changes)'
+    : `idempotency: FAIL\n${second.actions.map((a) => `  ${a}`).join('\n')}`,
 );
 
 const results = verifyMatrix(second.guild, expectedMatrix(projectId, names));
 const failed = results.filter((result) => !result.ok);
-console.log(`матрица 9.1: ${results.length - failed.length}/${results.length} OK`);
+console.log(`permission matrix: ${results.length - failed.length}/${results.length} OK`);
 for (const item of failed) {
   console.log(
-    `  FAIL ${item.channel} · ${item.subject} · ${item.permission}: ожидалось ${item.expected}, на сервере ${item.actual}${item.missing ? ` (нет: ${item.missing})` : ''}`,
+    `  FAIL ${item.channel} · ${item.subject} · ${item.permission}: expected ${item.expected}, on server ${item.actual}${item.missing ? ` (missing: ${item.missing})` : ''}`,
   );
 }
 
 const botRole = second.guild.roles.find((role) => role.tags?.bot_id === me.id);
-// Порядок ролей как в Discord (discord.js Role.comparePositions): при равной позиции
-// выше роль с меньшим id. Новые роли API создаёт на позиции 1 — ничьи здесь норма.
+// Role order as in Discord (discord.js Role.comparePositions): at equal position the role with
+// the smaller id is higher. The API creates new roles at position 1, so ties are normal here.
 const isAbove = (
   role: { id: string; position: number },
   other: { id: string; position: number },
@@ -101,8 +101,8 @@ const above = second.guild.roles.filter(
 );
 console.log(
   above.length === 0
-    ? 'иерархия: OK (роль бота выше всех ролей продукта)'
-    : `иерархия: FAIL — выше бота: ${above.map((r) => r.name).join(', ')}`,
+    ? 'hierarchy: OK (bot role is above all product roles)'
+    : `hierarchy: FAIL, above the bot: ${above.map((r) => r.name).join(', ')}`,
 );
 
 process.exit(failed.length === 0 && second.actions.length === 0 && above.length === 0 ? 0 : 1);

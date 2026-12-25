@@ -9,8 +9,8 @@ import {
 import { messages } from '../src/i18n';
 import { renderLimits } from '../src/limits';
 
-describe('лимиты подписок', () => {
-  it('Claude: сессия, неделя и неделя по модели из строки состояния', () => {
+describe('subscription limits', () => {
+  it('Claude: session, week and per-model week from the status line', () => {
     const windows = claudeWindows({
       seven_day: { used_percentage: 98, resets_at: 1797278400 },
       five_hour: { used_percentage: 7, resets_at: 1797284400 },
@@ -27,7 +27,7 @@ describe('лимиты подписок', () => {
     );
   });
 
-  it('Codex: основное окно и неделя из журнала', () => {
+  it('Codex: primary window and week from the journal', () => {
     const windows = codexWindows(
       {
         primary: { used_percent: 12.5, window_minutes: 300, resets_in_seconds: 600 },
@@ -41,7 +41,7 @@ describe('лимиты подписок', () => {
     ]);
   });
 
-  it('панель: только разрешившие, полоска, предупреждение и время сброса', () => {
+  it('panel: only those who allowed it, bar, warning and reset time', () => {
     const text = renderLimits(
       [
         {
@@ -63,7 +63,7 @@ describe('лимиты подписок', () => {
     expect(text).toContain('Ещё 1 чел. не показывают');
   });
 
-  it('панель на английском: та же полоска, слова английские', () => {
+  it('panel in English: the same bar, English words', () => {
     const people = [
       {
         name: 'owner',
@@ -83,11 +83,11 @@ describe('лимиты подписок', () => {
   });
 });
 
-describe('лимиты из нескольких сессий', () => {
+describe('limits from several sessions', () => {
   const w = (used_percentage: number, resets_at: number) => ({
     seven_day: { used_percentage, resets_at },
   });
-  it('старое меньшее число не перетирает свежее, новое окно — принимается', () => {
+  it('an older smaller number does not overwrite a fresh one; a new window is accepted', () => {
     expect(mergeLimits(w(30, 9000), w(24, 9000), 100)).toEqual(w(30, 9000));
     expect(mergeLimits(w(30, 9000), w(31, 9000), 100)).toEqual(w(31, 9000));
     expect(mergeLimits(w(90, 9000), w(2, 90_000), 9001)).toEqual(w(2, 90_000));
@@ -95,7 +95,7 @@ describe('лимиты из нескольких сессий', () => {
   });
 });
 
-describe('лимит по модели из /usage', () => {
+describe('per-model limit from /usage', () => {
   const resets = '2026-12-21T20:00:00.000000+00:00';
   const plan = parsePlanUsage({
     limits: [
@@ -112,7 +112,7 @@ describe('лимит по модели из /usage', () => {
       { limit_index: 2, used_percent_of_weekly: 24, allowance_percent_of_weekly: 50 },
     ],
   });
-  it('Fable — отдельным окном и долей общей недели', () => {
+  it('Fable as a separate window and a share of the common week', () => {
     expect(claudeWindows(plan.rateLimits)).toContainEqual({
       kind: 'week_model',
       label: 'Fable',
@@ -121,7 +121,7 @@ describe('лимит по модели из /usage', () => {
     });
     expect(plan.scoped).toEqual([{ model: 'fable', ofWeek: 24 }]);
   });
-  it('строка состояния без Fable его не стирает', () => {
+  it('a status line without Fable does not erase it', () => {
     const line = { seven_day: { used_percentage: 33, resets_at: 1797883200 } };
     const merged = mergeLimits(plan.rateLimits, line, 1797300000);
     expect(merged['seven_day_fable']?.used_percentage).toBe(48);

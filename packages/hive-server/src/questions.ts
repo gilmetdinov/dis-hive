@@ -1,12 +1,12 @@
 /**
- * Вопросы агентов (`ask_user`) и запросы разрешений: карточки в «решениях», ответ человека кнопкой
- * и его доставка агенту — в том числе после рестарта Hub и переподключения агента.
+ * Agent questions (`ask_user`) and permission requests: cards in "decisions", the human's button
+ * answer and its delivery to the agent — also after a Hub restart and an agent reconnect.
  *
- * Ответ и вердикт идут почтой (`dispatch`): агент не на связи — ждут в его ящике (на диске) и уходят
- * при подключении; клиент с квитанциями получает их с id и повтор отсеивает. Плагин после обрыва
- * заново шлёт неотвеченные запросы разрешения — тот же запрос узнаётся по `requestId` и новую
- * карточку не плодит. Спросили то же самое заново — старая карточка закрывается со ссылкой на новую;
- * спросившей сессии больше нет — карточка закрывается с объяснением.
+ * Answers and verdicts go by mail (`dispatch`): if the agent is offline they wait in its mailbox
+ * (on disk) and go out on connect; a client with acknowledgements gets them with an id and drops
+ * repeats. After a drop the plugin resends unanswered permission requests — the same request is
+ * recognised by `requestId` and creates no new card. The same thing asked again closes the old card
+ * with a link to the new one; if the asking session is gone, the card closes with an explanation.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -62,7 +62,7 @@ export async function onAsk(
     components: [row],
     allowedMentions: { users: [agent.ownerId] },
   });
-  // Тот же вопрос того же агента ещё открыт: отвечать надо на новой карточке.
+  // The same question from the same agent is still open: answer on the new card.
   const earlier = openAsks(ctx).filter(
     ([, ref]) =>
       ref.project === project.id &&
@@ -98,12 +98,13 @@ export async function onPermission(
   const agent = owns(conn, msg.agent);
   const mine = (ref: { project: string; agent: string; owner?: string }) =>
     ref.project === project.id && ref.agent === agent.name && ref.owner === agent.ownerId;
-  // Плагин после переподключения заново прислал неотвеченный запрос: карточка уже есть.
+  // The plugin resent an unanswered request after reconnecting: the card already exists.
   if (openPermissions(ctx).some(([, ref]) => mine(ref) && ref.requestId === msg.requestId)) {
     ack(conn, msg, { of: 'permission', ok: true });
     return;
   }
-  // Человек уже решил, пока агент был не на связи: вердикт ждёт в ящике — отдать его ещё раз.
+  // The human decided while the agent was offline: the verdict waits in the mailbox — send it
+  // again.
   const decided = agent.outbox.find((m) => m.t === 'verdict' && m.requestId === msg.requestId);
   if (decided) {
     send(conn, decided.msg);
@@ -136,7 +137,7 @@ export async function onPermission(
     allowedMentions: { users: [agent.ownerId] },
   });
   const print = fingerprint(msg.tool, msg.description, msg.preview);
-  // Тот же запрос с другим id (сессия спросила заново): старая карточка уступает новой.
+  // Same request with another id (the session asked again): the old card gives way to the new one.
   const earlier = openPermissions(ctx).filter(([, ref]) => mine(ref) && ref.fingerprint === print);
   rememberPermission(ctx, key, {
     project: project.id,
@@ -157,7 +158,7 @@ export async function onPermission(
   ack(conn, msg, { of: 'permission', ok: true });
 }
 
-/** Отвечает только владелец агента: чужой сессией (и её подпиской) распоряжается он сам. */
+/** Only the agent's owner answers: they alone control their session (and its subscription). */
 async function notOwner(
   ctx: HubCtx,
   interaction: ButtonInteraction,
@@ -248,9 +249,9 @@ export async function onPermissionButton(
 }
 
 /**
- * Сессии, задававшей вопросы и просившей разрешений, больше нет: агент ушёл насовсем или
- * подключился другой процесс (`session` — метка нового; без неё — закрыть все). Её карточки
- * закрываются с объяснением, кнопки убираются.
+ * The session that asked questions and permissions is gone: the agent left for good or another
+ * process connected (`session` is the new one's tag; without it, close all). Its cards are closed
+ * with an explanation and the buttons removed.
  */
 export function closeSessionCards(
   ctx: HubCtx,

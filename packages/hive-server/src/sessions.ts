@@ -5,10 +5,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 /**
- * Сессии агентов, которые dis-hive запускает сам: в фоне, в tmux, без участия человека
- * в терминале. Их заводит лид (отделы) или сервис запуска по кнопке из Discord.
- * Реестр `~/.dis-hive/departments.json` переживает перезагрузку: по нему сессию
- * перезапускают с тем же разговором и поднимают после старта компьютера.
+ * Agent sessions that dis-hive launches itself: in the background, in tmux, with no human at a
+ * terminal. The lead creates them (departments) or the host service on a button press in Discord.
+ * The `~/.dis-hive/departments.json` registry survives a reboot: from it a session is restarted
+ * with the same conversation and brought up after the computer starts.
  */
 
 export type SessionHarness = 'claude' | 'codex';
@@ -17,62 +17,68 @@ export interface ManagedSession {
   project: string;
   name: string;
   role: string;
-  /** Отдел, где эта сессия — один из сотрудников; нет — сессия сама себе отдел. */
+  /**
+   * Department where this session is one of the staff; absent: the session is its own department.
+   */
   dept?: string;
   model: string;
-  /** Эффорт (`--effort` у Claude, model_reasoning_effort у Codex); пусто — по умолчанию. */
+  /** Effort (`--effort` for Claude, model_reasoning_effort for Codex); empty: default. */
   effort?: string;
-  /** Имя tmux-сессии. */
+  /** tmux session name. */
   session: string;
-  /** id разговора Claude (--session-id / --resume). У Codex — пусто. */
+  /** Claude conversation id (--session-id / --resume). Empty for Codex. */
   sessionId: string;
   cwd: string;
-  /** Канал Claude: `server:dis-hive` или `plugin:dis-hive@dis-hive`. */
+  /** Claude channel: `server:dis-hive` or `plugin:dis-hive@dis-hive`. */
   channel: string;
   env: Record<string, string>;
   startedAt: string;
   harness?: SessionHarness;
-  /** Выключена человеком: после перезагрузки сама не поднимается. */
+  /** Switched off by a human: not brought up after a reboot. */
   stopped?: boolean;
-  /** Конфиг MCP dis-hive для папок, где он не настроен (JSON для --mcp-config). */
+  /** dis-hive MCP config for folders where it isn't set up (JSON for --mcp-config). */
   mcpConfig?: string;
-  /** Доп. настройки Claude Code (JSON для --settings): строка состояния dis-hive и памятка после сжатия. */
+  /** Extra Claude Code settings (JSON for --settings): dis-hive status line and compaction note. */
   settings?: string;
-  /** Плагин со скиллами dis-hive для Claude (`--plugin-dir`): как работать в отделе. */
+  /** Plugin with dis-hive skills for Claude (`--plugin-dir`): how to work in a department. */
   pluginDir?: string;
-  /** Главный агент проекта (лид), а не сотрудник отдела. */
+  /** The project's main agent (lead), not a department staff member. */
   lead?: boolean;
-  /** Вводная при запуске (первая задача); из неё памятка после сжатия напоминает, что делать. */
+  /** Briefing at launch (first task); the post-compaction note reminds what to do from it. */
   brief?: string;
-  /** Порог автосжатия контекста Claude, токены (`--autocompact`); пусто — AUTOCOMPACT_DEFAULT. */
+  /**
+   * Claude context auto-compaction threshold, tokens (`--autocompact`); empty: AUTOCOMPACT_DEFAULT.
+   */
   autoCompact?: number;
   /**
-   * Worktree репозитория папки на момент запуска (пути). По нему при закрытии отдела видно, какие
-   * worktree появились при нём; нет — папка не git или запись старше этого снимка.
+   * Worktrees of the folder's repository at launch time (paths). When a department closes, it shows
+   * which worktrees appeared during it; absent: not git, or the record predates this snapshot.
    */
   worktreeBase?: string[];
 }
 
-/** Порог автосжатия контекста по умолчанию, токены; Claude сам не даёт больше окна модели. */
+/** Default auto-compaction threshold, tokens; Claude itself won't exceed the model window. */
 export const AUTOCOMPACT_DEFAULT = 400_000;
-/** Меньше Claude Code порог не принимает (`--autocompact`: не меньше 100k). */
+/** Claude Code rejects a lower threshold (`--autocompact`: at least 100k). */
 export const AUTOCOMPACT_MIN = 100_000;
-/** Ключ запуска плагина для хука SessionStart после сжатия: `dis-hive-mcp.mjs --recap`. */
+/** Plugin launch flag for the SessionStart hook after compaction: `dis-hive-mcp.mjs --recap`. */
 export const RECAP_FLAG = '--recap';
 
-/** Порог автосжатия из настроек; неподходящее значение — умолчание. */
+/** Auto-compaction threshold from settings; an unsuitable value means the default. */
 export function autoCompactWindow(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= AUTOCOMPACT_MIN
     ? value
     : AUTOCOMPACT_DEFAULT;
 }
 
-/** Папка транскриптов Claude Code для рабочей папки. */
+/** Claude Code transcript folder for a working directory. */
 export function claudeProjectDir(cwd: string, home = homedir()): string {
   return join(home, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
 }
 
-/** Когда запущен нынешний процесс сессии (мс): tmux-сессия переживает перезапуск, процесс — нет. */
+/**
+ * When the session's current process started (ms): tmux survives a restart, the process doesn't.
+ */
 export function processStartedAt(session: string, now = Date.now()): number | undefined {
   const pid = spawnSync('tmux', ['list-panes', '-t', `=${session}`, '-F', '#{pane_pid}'], {
     encoding: 'utf8',
@@ -83,7 +89,7 @@ export function processStartedAt(session: string, now = Date.now()): number | un
   return seconds === undefined ? undefined : now - seconds * 1000;
 }
 
-/** `[[дни-]чч:]мм:сс` из ps → секунды. */
+/** `[[dd-]hh:]mm:ss` from ps → seconds. */
 export function parseEtime(text: string): number | undefined {
   const m = /^\s*(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)\s*$/.exec(text);
   if (!m) return undefined;
@@ -91,10 +97,12 @@ export function parseEtime(text: string): number | undefined {
   return (days ?? 0) * 86_400 + (hours ?? 0) * 3600 + (minutes ?? 0) * 60 + (seconds ?? 0);
 }
 
-/** Скилл «как работать в отделе DisHive» (ставится с плагином; вводная отдела на него ссылается). */
+/**
+ * The "how to work in a DisHive department" skill (ships with the plugin; the briefing cites it).
+ */
 export const DEPARTMENT_SKILL = 'dishive-department';
 
-/** DISHIVE_REGISTRY — для стенда проверки: отдельный реестр, не рабочий. */
+/** DISHIVE_REGISTRY: for the test stand, a separate registry, not the working one. */
 export const REGISTRY_FILE =
   process.env['DISHIVE_REGISTRY'] ?? join(homedir(), '.dis-hive', 'departments.json');
 
@@ -144,7 +152,9 @@ export function sessionAlive(session: string): boolean {
   return spawnSync('tmux', ['has-session', '-t', `=${session}`]).status === 0;
 }
 
-/** Есть ли у папки свой dis-hive в MCP Claude Code (локальный ~/.claude.json или .mcp.json). */
+/**
+ * Whether the folder has its own dis-hive in Claude Code MCP (local ~/.claude.json or .mcp.json).
+ */
 export function folderHasDisHive(cwd: string, home = homedir()): boolean {
   try {
     const mcp = JSON.parse(readFileSync(join(cwd, '.mcp.json'), 'utf8')) as {
@@ -152,7 +162,7 @@ export function folderHasDisHive(cwd: string, home = homedir()): boolean {
     };
     if (mcp.mcpServers?.['dis-hive']) return true;
   } catch {
-    // нет .mcp.json
+    // no .mcp.json
   }
   try {
     const cfg = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as {
@@ -165,7 +175,7 @@ export function folderHasDisHive(cwd: string, home = homedir()): boolean {
   }
 }
 
-/** Папка проекта, к которой в Claude Code подключён dis-hive с этим конфигом. */
+/** Project folder where Claude Code has dis-hive connected with this config. */
 export function folderForConfig(configPath: string, home = homedir()): string | undefined {
   try {
     const cfg = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as {
@@ -178,7 +188,7 @@ export function folderForConfig(configPath: string, home = homedir()): string | 
       )
         return dir;
   } catch {
-    // нет ~/.claude.json
+    // no ~/.claude.json
   }
   return undefined;
 }
@@ -190,19 +200,21 @@ function envArgs(dep: ManagedSession): string[] {
     DISHIVE_SESSION_ID: dep.sessionId,
     DISHIVE_MANAGED: '1',
   };
-  // Стенд проверки: сессии пишут памятки и лимиты в его каталог, а не в рабочий ~/.dis-hive.
+  // Test stand: sessions write notes and limits into its directory, not the working ~/.dis-hive.
   if (process.env['DISHIVE_REGISTRY']) all['DISHIVE_REGISTRY'] = process.env['DISHIVE_REGISTRY'];
   if (dep.harness === 'codex') all['DISHIVE_WAKE'] = '1';
   for (const [key, value] of Object.entries(all)) if (value) out.push('-e', `${key}=${value}`);
   return out;
 }
 
-/** TOML-строка для `codex -c`. */
+/** TOML string for `codex -c`. */
 function toml(value: string): string {
   return JSON.stringify(value);
 }
 
-/** Окно контекста модели Codex из его кэша моделей (`~/.codex/models_cache.json`) или config.toml. */
+/**
+ * Codex model context window from its model cache (`~/.codex/models_cache.json`) or config.toml.
+ */
 function codexContextWindow(model: string, home: string): number | undefined {
   try {
     let slug = model;
@@ -220,9 +232,9 @@ function codexContextWindow(model: string, home: string): number | undefined {
 }
 
 /**
- * Порог автосжатия для Codex (`model_auto_compact_token_limit`). Окна моделей Codex меньше
- * 400K, и порог выше окна не сработал бы до переполнения, поэтому передаём его, только когда он
- * ниже собственного порога модели (90% окна); иначе остаётся умолчание Codex.
+ * Auto-compaction threshold for Codex (`model_auto_compact_token_limit`). Codex model windows are
+ * below 400K, and a threshold above the window wouldn't fire before overflow, so we pass it only
+ * when below the model's own threshold (90% of the window); otherwise Codex's default stays.
  */
 export function codexCompactLimit(dep: ManagedSession, home = homedir()): number | undefined {
   const limit = autoCompactWindow(dep.autoCompact);
@@ -230,7 +242,7 @@ export function codexCompactLimit(dep: ManagedSession, home = homedir()): number
   return window !== undefined && limit < Math.floor(window * 0.9) ? limit : undefined;
 }
 
-/** Команда запуска. `mode`: новая сессия, продолжение того же разговора или форк чужого. */
+/** Launch command. `mode`: new session, resume of the same conversation, or fork of another. */
 export function sessionCommand(
   dep: ManagedSession,
   mode: { kind: 'new' } | { kind: 'resume' } | { kind: 'fork'; from: string },
@@ -262,7 +274,7 @@ export function sessionCommand(
   }
   const cmd = [
     'claude',
-    // Флаг канала первым — он принимает несколько значений.
+    // The channel flag goes first: it takes several values.
     '--dangerously-load-development-channels',
     dep.channel,
     '--permission-mode',
@@ -271,7 +283,8 @@ export function sessionCommand(
   if (dep.model) cmd.push('--model', dep.model);
   if (dep.effort) cmd.push('--effort', dep.effort);
   if (dep.mcpConfig) cmd.push('--mcp-config', dep.mcpConfig);
-  // Порог автосжатия: флаг важнее настроек человека, а выше окна модели Claude Code его не поднимает.
+  // Compaction threshold: the flag beats user settings; Claude Code won't raise it above the
+  // window.
   cmd.push('--autocompact', String(autoCompactWindow(dep.autoCompact)));
   if (dep.settings) cmd.push('--settings', dep.settings);
   if (dep.pluginDir) cmd.push('--plugin-dir', dep.pluginDir);
@@ -284,9 +297,9 @@ export function sessionCommand(
 }
 
 /**
- * Стартовый экран dev-канала («I am using this for local development») подтверждаем сами:
- * это загрузка самого dis-hive. Остальные вопросы (доверие папке, разрешения) приходят
- * человеку в Discord карточкой.
+ * We confirm the dev channel start screen ("I am using this for local development") ourselves:
+ * it is dis-hive itself being loaded. Other questions (folder trust, permissions) reach the human
+ * as a card in Discord.
  */
 export function confirmDevChannel(
   session: string,
@@ -310,7 +323,7 @@ export function confirmDevChannel(
   setTimeout(tick, 1500).unref();
 }
 
-/** Запустить (или перезапустить на месте) сессию в tmux. */
+/** Start (or restart in place) a session in tmux. */
 export function startSession(
   dep: ManagedSession,
   command: string[],
@@ -318,7 +331,7 @@ export function startSession(
 ): void {
   if (!hasTmux()) throw new Error('tmux is required (macOS/Linux: brew install tmux)');
   if (sessionAlive(dep.session))
-    // respawn-pane выполняет сервер tmux: старый процесс убивается, новый стартует в той же сессии.
+    // respawn-pane is run by the tmux server: the old process is killed, a new one starts in place.
     tmux(['respawn-pane', '-k', '-t', dep.session, '-c', dep.cwd, ...envArgs(dep), ...command]);
   else
     tmux([
@@ -341,7 +354,9 @@ export function startSession(
 export const RESTART_PROMPT =
   'You were restarted from Discord. Continue where you left off; briefly tell people in Discord what you are on.';
 
-/** Перезапуск: Claude — тот же разговор (--resume), Codex — новая сессия с той же ролью. */
+/**
+ * Restart: Claude keeps the conversation (--resume), Codex gets a new session with the same role.
+ */
 export function relaunchSession(
   dep: ManagedSession,
   mcpServer?: { command: string; args: string[] },
@@ -360,9 +375,9 @@ export function stopSession(dep: ManagedSession): void {
 }
 
 /**
- * `--settings` для сессий dis-hive: строка состояния (она сохраняет лимиты подписки, см. usage.ts)
- * и хук SessionStart после сжатия контекста — он возвращает агенту роль и задачу (см. recap.ts).
- * Настройки человека из ~/.claude/settings.json это дополняет, а не заменяет.
+ * `--settings` for dis-hive sessions: the status line (it saves subscription limits, see usage.ts)
+ * and the SessionStart hook after compaction, which returns role and task to the agent (recap.ts).
+ * It adds to the human's settings in ~/.claude/settings.json rather than replacing them.
  */
 export function agentSettings(self: { command: string; args: string[] }): string {
   const quote = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
@@ -377,7 +392,9 @@ export function agentSettings(self: { command: string; args: string[] }): string
   });
 }
 
-/** Запись реестра с актуальными настройками запуска: так старые сессии получают хук и порог при перезапуске. */
+/**
+ * Registry record with current launch settings: old sessions get the hook and threshold on restart.
+ */
 export function refreshedSession(
   dep: ManagedSession,
   self: { command: string; args: string[] },
@@ -390,7 +407,7 @@ export function refreshedSession(
     : { ...next, settings: agentSettings(self), ...(pluginDir ? { pluginDir } : {}) };
 }
 
-/** Новая запись реестра (ещё не запущенная). */
+/** A new registry record (not launched yet). */
 export function newSession(fields: {
   project: string;
   name: string;

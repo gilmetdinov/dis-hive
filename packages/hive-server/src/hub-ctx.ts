@@ -1,4 +1,4 @@
-/** Общий контекст Hub (`HubCtx`) и формы состояния, которыми владеют отдельные модули. */
+/** Shared Hub context (`HubCtx`) and shapes of state owned by individual modules. */
 import type { Client, Guild, Message, TextChannel, Webhook } from 'discord.js';
 import type { WebSocket } from 'ws';
 import type { DeptDesk } from './dept-desk.js';
@@ -11,88 +11,88 @@ import type { TrafficMeter } from './traffic.js';
 import type { VoiceRoom } from './voice.js';
 import type { TimedMap } from './volatile.js';
 
-/** Карточка приёмки: чья сдача и какие документы к ней относятся. */
+/** Review card: whose submission and which documents belong to it. */
 export type ReviewRef = AgentRef & { docs?: string[] };
-/** Предложение супер-гранта от лида. */
+/** A super-grant proposal from the lead. */
 export type GoalProposal = AgentRef & { title: string; summary: string; budgetPct: number };
-/** Где карточка в Discord: чтобы поправить её позже (спросили заново, сессия завершилась). */
+/** Where the card is in Discord, to fix it later (asked again, session ended). */
 interface CardPlace {
   channelId?: string;
   messageId?: string;
-  /** Метка процесса спросившей сессии (`AgentDecl.session`). */
+  /** Process mark of the asking session (`AgentDecl.session`). */
   session?: string;
 }
-/** Вопрос агента человеку с вариантами-кнопками. `question` — отпечаток вопроса, не текст. */
+/** An agent's question to a human with choice buttons. `question` is its fingerprint, not text. */
 export type AskRef = AgentRef & CardPlace & { options: string[]; askId: string; question?: string };
-/** Запрос разрешения у человека. `fingerprint` — отпечаток запроса (инструмент, описание). */
+/** A permission request to a human. `fingerprint` identifies the request (tool, description). */
 export type PermissionRef = AgentRef &
   CardPlace & { requestId: string; tool: string; fingerprint?: string };
-/** Карточка закрыта: почему — чтобы нажавшему позже сказать причину, а не «уже закрыто». */
+/** A closed card: why, so a later presser is told the reason rather than just "closed". */
 export interface ClosedCard {
   why: 'answered' | 'superseded' | 'gone' | 'owner';
   agent: string;
-  /** Кто ответил (`answered`). */
+  /** Who answered (`answered`). */
   by?: string;
-  /** Ссылка на новую карточку (`superseded`). */
+  /** Link to the new card (`superseded`). */
   link?: string;
 }
 
 /**
- * Оперативное состояние Hub: связи сообщений с агентами и тредами, карточки с вопросами,
- * разрешениями, приёмкой и предложениями задач. Владелец — `volatile.ts`: остальные модули ходят
- * через его функции, а он же сохраняет это (вместе с почтой и карточками агентов) на диск и
- * поднимает после рестарта.
+ * Operational Hub state: links of messages to agents and threads, cards with questions,
+ * permissions, reviews and task proposals. Owned by `volatile.ts`: other modules go through its
+ * functions, and it also saves this (with mail and agent cards) to disk and restores it
+ * after a restart.
  */
 export interface Volatile {
-  /** Сообщение вебхука → агент (ответ человека reply'ем уходит ему). */
+  /** Webhook message → agent (a human's reply to it goes to that agent). */
   messageAgent: TimedMap<AgentRef>;
-  /** Тред → агент, за которым он закреплён. */
+  /** Thread → the agent it is assigned to. */
   threadAgent: TimedMap<AgentRef>;
-  /** Сообщение людей, доставленное агенту → тред, где на него отвечать. */
+  /** Human message delivered to an agent → thread where it should be answered. */
   messageThread: TimedMap<string>;
-  /** Карточки приёмки: ключ → агент. */
+  /** Review cards: key → agent. */
   reviews: TimedMap<ReviewRef>;
-  /** Последняя версия документа: проект/агент/название → id сообщения (старой ставим 🗄). */
+  /** Latest document version: project/agent/title → message id (the old one gets 🗄). */
   docVersions: TimedMap<string>;
-  /** Предложения супер-гранта от лида: ключ → задача на утверждение. */
+  /** Super-grant proposals from the lead: key → task awaiting approval. */
   goalProposals: TimedMap<GoalProposal>;
   asks: TimedMap<AskRef>;
   permissions: TimedMap<PermissionRef>;
-  /** Закрытые карточки (вопросы, разрешения, приёмка, предложения): ключ → почему. */
+  /** Closed cards (questions, permissions, reviews, proposals): key → why. */
   closed: TimedMap<ClosedCard>;
-  /** Запись на диск: файл, отложенная запись, последнее записанное. */
+  /** Disk writing: file, deferred write, last written. */
   saver: {
     file: string;
     timer?: NodeJS.Timeout;
-    /** Последний записанный текст: без изменений файл не переписываем. */
+    /** Last written text: unchanged means the file is not rewritten. */
     written?: string;
-    /** Hub остановлен (или упал в тесте): больше не пишем — файл уже может читать новый Hub. */
+    /** Hub stopped (or crashed in a test): write no more, a new Hub may already read the file. */
     stopped: boolean;
   };
 }
 
-/** Канал «лимиты»: панель лимитов подписок (владелец — `limits-panel.ts`). */
+/** "limits" channel: subscription limits panel (owner: `limits-panel.ts`). */
 interface LimitsState {
   channel?: TextChannel;
   message?: Message;
   key?: string;
   timer?: NodeJS.Timeout;
-  /** Последние цифры по людям (от их сервисов запуска). */
+  /** Latest figures per person (from their host services). */
   byUser: Map<string, PersonUsage>;
 }
 
 /**
- * Голосовой разговор (владелец — `voice-session.ts`). Один бот — одно голосовое подключение на
- * сервер: голос держит тот проект, в чей канал зашли первым.
+ * Voice conversation (owner: `voice-session.ts`). One bot has one voice connection per server:
+ * the project whose channel was entered first holds the voice.
  */
 export interface VoiceState {
   current?: { project: Project; room: VoiceRoom; threadId?: string };
-  /** Модель озвучки, которой нет: о чём уже сказали людям в этом разговоре (язык). */
+  /** Missing TTS model: what people were already told in this conversation (language). */
   noticed?: Language;
   ttsSeen?: { at: number; languages: Set<string> | undefined };
 }
 
-/** Карточка вопроса сессии, которая ещё не подключилась (владелец — `alerts.ts`). */
+/** Question card of a session not yet connected (owner: `alerts.ts`). */
 export interface HostAlert {
   id: string;
   key: string;
@@ -102,10 +102,10 @@ export interface HostAlert {
 }
 
 /**
- * Общий контекст Hub: состояние и клиент Discord, которые модули получают явно первым аргументом.
- * Каждая часть состояния принадлежит одному модулю (комментарий у поля), остальные работают с ней
- * через его функции; общие для всех — `options`, `client`, `store`, `projects`, `connections`,
- * `guild`, `journal`, `lang`, `t` — читаются напрямую.
+ * Shared context: state and Discord client that modules receive explicitly as the first argument.
+ * Each part of state belongs to one module (comment on the field), others work with it through
+ * its functions; common ones (`options`, `client`, `store`, `projects`, `connections`, `guild`,
+ * `journal`, `lang`, `t`) are read directly.
  */
 export interface HubCtx {
   readonly options: HubOptions;
@@ -114,29 +114,29 @@ export interface HubCtx {
   readonly log: NonNullable<HubOptions['log']>;
   readonly projects: Map<string, Project>;
   readonly connections: Map<WebSocket, Connection>;
-  /** Сообщения бота в Discord за минуту: доска, карточки, лимиты, прочее (`hub.ts`). */
+  /** Bot messages in Discord per minute: board, cards, limits, other (`hub.ts`). */
   readonly traffic: TrafficMeter;
-  /** Переименование каналов под язык: отказ Discord по лимиту — ошибка и повтор по таймеру (`guild-setup.ts`). */
+  /** Language renaming: a Discord rate refusal errors, retried by timer (`guild-setup.ts`). */
   readonly renamer: ChannelRenamer;
-  /** Отделы: закрытия, сверка, worktree (`dept-desk.ts`, `departments.ts`). */
+  /** Departments: closings, sweep, worktrees (`dept-desk.ts`, `departments.ts`). */
   readonly desk: DeptDesk;
-  /** Состояние в памяти (`volatile.ts`). */
+  /** In-memory state (`volatile.ts`). */
   readonly mem: Volatile;
   readonly limits: LimitsState;
   readonly voice: VoiceState;
-  /** Карточки вопросов сессий, ключ — проект/имя (`alerts.ts`). */
+  /** Session question cards, key is project/name (`alerts.ts`). */
   readonly hostAlerts: Map<string, HostAlert>;
-  /** Запросы подключениям, ждущие ответа, ключ — reqId (`agent-control.ts`). */
+  /** Requests to connections awaiting a reply, key is reqId (`agent-control.ts`). */
   readonly controls: Map<string, { conn: Connection; resolve: (r: ControlResult) => void }>;
-  /** Вебхуки каналов, ключ — id канала (`discord-io.ts`). */
+  /** Channel webhooks, key is channel id (`discord-io.ts`). */
   readonly webhooks: Map<string, Webhook>;
-  /** Треды отделов, которые открываются прямо сейчас: двое пишут разом — тред один (`discord-io.ts`). */
+  /** Department threads being opened now: two writing at once get one thread (`discord-io.ts`). */
   readonly deptThreads: Record<string, Promise<string>>;
-  /** Сервер Discord, журнал и язык ставит `guild-setup.ts`. */
+  /** Discord server, log and language are set by `guild-setup.ts`. */
   guild?: Guild;
-  /** Журнал сервера: события всех проектов (только владельцу). */
+  /** Server log: events of all projects (owner only). */
   journal?: TextChannel;
-  /** Язык сервера и его тексты: один на всех, меняет владелец (`/language`). */
+  /** Server language and its texts: one for all, changed by the owner (`/language`). */
   lang: Language;
   t: Messages;
 }

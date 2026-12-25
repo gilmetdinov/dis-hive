@@ -18,7 +18,7 @@ import {
 import { messages } from '../src/i18n';
 import { WeekMeter, messageCost } from '../src/spend';
 
-/** Задача с бюджетом 30%; 1% недели стоит $2. */
+/** A goal with a 30% budget; 1% of the week costs $2. */
 function goal(): Goal {
   const g = newGoal({
     id: 'g1',
@@ -39,8 +39,8 @@ const grant = (agent: string, pct: number) => ({
   status: 'active' as const,
 });
 
-describe('бюджет задачи', () => {
-  it('потрачено — только траты агентов задачи с её открытия', () => {
+describe('goal budget', () => {
+  it("spent: only the spend of the goal's agents since it was opened", () => {
     const g = goal();
     observeCost(g, 'lead', 50);
     expect(goalSpent(g)).toBe(0);
@@ -49,17 +49,17 @@ describe('бюджет задачи', () => {
     expect(agentSpent(g, 'lead')).toBe(5);
   });
 
-  it('отдел, поднятый под задачу, считается с первого доллара', () => {
+  it('a department brought up for the goal counts from the first dollar', () => {
     const g = goal();
     g.grants.push({ ...grant('combat', 5), fresh: true }, grant('old', 5));
     observeCost(g, 'combat', 4);
     expect(agentSpent(g, 'combat')).toBe(2);
-    // Отдел из прошлой задачи: прежние траты в новую не переходят.
+    // A department from a previous goal: earlier spend does not carry over to the new one.
     observeCost(g, 'old', 40);
     expect(agentSpent(g, 'old')).toBe(0);
   });
 
-  it('без курса расход не посчитан и никого не останавливает', () => {
+  it('without a rate the spend is not computed and nobody is stopped', () => {
     const g = goal();
     delete g.usdPerPct;
     observeCost(g, 'lead', 0);
@@ -69,7 +69,7 @@ describe('бюджет задачи', () => {
     expect(goalLines(g, messages('en')).join()).toContain('not counted');
   });
 
-  it('80% бюджета — предупреждение один раз, 100% — пауза', () => {
+  it('warning once at 80% of the budget, pause at 100%', () => {
     const g = goal();
     observeCost(g, 'lead', 0);
     observeCost(g, 'lead', 50);
@@ -83,7 +83,7 @@ describe('бюджет задачи', () => {
     expect(checkGoal(g)).toEqual([]);
   });
 
-  it('грант отдела исчерпан его тратами — стоп только ему', () => {
+  it('a department grant used up by its own spend stops only that department', () => {
     const g = goal();
     g.grants.push({ ...grant('combat', 5), status: 'pending' });
     expect(freePct(g)).toBe(25);
@@ -97,7 +97,7 @@ describe('бюджет задачи', () => {
     expect(g.status).toBe('active');
   });
 
-  it('перезапуск сессии не обнуляет уже потраченное', () => {
+  it('a session restart does not reset what was already spent', () => {
     const g = goal();
     observeCost(g, 'a', 2);
     observeCost(g, 'a', 5);
@@ -105,7 +105,7 @@ describe('бюджет задачи', () => {
     expect(agentSpent(g, 'a')).toBe(2);
   });
 
-  it('старая задача: общий счётчик выброшен, ложная пауза снята', () => {
+  it('old goal: the shared counter is dropped, the false pause is lifted', () => {
     const g = Object.assign(goal(), { carried: 24, startPct: 0, lastPct: 32, status: 'paused' });
     observeCost(g, 'lead', 0);
     observeCost(g, 'lead', 20);
@@ -116,7 +116,7 @@ describe('бюджет задачи', () => {
     expect(g).not.toHaveProperty('carried');
   });
 
-  it('прибавка к гранту снимает остановку', () => {
+  it('a grant top-up lifts the stop', () => {
     const g = goal();
     g.grants.push({ ...grant('a', 2), stopped: true, requestPct: 3 });
     expect(freePct(g)).toBe(25);
@@ -125,8 +125,8 @@ describe('бюджет задачи', () => {
   });
 });
 
-describe('курс: $ на 1% недели', () => {
-  it('складывает все сессии недели с субагентами, повторы строк не задваивает', () => {
+describe('rate: $ per 1% of the week', () => {
+  it('sums all sessions of the week with subagents, repeated lines are not counted twice', () => {
     const root = mkdtempSync(join(tmpdir(), 'spend-'));
     const usage = mkdtempSync(join(tmpdir(), 'usage-'));
     const now = Math.floor(Date.now() / 1000);
@@ -156,12 +156,12 @@ describe('курс: $ на 1% недели', () => {
     expect(meter.refresh(now)?.all).toBe(4);
     writeFileSync(join(root, 'p', 's2.jsonl'), line('c', now, 1e6));
     expect(meter.refresh(now)?.all).toBe(6);
-    // Начало недели: процент слишком грубый — держим прежний курс.
+    // Start of the week: the percentage is too coarse, keep the previous rate.
     limits(1);
     expect(meter.refresh(now)?.all).toBe(6);
   });
 
-  it('Fable съедает недели больше: курс сессии — по её моделям', () => {
+  it("Fable eats more of the week: a session's rate follows its models", () => {
     const root = mkdtempSync(join(tmpdir(), 'spend-'));
     const usage = mkdtempSync(join(tmpdir(), 'usage-'));
     const now = Math.floor(Date.now() / 1000);
@@ -206,7 +206,7 @@ describe('курс: $ на 1% недели', () => {
     expect(agentSpent(g, 'lead')).toBe(10);
   });
 
-  it('журнал пропал, сервис перезапустился — курс не падает', () => {
+  it('journal gone, the host service restarted: the rate does not drop', () => {
     const root = mkdtempSync(join(tmpdir(), 'spend-'));
     const usage = mkdtempSync(join(tmpdir(), 'usage-'));
     const now = Math.floor(Date.now() / 1000);
@@ -239,13 +239,13 @@ describe('курс: $ на 1% недели', () => {
     expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(10);
     rmSync(join(root, 'p', 'dept-session.jsonl'));
     expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(10);
-    // Журнала не видели вовсе — берём стоимость, которую отдал Claude.
+    // No journal seen at all: take the cost reported by Claude.
     writeFileSync(
       join(usage, 'sessions', 'lost-session.json'),
       JSON.stringify({ at: new Date(now * 1000).toISOString(), cost: 20 }),
     );
     expect(new WeekMeter(root, usage).refresh(now)?.all).toBe(12);
-    // Новая неделя прежний расход не наследует.
+    // A new week does not inherit earlier spend.
     limits(now + 7 * 86_400 + 3 * 86_400);
     rmSync(join(usage, 'sessions', 'lost-session.json'));
     journal('next-week', 30, now + 4 * 86_400);
@@ -253,7 +253,7 @@ describe('курс: $ на 1% недели', () => {
     expect(new WeekMeter(root, usage).refresh(now + 4 * 86_400)?.all).toBe(3);
   });
 
-  it('цена сообщения: кэш и быстрый режим', () => {
+  it('message price: cache and fast mode', () => {
     const usage = {
       input_tokens: 1e6,
       cache_read_input_tokens: 1e6,

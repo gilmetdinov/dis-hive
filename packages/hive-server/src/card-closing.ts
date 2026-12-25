@@ -1,6 +1,6 @@
 /**
- * Карточки с решением человека (вопрос, разрешение, приёмка, предложение задачи), которые уже
- * закрыты или потеряли адресата: что сказать нажавшему и как пометить саму карточку.
+ * Cards awaiting a human decision (question, permission, review, task proposal) that are already
+ * closed or have lost their recipient: what to tell whoever pressed and how to mark the card.
  */
 import {
   MessageFlags,
@@ -11,7 +11,7 @@ import {
 import type { ClosedCard, HubCtx } from './hub-ctx.js';
 import { CARD_TTL_DAYS, closedOf, rememberClosed } from './volatile.js';
 
-/** Почему карточка закрыта — словами для человека. Hub её не помнит — значит, она устарела. */
+/** Why the card is closed, in human words. If Hub does not remember it, it is stale. */
 export function closedText(ctx: HubCtx, closed: ClosedCard | undefined): string {
   if (!closed) return ctx.t.restore.expired(CARD_TTL_DAYS);
   switch (closed.why) {
@@ -26,7 +26,7 @@ export function closedText(ctx: HubCtx, closed: ClosedCard | undefined): string 
   }
 }
 
-/** Нажали закрытую карточку: объяснить нажавшему (только ему). */
+/** A closed card was pressed: explain to the presser (only them). */
 export async function explainClosed(
   ctx: HubCtx,
   interaction: ButtonInteraction | ModalSubmitInteraction,
@@ -38,14 +38,14 @@ export async function explainClosed(
   });
 }
 
-/** Текст карточки без подсказок мелким шрифтом (`-#`) — к нему дописываем итог. */
+/** Card text without the small-print hints (`-#`): the outcome is appended to it. */
 export function cardBody(content: string): string {
   return content.split('\n-# ')[0] ?? content;
 }
 
 /**
- * Адресата карточки больше нет (сессия закрыта или перезапущена, имя у другого человека):
- * запомнить причину, убрать кнопки и дописать её в карточку — видно всем, а не «уже закрыто».
+ * The card's recipient is gone (session closed or restarted, name now someone else's):
+ * remember why, remove buttons and append the reason to the card: all see more than "closed".
  */
 export async function closeForGone(
   ctx: HubCtx,
@@ -66,7 +66,7 @@ export async function closeForGone(
   else await interaction.reply({ content: text, flags: MessageFlags.Ephemeral });
 }
 
-/** Поправить карточку, на которой не нажимали (спросили заново, сессия завершилась): итог вместо кнопок. */
+/** Fix a card nobody pressed (asked again, session ended): the outcome replaces the buttons. */
 export async function markCard(
   ctx: HubCtx,
   place: { channelId?: string; messageId?: string },

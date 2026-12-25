@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""dis-hive TTS: превращает любой текст агента в произносимый голосом Silero.
+"""dis-hive TTS: turns any agent text into text a Silero voice can pronounce.
 
     speakable(text, lang) -> str        lang: 'ru' | 'en'
 
-Модели Silero молча выбрасывают всё, чего нет в их алфавите:
-  silero_v4_ru:  _~|!+,-.:;?а-яё–…   (ни латиницы, ни цифр)
-  silero_v3_en:  _~| !"',-.:;?a-z     (ни цифр, ни кириллицы)
-Поэтому на выходе только эти символы: слово или число не может пропасть молча.
+Silero models silently drop everything outside their alphabet:
+  silero_v4_ru:  _~|!+,-.:;?а-яё–…   (no Latin letters, no digits)
+  silero_v3_en:  _~| !"',-.:;?a-z     (no digits, no Cyrillic)
+So the output has only these characters: a word or number can't vanish silently.
 
-  ru: английские слова -> кириллица как их произносят русскоязычные разработчики
-      (словарь + правила чтения незнакомых слов), аббревиатуры, числа с согласованием.
-  en: кириллица -> латиница, числа и символы -> слова.
+  ru: English words -> Cyrillic as Russian-speaking developers pronounce them
+      (dictionary + reading rules for unknown words), abbreviations, numbers with agreement.
+  en: Cyrillic -> Latin, numbers and symbols -> words.
 
-Только стандартная библиотека. Знак `+` перед гласной на выходе (ru) - ударение Silero.
+Standard library only. A `+` before a vowel in the output (ru) is Silero's stress mark.
 """
 from __future__ import annotations
 
@@ -21,12 +21,12 @@ import unicodedata
 
 __all__ = ["speakable"]
 
-# Внутренняя метка ударения (чтобы '+' из словаря не спутался с символом плюс).
-# На выходе (ru) превращается в '+' перед гласной, в en удаляется.
+# Internal stress mark (so a '+' from the dictionary isn't confused with the plus symbol).
+# In the output (ru) it becomes '+' before a vowel, in en it is removed.
 ST = ""
 
 # ---------------------------------------------------------------------------
-# Числа: русский
+# Numbers: Russian
 # ---------------------------------------------------------------------------
 
 _RU_ONES = {
@@ -51,7 +51,7 @@ _RU_G_TENS = ["", "", "двадцати", "тридцати", "сорока", "�
               "восьмидесяти", "девяноста"]
 _RU_G_HUND = ["", "ста", "двухсот", "трёхсот", "четырёхсот", "пятисот", "шестисот", "семисот",
               "восьмисот", "девятисот"]
-# (им. ед., род. ед., род. мн., род)
+# (nom. sg., gen. sg., gen. pl., gender)
 _RU_GROUPS = [
     None,
     ("тысяча", "тысячи", "тысяч", "f"),
@@ -63,9 +63,9 @@ _RU_DIGITS = ["ноль", "один", "два", "три", "четыре", "пя�
 
 
 def ru_count_form(n: int, gen: bool = False, frac: bool = False) -> int:
-    """Форма существительного после числа: 0 = им. ед. (1 минута), 1 = род. ед. (2 минуты),
-    2 = род. мн. (5 минут). gen=True: само число стоит в родительном (до 1 минуты, до 5 минут).
-    Дробное число (2.5) всегда требует род. ед. (2.5 секунды)."""
+    """Noun form after a number: 0 = nom. sg. (1 минута), 1 = gen. sg. (2 минуты),
+    2 = gen. pl. (5 минут). gen=True: the number itself is genitive (до 1 минуты, до 5 минут).
+    A fractional number (2.5) always takes gen. sg. (2.5 секунды)."""
     if frac:
         return 1
     n = abs(int(n))
@@ -100,7 +100,7 @@ def ru_digits(s: str) -> str:
 
 
 def ru_cardinal(n: int, gender: str = "m", gen: bool = False) -> str:
-    """Количественное числительное: 21, 'f' -> 'двадцать одна'; gen=True -> родительный падеж."""
+    """Cardinal numeral: 21, 'f' -> 'двадцать одна'; gen=True -> genitive case."""
     n = int(n)
     if n < 0:
         return "минус " + ru_cardinal(-n, gender, gen)
@@ -127,7 +127,7 @@ def ru_cardinal(n: int, gender: str = "m", gen: bool = False) -> str:
     return " ".join(parts)
 
 
-# Порядковые: основа последнего слова
+# Ordinals: stem of the last word
 _RU_ORD_STEM = {
     "один": "перв", "два": "втор", "три": "трет", "четыре": "четвёрт", "пять": "пят",
     "шесть": "шест", "семь": "седьм", "восемь": "восьм", "девять": "девят", "десять": "десят",
@@ -140,13 +140,13 @@ _RU_ORD_STEM = {
     "четыреста": "четырёхсот", "пятьсот": "пятисот", "шестьсот": "шестисот", "семьсот": "семисот",
     "восемьсот": "восьмисот", "девятьсот": "девятисот", "ноль": "нулев",
 }
-_RU_ORD_OY = {"втор", "шест", "седьм", "восьм", "сороков", "нулев"}  # в м.р. им.: -ой (второй)
+_RU_ORD_OY = {"втор", "шест", "седьм", "восьм", "сороков", "нулев"}  # masculine nom.: -ой (второй)
 _ORD_HARD = {
     "m_nom": "ый", "f_nom": "ая", "n_nom": "ое", "pl_nom": "ые", "m_gen": "ого", "f_gen": "ой",
     "pl_gen": "ых", "m_dat": "ому", "f_dat": "ой", "pl_dat": "ым", "m_ins": "ым", "f_ins": "ой",
     "pl_ins": "ыми", "m_prep": "ом", "f_prep": "ой", "pl_prep": "ых", "f_acc": "ую",
 }
-_ORD_SOFT = {  # третий
+_ORD_SOFT = {  # "third"
     "m_nom": "ий", "f_nom": "ья", "n_nom": "ье", "pl_nom": "ьи", "m_gen": "ьего", "f_gen": "ьей",
     "pl_gen": "ьих", "m_dat": "ьему", "f_dat": "ьей", "pl_dat": "ьим", "m_ins": "ьим",
     "f_ins": "ьей", "pl_ins": "ьими", "m_prep": "ьем", "f_prep": "ьей", "pl_prep": "ьих",
@@ -164,16 +164,16 @@ def _ord_ending(stem: str, form: str) -> str:
 
 
 def ru_ordinal(n: int, form: str = "m_nom") -> str:
-    """Порядковое числительное: (21, 'm_nom') -> 'двадцать первый'; форма = род_падеж."""
+    """Ordinal numeral: (21, 'm_nom') -> 'двадцать первый'; form = gender_case."""
     n = int(n)
     if n == 0:
         return _ord_ending("нулев", form)
     if n >= 10 ** 15:
         return ru_digits(str(n))
-    low = 0  # самая младшая непустая группа из трёх цифр
+    low = 0  # the lowest non-empty group of three digits
     while (n // 1000 ** low) % 1000 == 0:
         low += 1
-    if low > 0:  # круглое тысячное/миллионное: «двухтысячный»
+    if low > 0:  # round thousand/million: «двухтысячный»
         g = (n // 1000 ** low) % 1000
         head = n - g * 1000 ** low
         prefix = "" if g == 1 else ru_cardinal(g, "f", gen=True).replace(" ", "")
@@ -194,7 +194,7 @@ _ORD_SUFFIX_FORMS = {
 
 
 # ---------------------------------------------------------------------------
-# Числа: английский
+# Numbers: English
 # ---------------------------------------------------------------------------
 
 _EN_ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -258,8 +258,8 @@ def en_ordinal(n: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Словарь: английские слова -> как их читают русскоязычные разработчики.
-# Формат строки: слово|чтение. '+' перед гласной - ударение (Silero понимает его сам).
+# Dictionary: English words -> how Russian-speaking developers read them.
+# Line format: word|reading. '+' before a vowel is stress (Silero understands it itself).
 # ---------------------------------------------------------------------------
 
 _RU_DICT_TEXT = """
@@ -953,7 +953,7 @@ cpu|си пи ю
 gpu|джи пи ю
 """
 
-# Аббревиатуры, у которых есть особое чтение. Остальные из 2-3 заглавных букв читаются по буквам.
+# Abbreviations with a special reading. Other 2-3 capital letters are read letter by letter.
 _RU_ACRO_TEXT = """
 url|у эр эл
 uri|ю эр ай
@@ -1030,7 +1030,7 @@ csv|си эс +ви
 cd|си +ди
 """
 
-# Буквы: как называют по-английски (ru) и слова для spell-out (en)
+# Letters: how they are named in English (ru) and words for spell-out (en)
 _RU_LETTERS = {
     "a": "эй", "b": "би", "c": "си", "d": "ди", "e": "и", "f": "эф", "g": "джи", "h": "эйч",
     "i": "ай", "j": "джей", "k": "кей", "l": "эл", "m": "эм", "n": "эн", "o": "оу", "p": "пи",
@@ -1051,7 +1051,7 @@ _EN_LETTERS = {
     "w": "double you", "x": "ex", "y": "why", "z": "zee",
 }
 
-# Английский: слова, которые модель silero_v3_en читает неверно, - подмена на «как слышится»
+# English: words the silero_v3_en model reads wrong, replaced with "as heard"
 _EN_RESPELL_TEXT = """
 github|git hub
 gitlab|git lab
@@ -1150,7 +1150,7 @@ vim|vim
 neovim|nee oh vim
 """
 
-# Расширения файлов: как произносят после «точка»
+# File extensions: how they are pronounced after «точка» (dot)
 _RU_EXT_TEXT = """
 ts|тэ эс
 tsx|тэ эс икс
@@ -1235,9 +1235,9 @@ us|ю эс
 """
 
 # ---------------------------------------------------------------------------
-# Единицы измерения и валюты
+# Units and currencies
 # ---------------------------------------------------------------------------
-# (ключи, (род, им.ед., род.ед., род.мн.), (en ед., en мн.))
+# (keys, (gender, nom. sg., gen. sg., gen. pl.), (en sg., en pl.))
 _UNIT_DEFS = [
     (("ms", "msec", "мс", "мсек"), ("f", "миллисекунда", "миллисекунды", "миллисекунд"), ("millisecond", "milliseconds")),
     (("µs", "μs", "usec", "мкс"), ("f", "микросекунда", "микросекунды", "микросекунд"), ("microsecond", "microseconds")),
@@ -1287,14 +1287,14 @@ _UNIT_DEFS = [
     (("млн", "mln", "mil"), ("m", "миллион", "миллиона", "миллионов"), ("million", "million")),
     (("млрд", "bln", "bn"), ("m", "миллиард", "миллиарда", "миллиардов"), ("billion", "billion")),
 ]
-# величины, прикрепляемые к числу без пробела (5k, 3M, 7B); регистр важен
+# magnitudes attached to a number without a space (5k, 3M, 7B); case matters
 _MAGS = {
     "k": ("f", "тысяча", "тысячи", "тысяч"), "K": ("f", "тысяча", "тысячи", "тысяч"),
     "M": ("m", "миллион", "миллиона", "миллионов"), "B": ("m", "миллиард", "миллиарда", "миллиардов"),
 }
 _MAGS_EN = {"k": ("thousand", "thousand"), "K": ("thousand", "thousand"),
             "M": ("million", "million"), "B": ("billion", "billion")}
-# валюты: (род, им., род.ед., род.мн.), (en), копейки (род, ...), (en)
+# currencies: (gender, nom., gen. sg., gen. pl.), (en), kopecks (gender, ...), (en)
 _CURRENCIES = {
     "$": (("m", "доллар", "доллара", "долларов"), ("dollar", "dollars"),
           ("m", "цент", "цента", "центов"), ("cent", "cents")),
@@ -1334,11 +1334,11 @@ _UNITS: dict[str, tuple] = {}
 for _keys, _ru, _en in _UNIT_DEFS:
     for _k in _keys:
         _UNITS[_k] = (_ru, _en)
-# единицы, которые считаются единицами только вплотную к числу (5s, 3m, 2h), иначе это слова
+# units that count as units only right next to a number (5s, 3m, 2h), otherwise they're words
 _UNIT_ATTACHED = {"s", "m", "l", "h", "d", "w", "x", "k", "ns", "ч", "м", "л", "с", "×"}
 
 # ---------------------------------------------------------------------------
-# Английские слова -> кириллица по правилам чтения
+# English words -> Cyrillic by reading rules
 # ---------------------------------------------------------------------------
 
 _VOWELS = "aeiouy"
@@ -1355,14 +1355,14 @@ def _is_cons(ch: str) -> bool:
 
 
 def _magic_e(w: str, i: int) -> int | None:
-    """Гласная w[i] читается по алфавиту, если дальше ровно одна согласная и немая e
-    (make, line, note, use) или согласная + le (table, title). Индекс немой e либо None."""
+    """Vowel w[i] is read as in the alphabet if exactly one consonant and a silent e follow
+    (make, line, note, use) or a consonant + le (table, title). Index of the silent e, or None."""
     n = len(w)
     if i + 2 < n and _is_cons(w[i + 1]) and w[i + 1] != "x":
         if w[i + 2] == "e" and w[i + 3:] in _MAGIC_TAILS:
             return i + 2
         if w[i + 2: i + 4] == "le" and i + 4 == n:
-            return -1  # долгая гласная без немой e (e обработает правило -le)
+            return -1  # long vowel without a silent e (the -le rule handles e)
     return None
 
 
@@ -1371,7 +1371,7 @@ def _vowel_groups(w: str) -> int:
 
 
 def ru_rules(word: str) -> str:
-    """Незнакомое английское слово -> кириллица, как его прочёл бы русскоязычный разработчик."""
+    """Unknown English word -> Cyrillic, as a Russian-speaking developer would read it."""
     w = re.sub(r"[^a-z]", "", word.lower())
     n = len(w)
     out: list[str] = []
@@ -1385,7 +1385,7 @@ def ru_rules(word: str) -> str:
         r = w[i:]
         prev = w[i - 1] if i else ""
         nxt = w[i + 1] if i + 1 < n else ""
-        # ---- суффиксы и многобуквенные сочетания
+        # ---- suffixes and multi-letter combinations
         if r.startswith("ation"):
             out.append("эйшн"); i += 5; continue
         if r.startswith("ator") and i + 4 == n:
@@ -1460,11 +1460,11 @@ def ru_rules(word: str) -> str:
             else:
                 out.append("г"); i += 2
             continue
-        # ---- согласные
+        # ---- consonants
         if c in "bdfklmnprtvzhqjxw":
             if c == nxt and c not in "w":
                 i += 1
-                continue  # двойная согласная читается как одна
+                continue  # a double consonant is read as one
             out.append(_SIMPLE[c]); i += 1; continue
         if c == "c":
             if nxt == "c" and i + 2 < n and w[i + 2] in "eiy":
@@ -1492,7 +1492,7 @@ def ru_rules(word: str) -> str:
             else:
                 out.append("с")
             i += 1; continue
-        # ---- гласные
+        # ---- vowels
         if c == "y":
             if i == 0 and nxt and nxt in _VOWELS:
                 out.append("й")
@@ -1547,7 +1547,7 @@ def ru_rules(word: str) -> str:
                 out.append({"a": "ей", "e": "и", "i": "ай", "o": "оу", "u": "ю"}[c]); i += 1; continue
             if c == "e" and i + 1 == n and i > 1 and _is_cons(prev):
                 i += 1
-                continue  # немая e на конце
+                continue  # silent e at the end
             if c == "a" and nxt == "r" and not (i + 2 < n and w[i + 2] in _VOWELS):
                 out.append("ар"); i += 2; continue
             if c == "u" and nxt and _is_cons(nxt) and nxt not in "rx" and i + 2 < n and w[i + 2] in _VOWELS:
@@ -1563,7 +1563,7 @@ def ru_rules(word: str) -> str:
             else:  # u
                 out.append("у" if r[1:3] in ("sh", "ll") or (nxt == "t" and i + 2 == n) else "а")
             i += 1; continue
-        i += 1  # неизвестный символ (не должен встречаться)
+        i += 1  # unknown character (shouldn't occur)
     return "".join(out)
 
 
@@ -1598,7 +1598,7 @@ def _ru_ed(reading: str) -> str:
 
 
 def ru_english_word(w: str) -> str:
-    """Латинское слово (нижний регистр, без апострофов) -> кириллица: словарь, формы, правила."""
+    """Latin word (lowercase, no apostrophes) -> Cyrillic: dictionary, forms, rules."""
     if w in _RU_DICT:
         return _RU_DICT[w]
     if w in _RU_ACRO:
@@ -1622,7 +1622,7 @@ def ru_english_word(w: str) -> str:
     return ru_rules(w)
 
 
-# Кириллица -> латиница (для английской озвучки)
+# Cyrillic -> Latin (for English speech)
 _TRANSLIT = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z",
     "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
@@ -1644,7 +1644,7 @@ _GREEK = {
     "Ω": ("омега", "omega"), "Π": ("пи", "pi"), "Λ": ("лямбда", "lambda"),
 }
 
-# Символы -> слова (ru, en).
+# Symbols -> words (ru, en).
 _SYMBOLS = {
     "&": ("и", "and"), "&&": ("и", "and"), "||": ("или", "or"), "+": ("плюс", "plus"),
     "=": ("равно", "equals"), "==": ("равно", "equals"), "===": ("равно", "equals"),
@@ -1668,7 +1668,7 @@ _SYMBOLS = {
 
 
 # ---------------------------------------------------------------------------
-# Фразы-обвязка (ru, en)
+# Framing phrases (ru, en)
 # ---------------------------------------------------------------------------
 
 _PH = {
@@ -1719,7 +1719,7 @@ def ru_noun_gender(word: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Регулярные выражения стадий
+# Regular expressions of the stages
 # ---------------------------------------------------------------------------
 
 _CUR = "$€£¥₽₴₿"
@@ -1792,10 +1792,10 @@ def _pronounceable(low: str) -> bool:
 
 
 def _normalize(text: str) -> str:
-    """Общая чистка: эмодзи, markdown, типографика, служебная разметка Discord."""
+    """General cleanup: emoji, markdown, typography, Discord service markup."""
     t = unicodedata.normalize("NFC", str(text)).replace(ST, "").replace("\r\n", "\n").replace("\r", "\n")
     t = re.sub(r"[➜➡⮕]", " -> ", t)
-    t = re.sub(r"<a?:\w+:\d+>|<[@#][!&]?\d+>|<t:\d+(?::\w)?>", " ", t)  # эмодзи/упоминания Discord
+    t = re.sub(r"<a?:\w+:\d+>|<[@#][!&]?\d+>|<t:\d+(?::\w)?>", " ", t)  # Discord emoji/mentions
     t = _EMOJI_RE.sub(" ", t)
     t = re.sub(r"(?<![\w:]):[a-z0-9_+-]{2,}:(?![\w:])", " ", t)  # :shortcode:
     out = []
@@ -1822,7 +1822,7 @@ def _normalize(text: str) -> str:
     t = re.sub(r"\*\*|__|~~", "", t)
     t = re.sub(r"(?<![\w*])\*(?=\S)|(?<=\S)\*(?![\w*])", "", t)
     t = re.sub(r"(?<![\w])_+(?=\w)|(?<=\w)_+(?![\w])", "", t)
-    # построчно: списки, заголовки, цитаты, таблицы -> предложения
+    # line by line: lists, headings, quotes, tables -> sentences
     sentences: list[str] = []
     prev_marked = False
     for raw in t.split("\n"):
@@ -1832,12 +1832,12 @@ def _normalize(text: str) -> str:
                 sentences[-1] += "."
             continue
         stripped = re.sub(r"^(?:#{1,6}\s+|>+\s*|(?:[-*+]|\d{1,3}[.)])\s+)", "", line)
-        marked = stripped != line or "|" in line  # пункт списка, заголовок, цитата, строка таблицы
+        marked = stripped != line or "|" in line  # list item, heading, quote, table row
         line = stripped
         if "|" in line:
             line = ", ".join(c.strip() for c in line.strip("|").split("|") if c.strip())
         if sentences and not re.search(r"[.!?…:;,]$", sentences[-1]):
-            # строка без маркера и с маленькой буквы - продолжение того же предложения (перенос абзаца)
+            # a line with no marker starting lowercase continues the same sentence (paragraph wrap)
             if marked or prev_marked or not re.match(r"[a-zа-яё]", line):
                 sentences[-1] += "."
         sentences.append(line)
@@ -1846,7 +1846,7 @@ def _normalize(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Основной читатель
+# Main reader
 # ---------------------------------------------------------------------------
 
 
@@ -1856,7 +1856,7 @@ class _Speaker:
         self.ru = lang == "ru"
         self._i = 0 if self.ru else 1
 
-    # ---- мелкие помощники ------------------------------------------------
+    # ---- small helpers ----------------------------------------------------
     def ph(self, key: str) -> str:
         return _PH[key][self._i]
 
@@ -1893,14 +1893,14 @@ class _Speaker:
         return m.group(1).lower() if m else ""
 
     def noun(self, forms: tuple, n: int, frac: bool, gen: bool) -> str:
-        """Существительное-единица после числа: forms = ru (род, им, род.ед, род.мн) или en (ед, мн)."""
+        """Unit noun after a number: forms = ru (gender, nom, gen.sg, gen.pl) or en (sg, pl)."""
         if self.ru:
             return forms[1 + ru_count_form(n, gen, frac)]
         return forms[0] if n == 1 and not frac else forms[1]
 
     def quantity(self, n: int, frac: str | None, forms: tuple | None, gen: bool,
                  gender: str = "m", acc_f: bool = False) -> str:
-        """«число + единица» с согласованием: 2 секунды -> две секунды."""
+        """«number + unit» with agreement: 2 секунды -> две секунды."""
         g = forms[0] if (forms and self.ru) else gender
         if frac is not None:
             text = self.card(n, "m", gen) + " " + self.ph("point") + " " + self.frac_words(frac)
@@ -1912,7 +1912,7 @@ class _Speaker:
             text += " " + self.noun(forms, n, frac is not None, gen)
         return text
 
-    # ---- слова и составные токены ----------------------------------------
+    # ---- words and compound tokens ----------------------------------------
     def _hit(self, p: str) -> str | None:
         low = p.lower().replace("'", "").replace("’", "")
         if self.ru:
@@ -1955,7 +1955,7 @@ class _Speaker:
             return True
         if len(tok) >= 28 and letters == len(tok):
             return True
-        # случайная строка из «ключа»: длинный токен с хаотичной сменой регистра
+        # a random string from a "key": a long token with chaotic case changes
         return len(tok) >= 20 and len(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", tok)) >= 9
 
     def word(self, p: str) -> str:
@@ -1991,7 +1991,7 @@ class _Speaker:
         return self.word(ext)
 
     def compound(self, tok: str) -> str:
-        """Идентификатор, имя файла, домен: hub.ts -> «хаб точка тэ эс», snake_case, kebab-case."""
+        """Identifier, file name, domain: hub.ts -> «хаб точка тэ эс», snake_case, kebab-case."""
         tok = tok.strip("_.-/")
         if not tok:
             return ""
@@ -2003,7 +2003,7 @@ class _Speaker:
             return self.ph("long_id")
         parts = re.split(r"([._\-/]+)", tok)
         if len(tok) >= 30 and any(self._opaque(x) for x in parts[::2]):
-            return self.ph("long_id")  # секрет вида sk-ant-...: целиком «длинный идентификатор»
+            return self.ph("long_id")  # secret like sk-ant-...: as a whole, «длинный идентификатор» (long identifier)
         words: list[str] = []
         for idx, part in enumerate(parts):
             if not part:
@@ -2034,7 +2034,7 @@ class _Speaker:
                 return " ".join(_RU_CYR_LETTERS.get(c, c) for c in low)
         return low
 
-    # ---- даты и время ----------------------------------------------------
+    # ---- dates and times --------------------------------------------------
     def _en_year(self, y: int) -> str:
         if 2000 <= y <= 2009 or y < 1100 or y > 2099:
             return en_cardinal(y)
@@ -2071,7 +2071,7 @@ class _Speaker:
             parts.append(self.spell(ap.replace(".", "").lower()))
         return " ".join(parts)
 
-    # ---- стадии -----------------------------------------------------------
+    # ---- stages -----------------------------------------------------------
     def _url(self, m: re.Match) -> str:
         url, trail = m.group(0), ""
         while url and url[-1] in ".,;:!?":
@@ -2376,7 +2376,7 @@ class _Speaker:
         t = re.sub(r"(?<![\w)\]+])\+(?=[$€£]?\d)", self.ph("plus") + " ", t)
         t = re.sub(r"(?<![\w.])[№#]\s?(?=\d)", self.ph("number") + " ", t)
         t = re.sub(r"(?<=\d)\s*\*\s*(?=\d)", " × ", t)
-        t = re.sub(r"(?<![\w-])--?(?=[A-Za-z])", " ", t)  # флаги командной строки: -m, --filter
+        t = re.sub(r"(?<![\w-])--?(?=[A-Za-z])", " ", t)  # command line flags: -m, --filter
         return t
 
     def run(self, text: str) -> str:
@@ -2407,10 +2407,10 @@ class _Speaker:
         t = _SYM_RE.sub(self._sym, t)
         return self._finish(t)
 
-    # ---- финальная чистка до алфавита модели -----------------------------
+    # ---- final cleanup down to the model alphabet -------------------------
     def _finish(self, t: str) -> str:
         t = t.lower()
-        # страховка: ничего латинского и цифрового не должно дойти до модели
+        # safety net: nothing Latin or numeric may reach the model
         if self.ru:
             t = re.sub(r"[a-z][a-z']*", lambda m: self.word(m.group(0)).lower(), t)
         t = re.sub(r"\d+", lambda m: self.num_token(m.group(0)), t)
@@ -2424,10 +2424,10 @@ class _Speaker:
         t = re.sub(keep, " ", t)
         t = t.replace(ST, ST if self.ru else "")
         t = re.sub(r"\s+", " ", t)
-        t = re.sub(r"\s*[-–]+\s+|\s+[-–]+\s*", " – ", t)  # тире с пробелами - пауза; дефис внутри слова остаётся
+        t = re.sub(r"\s*[-–]+\s+|\s+[-–]+\s*", " – ", t)  # a spaced dash is a pause; a hyphen inside a word stays
         t = re.sub(r"(?<![а-яёa-z])-+|-+(?![а-яёa-z])", " ", t)
         if not self.ru:
-            t = t.replace("–", ",").replace("…", ".")  # в алфавите en нет ни тире, ни многоточия
+            t = t.replace("–", ",").replace("…", ".")  # the en alphabet has neither dash nor ellipsis
         t = re.sub(r"\s*…\s*", "… ", t)
         t = re.sub(r"\.{2,}", ".", t)
         t = re.sub(r"\s+([,.!?:;…])", r"\1", t)
@@ -2445,10 +2445,10 @@ class _Speaker:
 
 
 def speakable(text: str, lang: str = "ru") -> str:
-    """Любой текст агента -> строка только из символов алфавита модели Silero.
+    """Any agent text -> a string of only Silero model alphabet characters.
 
-    lang: 'ru' (silero_v4_ru) или 'en' (silero_v3_en). Пустая строка - если произносить нечего
-    (только эмодзи/разметка).
+    lang: 'ru' (silero_v4_ru) or 'en' (silero_v3_en). Empty string if there is nothing to say
+    (only emoji/markup).
     """
     if text is None:
         return ""

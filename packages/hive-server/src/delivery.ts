@@ -1,20 +1,20 @@
-/** Доставка по сокету: отправка подключению, почта агенту (с ящиком, если он не на связи или не подтвердил), списки агентов. */
+/** Socket delivery: connection sends, agent mail (boxed if offline or unacked), agent lists. */
 import { randomUUID } from 'node:crypto';
 import type { AgentListing, DeliveredMessage, ServerMessage } from './wire.js';
 import { type AgentEntry, type Connection, type Project, live } from './hub-types.js';
 
-/** Почта агенту — то, что не должно потеряться: письмо, ответ на вопрос, вердикт по разрешению. */
+/** Agent mail must not get lost: a message, an answer to a question, a permission verdict. */
 export type Mail = Extract<ServerMessage, { t: 'deliver' | 'answer' | 'verdict' }>;
 
 export interface Outgoing {
-  /** Id для квитанции: id письма, `ask-…` или `perm-…`. */
+  /** Acknowledgement id: message id, `ask-…` or `perm-…`. */
   id: string;
-  /** Когда положено в ящик (мс): старше срока — выбрасывается (`volatile.ts`). */
+  /** When it was put in the mailbox (ms): older than the term is dropped (`volatile.ts`). */
   at: number;
   msg: Mail;
 }
 
-/** Больше писем одному агенту не держим: самое старое уходит (с записью в журнал). */
+/** No more than this many messages kept per agent: the oldest goes (with a log entry). */
 export const OUTBOX_MAX = 100;
 
 export function mailId(msg: Mail): string {
@@ -22,8 +22,8 @@ export function mailId(msg: Mail): string {
 }
 
 /**
- * Почтовый ящик агента. Каждое изменение сразу уходит на диск (`changed`): письмо в очереди и
- * решение человека не должны пропасть при падении Hub.
+ * Agent mailbox. Every change goes to disk at once (`changed`): a queued message and a human's
+ * decision must not be lost if Hub crashes.
  */
 export class Outbox {
   items: Outgoing[];
@@ -52,7 +52,7 @@ export class Outbox {
     this.hooks.changed();
   }
 
-  /** Клиент подтвердил: убрать. */
+  /** The client acknowledged: remove. */
   take(ids: string[]): void {
     const wanted = new Set(ids);
     const kept = this.items.filter((item) => !wanted.has(item.id));
@@ -65,7 +65,7 @@ export class Outbox {
     return this.items.find((item) => match(item.msg));
   }
 
-  /** Выбросить старше `before` (мс). Без записи на диск: её делает тот, кто вызвал. */
+  /** Drop anything older than `before` (ms). Does not write to disk: the caller does. */
   expire(before: number): void {
     const kept: Outgoing[] = [];
     for (const item of this.items) {
@@ -76,7 +76,7 @@ export class Outbox {
   }
 }
 
-/** Сообщение агенту от dis-hive (бюджет, приёмка, гранты). */
+/** Message to an agent from dis-hive (budget, review, grants). */
 export function notice(agent: AgentEntry | undefined, text: string, authorId: string): void {
   if (!agent) return;
   deliver(agent, {
@@ -89,15 +89,15 @@ export function notice(agent: AgentEntry | undefined, text: string, authorId: st
   });
 }
 
-/** true — доставлено сразу; false — агент офлайн, сообщение в ящике Hub (без молчаливой потери). */
+/** true: delivered at once; false: agent offline, message is in the Hub mailbox (not lost). */
 export function deliver(agent: AgentEntry, msg: DeliveredMessage): boolean {
   return dispatch(agent, { t: 'deliver', agent: agent.name, msg });
 }
 
 /**
- * Отправить почту агенту. Не на связи — в ящик до подключения. На связи и клиент с квитанциями —
- * отправить и держать в ящике, пока не подтвердит (обрыв в момент доставки — пришлём снова тем же
- * id). Старый клиент квитанций не шлёт: ему как раньше — отправили и забыли.
+ * Send mail to an agent. Offline: boxed until it connects. Online with an acknowledging client:
+ * send and keep boxed until acknowledged (if the link drops during delivery, resend with the same
+ * id). An old client sends no acknowledgements: as before, send and forget.
  */
 export function dispatch(agent: AgentEntry, msg: Mail): boolean {
   const conn = live(agent) ? agent.conn : undefined;
@@ -110,7 +110,7 @@ export function dispatch(agent: AgentEntry, msg: Mail): boolean {
   return open;
 }
 
-/** Агент на связи: отдать всё из ящика. Без квитанций ящик после этого пуст. */
+/** Agent is online: hand over everything boxed. Without acknowledgements the box is then empty. */
 export function flushOutbox(agent: AgentEntry): void {
   const conn = agent.conn;
   if (!conn || !live(agent) || conn.ws.readyState !== 1 || agent.outbox.length === 0) return;
@@ -135,7 +135,7 @@ export function send(conn: Connection | undefined, msg: ServerMessage): void {
 
 type Ack = Extract<ServerMessage, { t: 'ack' }>;
 
-/** Квитанция на запрос: с его `ackId`, чтобы клиент отдал её тому вызову, который спрашивал. */
+/** Request acknowledgement: carries its `ackId` so the client hands it to the calling request. */
 export function ack(
   conn: Connection | undefined,
   request: { ackId?: string | undefined },

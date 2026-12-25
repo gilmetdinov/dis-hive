@@ -3,12 +3,12 @@ import { BOT, EVERYONE, channelKey, type ChannelNames } from './template.js';
 import { effectivePermissions, type RawGuild } from './guild.js';
 
 /**
- * Ожидания матрицы 9.1/10.1 для одного проекта: кто что может в каком канале.
- * Это независимая от шаблона запись требований — ею проверяется применённый сервер.
+ * Permission matrix expectations for one project: who can do what in which channel.
+ * A template-independent record of the requirements: the applied server is checked against it.
  */
 export interface MatrixExpectation {
   channel: string;
-  /** Роль сервера/проекта, `@everyone` (участник без ролей) или `@bot`. */
+  /** Server/project role, `@everyone` (member without roles) or `@bot`. */
   subject: string;
   permission: keyof typeof PermissionFlagsBits;
   expected: boolean;
@@ -85,14 +85,14 @@ export function expectedMatrix(projectId: string, names: ChannelNames): MatrixEx
 export interface MatrixResult extends MatrixExpectation {
   actual: boolean;
   ok: boolean;
-  /** Канала или роли нет на сервере. */
+  /** The channel or role is missing on the server. */
   missing?: 'channel' | 'role';
 }
 
 /**
- * Считает эффективные права на реальном сервере и сверяет с ожиданиями.
- * `@everyone` — участник без ролей; роль — участник ровно с этой ролью;
- * `@bot` — участник-бот со своей управляемой ролью и member-overwrite.
+ * Computes effective permissions on the real server and compares them with expectations.
+ * `@everyone` is a member without roles; a role is a member with exactly that role;
+ * `@bot` is the bot member with its managed role and member overwrite.
  */
 export function verifyMatrix(guild: RawGuild, expectations: MatrixExpectation[]): MatrixResult[] {
   const roleByName = new Map(guild.roles.map((role) => [role.name, role]));

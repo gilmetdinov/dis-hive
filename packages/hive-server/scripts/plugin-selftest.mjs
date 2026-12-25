@@ -1,6 +1,6 @@
 /* global process, console, setTimeout, Buffer, URL */
-// Стенд плагина без модели: изображает Hub, гоняет dist/dis-hive-mcp.mjs.
-// Запуск внутри tmux (для проверки экрана): node scripts/plugin-selftest.mjs
+// Plugin test stand without a model: poses as the Hub and drives dist/dis-hive-mcp.mjs.
+// Run inside tmux (to check the screen): node scripts/plugin-selftest.mjs
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, writeFileSync } from 'node:fs';
@@ -70,7 +70,7 @@ wss.on('connection', (ws) => {
           kind: 'human',
           author: 'owner',
           authorId: '1',
-          text: 'глянь скрин',
+          text: 'look at the screenshot',
           channel: 'selftest-work',
           attachments: [
             {
@@ -95,7 +95,7 @@ await wait(9000);
 writeFileSync('/tmp/dh-selftest.txt', 'hello file');
 rpc(2, 'tools/call', {
   name: 'discord_post',
-  arguments: { text: 'отчёт', files: ['/tmp/dh-selftest.txt'] },
+  arguments: { text: 'report', files: ['/tmp/dh-selftest.txt'] },
 });
 await wait(1500);
 rpc(3, 'tools/call', { name: 'check_messages', arguments: {} });

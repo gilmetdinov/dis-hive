@@ -20,8 +20,8 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-describe('скилл отдела ставится вместе с плагином', () => {
-  it('скилл лежит рядом с сервером и описан для модели', () => {
+describe('the department skill is installed with the plugin', () => {
+  it('the skill lies next to the server and is described for the model', () => {
     const source = skillsSource();
     expect(source).toBeDefined();
     const skill = readFileSync(join(source!, DEPARTMENT_SKILL, 'SKILL.md'), 'utf8');
@@ -29,7 +29,7 @@ describe('скилл отдела ставится вместе с плагин�
     expect(skill.split('\n').length).toBeLessThan(80);
   });
 
-  it('Claude: плагин только со скиллами (без второго MCP), путь уходит в --plugin-dir', () => {
+  it('Claude: skills-only plugin (no second MCP), the path goes into --plugin-dir', () => {
     const target = installClaudeSkills(join(temp(), 'agent-skills'))!;
     expect(existsSync(join(target, 'skills', DEPARTMENT_SKILL, 'SKILL.md'))).toBe(true);
     expect(
@@ -50,11 +50,11 @@ describe('скилл отдела ставится вместе с плагин�
       '--plugin-dir',
       target,
     ]);
-    // Старая запись реестра сохраняет путь и при перезапуске без него.
+    // An old registry record keeps the path when restarted without it.
     expect(refreshedSession(dep, self).pluginDir).toBe(target);
   });
 
-  it('Codex: своя папка в ~/.agents/skills, чужие скиллы не трогаются', () => {
+  it('Codex: own folder in ~/.agents/skills, other skills untouched', () => {
     const home = temp();
     const other = join(home, '.agents', 'skills', 'other');
     mkdirSync(other, { recursive: true });
@@ -65,7 +65,7 @@ describe('скилл отдела ставится вместе с плагин�
     expect(readFileSync(join(other, 'SKILL.md'), 'utf8')).toBe('x');
   });
 
-  it('без скиллов рядом с сервером — ничего не ставится', () => {
+  it('no skills next to the server: nothing is installed', () => {
     expect(skillsSource(temp())).toBeUndefined();
   });
 });

@@ -1,11 +1,11 @@
 /**
- * Имена агентов Discord из id мест OpenRig. Чистые функции.
- * Ограничения wire: имя `^[a-z0-9][a-z0-9._-]*$`, 2..40 символов; роль `^[a-z0-9-]{2,24}$`.
+ * Discord agent names from OpenRig seat ids. Pure functions.
+ * Wire limits: name `^[a-z0-9][a-z0-9._-]*$`, 2..40 chars; role `^[a-z0-9-]{2,24}$`.
  */
 
 const NAME_MAX = 40;
 
-/** `orch-lead@tl` → `orch-lead.tl`: недопустимое заменяем на `.`, краям — нормализация. */
+/** `orch-lead@tl` → `orch-lead.tl`: invalid characters become `.`, edges are normalized. */
 export function sanitizeSeatName(seat: string): string {
   let name = seat
     .toLowerCase()
@@ -16,7 +16,7 @@ export function sanitizeSeatName(seat: string): string {
   return name;
 }
 
-/** Роль для упоминания департамента: `[a-z0-9-]{2,24}` или undefined. */
+/** Role for mentioning a department: `[a-z0-9-]{2,24}` or undefined. */
 export function sanitizeRole(raw: string | null | undefined): string | undefined {
   if (!raw) return undefined;
   const role = raw
@@ -29,8 +29,8 @@ export function sanitizeRole(raw: string | null | undefined): string | undefined
 }
 
 /**
- * Имена для набора мест; коллизии после санитайза разводим числовым суффиксом.
- * Возвращает Map<место, имя агента> в порядке входа.
+ * Names for a set of seats; collisions after sanitizing get a numeric suffix.
+ * Returns Map<seat, agent name> in input order.
  */
 export function assignAgentNames(seats: readonly string[]): Map<string, string> {
   const result = new Map<string, string>();

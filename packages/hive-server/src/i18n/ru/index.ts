@@ -8,7 +8,7 @@ import { channels, commands, common, language, project, reasons } from './server
 import { codes, voice } from './voice.js';
 import { restore, state } from './restore.js';
 
-/** Русский словарь — образец: английский обязан повторять его ключи и параметры. */
+/** The Russian dictionary is the reference: English must repeat its keys and parameters. */
 export const ru = {
   channels,
   commands,

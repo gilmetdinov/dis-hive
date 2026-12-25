@@ -3,8 +3,8 @@ import { coded, renderCode, type Coded } from './i18n/codes.js';
 import { en } from './i18n/en/index.js';
 
 /**
- * Что делает агент — по хвосту JSONL-транскрипта Claude Code. Общий код плагина (своя сессия)
- * и адаптера OpenRig (места рига): Hub получает одинаковый статус от любого «двигателя».
+ * What an agent is doing, from the tail of the Claude Code JSONL transcript. Shared by the plugin
+ * (own session) and the OpenRig adapter (rig seats): Hub gets the same status from any "engine".
  */
 
 export type AgentState =
@@ -12,18 +12,18 @@ export type AgentState =
 
 export interface AgentActivity {
   state: AgentState;
-  /** Текущий шаг английским текстом: «editing src/app.ts» — запасной вариант для старого Hub. */
+  /** Current step as English text ("editing src/app.ts"): a fallback for an older Hub. */
   activity?: string;
-  /** Тот же шаг кодом: Hub скажет его на языке сервера. */
+  /** The same step as a code: Hub words it in the server language. */
   act?: Coded;
   model?: string;
-  /** Токены контекста по последнему ответу модели (вход + кэш). */
+  /** Context tokens per the model's latest response (input + cache). */
   contextTokens?: number;
-  /** Субагенты (Task/Agent), запущенные и ещё не вернувшие результат. */
+  /** Subagents (Task/Agent) that were started and have not returned a result yet. */
   subagents?: number;
-  /** Сколько токенов вывода за сессию (по видимому хвосту). */
+  /** Output tokens for the session (over the visible tail). */
   outputTokens?: number;
-  /** Время последней записи в транскрипте (ISO). */
+  /** Time of the last transcript entry (ISO). */
   lastAt?: string;
 }
 
@@ -50,7 +50,7 @@ interface Block {
 
 const TAIL_BYTES = 512 * 1024;
 
-/** Последние ~512 КБ файла построчно (первая, возможно обрезанная строка отбрасывается). */
+/** Last ~512 KB of the file line by line (the first, possibly truncated, line is dropped). */
 export function readTailLines(path: string, bytes = TAIL_BYTES): string[] {
   if (!existsSync(path)) return [];
   const size = statSync(path).size;
@@ -84,7 +84,7 @@ function file(value: unknown): string {
   return parts.slice(-2).join('/') || path;
 }
 
-/** Что делает вызов инструмента: код шага с параметрами. */
+/** What a tool call does: step code with parameters. */
 export function describeTool(name: string, input: Record<string, unknown> = {}): Coded {
   const bare = name.replace(/^mcp__[^_]+(?:_[^_]+)*__/, '');
   if (name.startsWith('mcp__dis-hive__') || name.startsWith('mcp__plugin_dis-hive')) {
@@ -126,12 +126,12 @@ export function describeTool(name: string, input: Record<string, unknown> = {}):
   }
 }
 
-/** Шаг английским текстом: запасной вариант на проводе и экран транскрипта до перевода. */
+/** Step as English text: fallback on the wire and the transcript screen before translation. */
 export function actText(act: Coded): string {
   return renderCode(en.codes, act.code, act.params) ?? act.code;
 }
 
-/** Разбор хвоста транскрипта: состояние, шаг, модель, контекст, субагенты. */
+/** Parses the transcript tail: state, step, model, context, subagents. */
 export function parseActivity(lines: string[]): AgentActivity {
   let state: AgentState = 'idle';
   let act: Coded | undefined;
@@ -149,8 +149,8 @@ export function parseActivity(lines: string[]): AgentActivity {
     } catch {
       continue;
     }
-    // Сжатие по журналу не определить: `compact_boundary` пишется ПОСЛЕ него. Идущее сжатие —
-    // по экрану терминала (`screenCompacting`).
+    // The log cannot show compaction: `compact_boundary` is written AFTER it. A running compaction
+    // is detected from the terminal screen (`screenCompacting`).
     if (entry.type !== 'assistant' && entry.type !== 'user') continue;
     if (entry.timestamp) lastAt = entry.timestamp;
     if (entry.isSidechain) continue;
@@ -186,7 +186,7 @@ export function parseActivity(lines: string[]): AgentActivity {
       for (const block of content)
         if (block.type === 'tool_result' && block.tool_use_id)
           pendingAgents.delete(block.tool_use_id);
-      // Прервали (Esc, стоп по бюджету) — сессия стоит и ждёт, а не работает.
+      // Interrupted (Esc, budget stop): the session is idle and waiting, not working.
       if (content.some((b) => b.type === 'text' && b.text?.startsWith('[Request interrupted'))) {
         state = 'idle';
         act = undefined;
@@ -217,7 +217,7 @@ export function activityOf(transcriptPath: string): AgentActivity {
   return parseActivity(readTailLines(transcriptPath));
 }
 
-/** Транскрипт как «экран»: последние реплики и шаги — когда терминала не видно (Windows, herdr). */
+/** Transcript as a "screen": latest messages and steps when no terminal (Windows, herdr). */
 export function transcriptScreen(lines: string[], max = 25): string {
   const out: string[] = [];
   for (const line of lines) {

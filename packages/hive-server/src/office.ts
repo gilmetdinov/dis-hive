@@ -4,9 +4,9 @@ import type { SubagentInfo } from './subagents.js';
 import type { AgentState, AgentStatus } from './wire.js';
 
 /**
- * Офис проекта: доска в канале `офис`. Чистые функции — Hub только собирает данные и
- * правит одно сообщение. Язык — для человека, а не для разработчика: «правит game.ts»,
- * «ждёт твоего ответа», «выключен»; модели и контекст — по кнопке «Подробнее».
+ * Project office: the board in the `office` channel. Pure functions: Hub only gathers data and
+ * edits one message. The language is for a person, not a developer: "editing game.ts",
+ * "waiting for your reply", "stopped"; models and context are behind the "Details" button.
  */
 
 export interface OfficeAgent {
@@ -17,25 +17,25 @@ export interface OfficeAgent {
   lead: boolean;
   online: boolean;
   status?: AgentStatus;
-  /** Когда пришёл статус (мс). */
+  /** When the status arrived (ms). */
   statusAt?: number;
-  /** Сессию держит сервис запуска: её можно запустить, перезапустить и выключить из Discord. */
+  /** Held by the host service: can be started, restarted and stopped from Discord. */
   managed?: boolean;
-  /** Место команды OpenRig. */
+  /** OpenRig team seat. */
   rigSeat?: boolean;
-  /** Модель из сервиса запуска, если агент выключен (статуса нет). */
+  /** Model from the host service when the agent is stopped (no status). */
   model?: string;
-  /** Эффорт из сервиса запуска. */
+  /** Effort from the host service. */
   effort?: string;
-  /** Сколько фоновых задач запущено (только число, без списка). */
+  /** How many background tasks are running (count only, no list). */
   background?: number;
-  /** Отдел; нет — агент сам по себе (лид, чужой терминал). */
+  /** Department; none: the agent is on its own (lead, someone's terminal). */
   dept?: string;
-  /** Субагенты, которые работают прямо сейчас. */
+  /** Subagents working right now. */
   subagents?: SubagentInfo[];
-  /** Сколько субагентов запустил за всё время. */
+  /** How many subagents it has started in total. */
   subagentsTotal?: number;
-  /** Сдал работу на приёмку и ждёт решения владельца. */
+  /** Submitted work for review and awaiting the owner's decision. */
   review?: boolean;
 }
 
@@ -83,21 +83,21 @@ function ago(iso: string | undefined, now: number, m: Messages): string | undefi
   return hours < 48 ? m.office.agoHour(hours) : m.office.agoDay(Math.floor(hours / 24));
 }
 
-/** Что делает агент: фраза по коду на языке сервера, иначе запасной текст подключения. */
+/** What the agent is doing: phrase by code in server language, else the connection's text. */
 export function activityText(status: AgentStatus | undefined, m: Messages): string | undefined {
   if (status?.act)
     return renderCode(m.codes, status.act.code, status.act.params) ?? status.activity;
   return status?.activity;
 }
 
-/** Почему агент ждёт или упал: так же — по коду, иначе запасной текст. */
+/** Why the agent is waiting or crashed: likewise by code, else the fallback text. */
 export function reasonText(status: AgentStatus | undefined, m: Messages): string | undefined {
   if (status?.reasonCode)
     return renderCode(m.codes, status.reasonCode.code, status.reasonCode.params) ?? status.reason;
   return status?.reason;
 }
 
-/** Что агент делает — одной фразой. */
+/** What the agent is doing, in one phrase. */
 export function stateText(agent: OfficeAgent, now: number, m: Messages): string {
   const s = agent.status;
   const t = m.office.state;
@@ -124,12 +124,12 @@ export function stateText(agent: OfficeAgent, now: number, m: Messages): string 
   }
 }
 
-/** Сколько субагентов у агента сейчас: список от сервиса запуска или число от плагина. */
+/** How many subagents the agent has now: host service list or plugin count. */
 export function subagentCount(agent: OfficeAgent): number {
   return agent.online ? (agent.subagents?.length ?? agent.status?.subagents ?? 0) : 0;
 }
 
-/** «🤖 3 субагента (sonnet ×2, haiku)». */
+/** "🤖 3 subagents (sonnet ×2, haiku)". */
 function subagentText(agent: OfficeAgent, m: Messages): string {
   const count = subagentCount(agent);
   if (count === 0) return '';
@@ -140,7 +140,7 @@ function subagentText(agent: OfficeAgent, m: Messages): string {
   return m.office.subagentsLine(m.office.subagents(count), list);
 }
 
-/** Строка агента на доске. */
+/** An agent's line on the board. */
 export function agentLine(
   agent: OfficeAgent,
   now: number,
@@ -186,7 +186,7 @@ export interface OfficeBoard {
 
 const visible = (agents: OfficeAgent[]) => agents.filter((a) => a.name !== 'setup-check');
 
-/** Сводка одной строкой: «работают 2 · ждут тебя 1 · свободны 1». */
+/** One-line summary: "working 2 · waiting for you 1 · idle 1". */
 export function summaryLine(agents: OfficeAgent[], m: Messages): string {
   const list = visible(agents);
   const count = (...states: AgentState[]) =>
@@ -210,17 +210,17 @@ const isBusy = (a: OfficeAgent) => BUSY.includes(effectiveState(a));
 
 export interface OfficeTeam {
   name: string;
-  /** Место в команде OpenRig: отдел — её группа. */
+  /** OpenRig team seat: the department is its group. */
   rig: boolean;
   members: OfficeAgent[];
 }
 
-/** Отделы по порядку: сначала те, где ждут человека или работают. */
+/** Departments in order: those waiting on a human or working come first. */
 export function teamsOf(agents: OfficeAgent[]): OfficeTeam[] {
   const teams = new Map<string, OfficeTeam>();
   for (const agent of agents) {
     if (agent.lead) continue;
-    // Места рига называются `<группа>-<место>.<риг>`.
+    // Rig seats are named `<group>-<seat>.<rig>`.
     const name = agent.rigSeat
       ? (agent.name.split('-')[0] ?? agent.name)
       : (agent.dept ?? agent.name);
@@ -236,14 +236,14 @@ export function teamsOf(agents: OfficeAgent[]): OfficeTeam[] {
     .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 }
 
-/** Сколько всего параллелится: работающие сессии плюс их субагенты. */
+/** Total parallelism: working sessions plus their subagents. */
 export function parallelLine(agents: OfficeAgent[], m: Messages): string {
   const sessions = agents.filter(isBusy).length;
   const subs = agents.reduce((sum, a) => sum + subagentCount(a), 0);
   return m.office.parallel(sessions + subs, m.office.sessions(sessions), m.office.subagents(subs));
 }
 
-/** Строки отдела: шапка с итогами и сотрудники; отдел из одного — одной строкой. */
+/** Department lines: header with totals and members; a department of one is a single line. */
 function teamLines(
   team: OfficeTeam,
   now: number,
@@ -270,14 +270,14 @@ function teamLines(
   ];
 }
 
-/** Доска целиком: описание эмбеда (до 4096 символов). */
+/** The whole board: embed description (up to 4096 characters). */
 export function renderOffice(
   project: string,
   agents: OfficeAgent[],
   rigs: OfficeRig[],
   now: number,
   goals: string[][] = [],
-  /** Гранты отделов словами: имя отдела → «~2% из 5%». */
+  /** Department grants in words: department name → "~2% of 5%". */
   grants: ReadonlyMap<string, string> = new Map(),
   m: Messages,
 ): OfficeBoard {
@@ -319,7 +319,7 @@ export function renderOffice(
   return { title: m.office.title(project), description: lines.join('\n').slice(0, 4096), color };
 }
 
-/** «Подробнее»: по отделам — кто на какой модели и что делают его субагенты (до 4096 символов). */
+/** "Details": by department, who is on which model and what subagents do (up to 4096 chars). */
 export function detailsText(agents: OfficeAgent[], now: number, m: Messages): string {
   const sorted = sortAgents(visible(agents));
   if (sorted.length === 0) return m.office.detailsEmpty;

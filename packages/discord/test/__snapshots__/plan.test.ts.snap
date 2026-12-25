@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`planGuild (spec 8.1, 8.5) > совпадает со снапшотом 1`] = `
+exports[`planGuild > matches the snapshot 1`] = `
 {
   "channels": [
     {

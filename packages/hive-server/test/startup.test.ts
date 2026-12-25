@@ -8,14 +8,14 @@ import {
   retryStartup,
 } from '../src/startup';
 
-describe('какие ошибки Discord неисправимы', () => {
-  it('неверный токен', () => {
+describe('which Discord errors are fatal', () => {
+  it('invalid token', () => {
     expect(fatalMessage({ code: 'TokenInvalid', message: 'x' }, 'login')).toMatch(/DISCORD_TOKEN/);
     expect(fatalMessage({ status: 401 }, 'login')).toMatch(/DISCORD_TOKEN/);
     expect(fatalMessage(new Error('An invalid token was provided.'), 'login')).toMatch(/token/);
   });
 
-  it('нет intents', () => {
+  it('missing intents', () => {
     const message = fatalMessage({ code: 'DisallowedIntents' }, 'login');
     expect(message).toMatch(/Message Content Intent/);
     expect(message).toMatch(/Server Members Intent/);
@@ -25,13 +25,13 @@ describe('какие ошибки Discord неисправимы', () => {
     expect(fatalCloseMessage(1000)).toBeUndefined();
   });
 
-  it('бот не на сервере — только на этапе готовности', () => {
+  it('bot not on the server: only at the ready stage', () => {
     expect(fatalMessage({ code: 10004 }, 'ready')).toMatch(/DISCORD_SERVER_ID/);
     expect(fatalMessage({ code: 50001 }, 'ready')).toMatch(/DISCORD_SERVER_ID/);
     expect(fatalMessage({ code: 50001 }, 'login')).toBeUndefined();
   });
 
-  it('сеть и сбои Discord — повторяемые', () => {
+  it('network and Discord failures are retryable', () => {
     for (const error of [
       Object.assign(new Error('getaddrinfo ENOTFOUND discord.com'), { code: 'ENOTFOUND' }),
       Object.assign(new Error('fetch failed'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
@@ -44,24 +44,24 @@ describe('какие ошибки Discord неисправимы', () => {
   });
 });
 
-describe('нарастающая пауза', () => {
-  it('удваивается до потолка', () => {
+describe('growing delay', () => {
+  it('doubles up to the cap', () => {
     const delays = [0, 1, 2, 3, 4, 5, 6, 7, 8, 20].map((n) =>
       backoffDelay(n, { baseMs: 1000, maxMs: 60_000, jitter: 0 }),
     );
     expect(delays).toEqual([1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000, 60000]);
   });
 
-  it('разброс в пределах доли', () => {
+  it('jitter within the fraction', () => {
     expect(backoffDelay(2, { baseMs: 1000, jitter: 0.2, random: () => 0 })).toBe(3200);
     expect(backoffDelay(2, { baseMs: 1000, jitter: 0.2, random: () => 1 })).toBe(4800);
   });
 });
 
-describe('повтор запуска', () => {
+describe('startup retry', () => {
   const quick = { baseMs: 1, maxMs: 2, jitter: 0 };
 
-  it('временные ошибки — повтор, потом успех', async () => {
+  it('temporary errors: retry, then success', async () => {
     const events: string[] = [];
     let n = 0;
     const ok = await retryStartup(
@@ -76,7 +76,7 @@ describe('повтор запуска', () => {
     expect(events).toEqual(['login_retry', 'login_retry']);
   });
 
-  it('неисправимая — FatalStartupError с пояснением, без повтора', async () => {
+  it('fatal error: FatalStartupError with an explanation, no retry', async () => {
     let n = 0;
     await expect(
       retryStartup(
@@ -90,7 +90,7 @@ describe('повтор запуска', () => {
     expect(n).toBe(1);
   });
 
-  it('остановка обрывает повторы', async () => {
+  it('stop interrupts the retries', async () => {
     const sleeper = new Sleeper();
     let n = 0;
     const run = retryStartup(

@@ -43,7 +43,7 @@ const message = (
 const respond = (body: string | Buffer, init: ResponseInit = {}) =>
   new Response(body, { status: 200, ...init });
 
-/** Ответ, который отдаёт тело кусками и считает, сколько из него успели прочитать. */
+/** A response that serves its body in chunks and counts how much of it got read. */
 function chunked(total: number, chunk = 64 * 1024, declared?: number) {
   let sent = 0;
   const stream = new ReadableStream<Uint8Array>({
@@ -61,8 +61,8 @@ function chunked(total: number, chunk = 64 * 1024, declared?: number) {
   return { response, sent: () => sent };
 }
 
-describe('скачивание вложений', () => {
-  it('скачивает с CDN Discord в папку сообщения и возвращает пути', async () => {
+describe('downloading attachments', () => {
+  it('downloads from the Discord CDN into the message folder and returns the paths', async () => {
     const fetchMock = vi.fn(async () => respond('hello'));
     const text = await downloadAttachments(message([{ name: 'a.txt', url: `${CDN}a.txt` }]), root, {
       fetch: fetchMock as unknown as typeof fetch,
@@ -76,7 +76,7 @@ describe('скачивание вложений', () => {
     );
   });
 
-  it('адрес не с CDN Discord не запрашивается вовсе', async () => {
+  it('a URL not on the Discord CDN is never requested', async () => {
     const fetchMock = vi.fn();
     const bad = [
       'http://cdn.discordapp.com/a.txt',
@@ -99,14 +99,14 @@ describe('скачивание вложений', () => {
     expect(readdirSync(join(root, '123'))).toEqual([]);
   });
 
-  it('разрешённые хосты', () => {
+  it('allowed hosts', () => {
     expect(checkAttachmentUrl('https://cdn.discordapp.com/a').hostname).toBe('cdn.discordapp.com');
     expect(checkAttachmentUrl('https://media.discordapp.net/a').hostname).toBe(
       'media.discordapp.net',
     );
   });
 
-  it('размер считается по фактическим байтам: заявленные 1 КБ, пришло больше — обрыв и ничего на диске', async () => {
+  it('size is measured by actual bytes: 1 KB declared, more arrived: abort, nothing on disk', async () => {
     const { response, sent } = chunked(10 * 1024 * 1024, 64 * 1024);
     const text = await downloadAttachments(
       message([{ name: 'big.bin', url: `${CDN}big.bin`, size: 1024 }]),
@@ -115,11 +115,11 @@ describe('скачивание вложений', () => {
     );
     expect(text).toMatch(/big\.bin: over 1 MB, not downloaded/);
     expect(readdirSync(join(root, '123'))).toEqual([]);
-    // Читали не всё тело: остановились сразу за пределом.
+    // The body was not read in full: we stopped right past the limit.
     expect(sent()).toBeLessThan(3 * 1024 * 1024);
   });
 
-  it('заявленный Content-Length больше предела — тело не читается', async () => {
+  it('declared Content-Length above the limit: the body is not read', async () => {
     const { response, sent } = chunked(5 * 1024 * 1024, 64 * 1024, 5 * 1024 * 1024);
     const text = await downloadAttachments(message([{ name: 'x', url: `${CDN}x` }]), root, {
       fetch: (async () => response) as typeof fetch,
@@ -129,7 +129,7 @@ describe('скачивание вложений', () => {
     expect(sent()).toBeLessThanOrEqual(64 * 1024);
   });
 
-  it('общий предел на сообщение', async () => {
+  it('total limit per message', async () => {
     const text = await downloadAttachments(
       message([1, 2, 3].map((i) => ({ name: `f${i}`, url: `${CDN}f${i}` }))),
       root,
@@ -144,7 +144,7 @@ describe('скачивание вложений', () => {
     expect(text).toMatch(/f3: over/);
   });
 
-  it('зависшее скачивание обрывается по времени', async () => {
+  it('a hung download is aborted on timeout', async () => {
     const hang = ((_url: URL, init: RequestInit) =>
       new Promise((_resolve, reject) => {
         init.signal?.addEventListener('abort', () => reject(init.signal?.reason));
@@ -156,7 +156,7 @@ describe('скачивание вложений', () => {
     expect(text).toMatch(/slow: download failed \(timed out\)/);
   });
 
-  it('тело, которое зависло на середине, тоже обрывается по времени, без остатков', async () => {
+  it('a body that hangs halfway is also aborted on timeout, leaving nothing behind', async () => {
     const stalled = new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
@@ -172,7 +172,7 @@ describe('скачивание вложений', () => {
     expect(readdirSync(join(root, '123'))).toEqual([]);
   });
 
-  it('редирект не выполняется (мог бы уйти с CDN)', async () => {
+  it('a redirect is not followed (it could leave the CDN)', async () => {
     const text = await downloadAttachments(message([{ name: 'r', url: `${CDN}r` }]), root, {
       fetch: (async () =>
         new Response(null, {
@@ -183,7 +183,7 @@ describe('скачивание вложений', () => {
     expect(text).toMatch(/r: download failed \(302\)/);
   });
 
-  it('ошибка одного файла не мешает остальным', async () => {
+  it('a failure on one file does not affect the others', async () => {
     let n = 0;
     const text = await downloadAttachments(
       message([
@@ -201,8 +201,8 @@ describe('скачивание вложений', () => {
   });
 });
 
-describe('имена файлов от людей', () => {
-  it('не выводят за пределы папки сообщения', async () => {
+describe('file names supplied by people', () => {
+  it('do not escape the message folder', async () => {
     const names = [
       '../../../etc/passwd',
       '..',
@@ -222,7 +222,7 @@ describe('имена файлов от людей', () => {
       { fetch: (async () => respond('data')) as typeof fetch },
     );
     expect(text.split('\n').filter((l) => l.startsWith('- '))).toHaveLength(names.length);
-    // Всё лежит прямо в папке сообщения, ничего вне её.
+    // Everything sits right in the message folder, nothing outside it.
     const files = readdirSync(join(root, '123'));
     expect(files).toHaveLength(names.length);
     expect(readdirSync(root)).toEqual(['123']);
@@ -230,7 +230,7 @@ describe('имена файлов от людей', () => {
     expect(existsSync(join(root, '..', 'passwd'))).toBe(false);
   });
 
-  it('id сообщения не может увести из inbox', async () => {
+  it('a message id cannot lead out of inbox', async () => {
     await downloadAttachments(message([{ name: 'a', url: `${CDN}a` }], '../../x'), root, {
       fetch: (async () => respond('d')) as typeof fetch,
     });
@@ -251,8 +251,8 @@ describe('имена файлов от людей', () => {
   });
 });
 
-describe('уборка inbox', () => {
-  it('удаляет папки старше недели, свежие оставляет', () => {
+describe('inbox cleanup', () => {
+  it('removes folders older than a week, keeps fresh ones', () => {
     const now = Date.now();
     const make = (name: string, ageMs: number) => {
       const dir = join(root, name);
@@ -269,7 +269,7 @@ describe('уборка inbox', () => {
     expect(readdirSync(root).sort()).toEqual(['fresh', 'new']);
   });
 
-  it('нет папки — не ошибка', () => {
+  it('a missing folder is not an error', () => {
     expect(cleanInbox(join(root, 'nope'))).toBe(0);
   });
 });

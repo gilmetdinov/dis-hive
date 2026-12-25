@@ -42,15 +42,15 @@ const goal = (g: DeptGrant) => {
   return out;
 };
 
-describe('отдел из нескольких сотрудников', () => {
-  it('имена: новый отдел, рост из одной сессии, занятые номера', () => {
+describe('a department of several members', () => {
+  it('names: new department, growth from a single session, taken numbers', () => {
     const free = () => false;
     expect(teamNames('ui', 3, [], free)).toEqual(['ui-1', 'ui-2', 'ui-3']);
     expect(teamNames('ui', 1, [], free)).toEqual(['ui']);
     expect(teamNames('ui', 3, ['ui'], (n) => n === 'ui-1')).toEqual(['ui', 'ui-2', 'ui-3']);
   });
 
-  it('грант общий: траты всех сотрудников, стоп — по сумме', () => {
+  it('shared grant: spend of all members, stop by the total', () => {
     const g = goal(grant());
     observeCost(g, 'combat-1', 6);
     observeCost(g, 'combat-2', 2);
@@ -59,7 +59,7 @@ describe('отдел из нескольких сотрудников', () => {
     expect(checkGoal(g)).toEqual([{ kind: 'grant_over', agent: 'combat', spent: 5, pct: 5 }]);
   });
 
-  it('прибавка с людьми: новые входят в отдел и считаются с первого доллара', () => {
+  it('top-up with people: newcomers join the department and count from the first dollar', () => {
     const g = goal(grant({ requestPct: 3, requestMembers: ['combat-3'] }));
     const added = approveGrant(g, 'k')!;
     expect(teamOf(added)).toEqual(['combat-1', 'combat-2', 'combat-3']);
@@ -68,14 +68,14 @@ describe('отдел из нескольких сотрудников', () => {
     expect(grantSpent(g, added)).toBe(2);
   });
 
-  it('вводная: разбивку предлагает первый, с частями — у каждого своя', () => {
+  it('brief: the first member proposes the split, with parts each gets their own', () => {
     expect(teamBrief(grant(), 'combat-1', 'lead', 'HUD')).toContain('Start with the split');
     expect(teamBrief(grant(), 'combat-2', 'lead', 'HUD')).toContain('combat-1 will send the split');
     const split = teamBrief(grant({ parts: ['ядро', 'эффекты'] }), 'combat-2', 'lead', 'HUD');
     expect(split).toContain('You start with this: эффекты');
   });
 
-  it('сообщение отделу по имени и в его треде — всем сотрудникам', () => {
+  it('a message to the department by name and in its thread goes to all members', () => {
     const agents = ['combat-1', 'combat-2', 'ui'].map((name) => ({
       name,
       ownerId: 'u',
@@ -94,7 +94,7 @@ describe('отдел из нескольких сотрудников', () => {
     ).toEqual(['combat-1', 'combat-2']);
   });
 
-  it('число по-английски', () => {
+  it('a number in English', () => {
     expect([1, 2, 0].map((n) => enPlural(n, 'session'))).toEqual([
       '1 session',
       '2 sessions',
@@ -102,7 +102,7 @@ describe('отдел из нескольких сотрудников', () => {
     ]);
   });
 
-  it('число по-русски', () => {
+  it('a number in Russian', () => {
     const say = (n: number) => ruPlural(n, 'сессия', 'сессии', 'сессий');
     expect([1, 2, 5, 11, 12, 21, 22].map(say).map((t) => t.split(' ')[1])).toEqual([
       'сессия',
@@ -116,8 +116,8 @@ describe('отдел из нескольких сотрудников', () => {
   });
 });
 
-describe('субагенты по файлам Claude Code', () => {
-  it('работающие — без отметки finished; оставшиеся от прошлого запуска не считаем', () => {
+describe('subagents from Claude Code files', () => {
+  it('running ones have no finished mark; leftovers of a previous run are not counted', () => {
     const dir = mkdtempSync(join(tmpdir(), 'subs-'));
     mkdirSync(join(dir, 'subagents'));
     const put = (id: string, meta: object) =>
@@ -134,7 +134,7 @@ describe('субагенты по файлам Claude Code', () => {
     expect(readSubagents(join(dir, 'нет'), 0)).toEqual({ running: [], background: 0, total: 0 });
   });
 
-  it('время процесса из ps', () => {
+  it('process time from ps', () => {
     expect(parseEtime('   05:07\n')).toBe(307);
     expect(parseEtime('14:03:51')).toBe(50_631);
     expect(parseEtime('2-01:00:00')).toBe(176_400);
