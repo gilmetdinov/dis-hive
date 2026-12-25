@@ -2,7 +2,7 @@
 
 **Run a team of coding agents from Discord.** DisHive connects Claude Code and Codex sessions on your computer to a Discord server. You hand out work by text or voice, see who is doing what, answer agents' questions with buttons and accept or return the result.
 
-> **Status: finished experiment, not maintained.** I built it in three days in December 2026 and ran it for a week on my own projects. It never had other users or a hosted version. See [what was and wasn't tested](#what-was-tested).
+> **Status: paused after a working prototype.** I built it in three days in December 2026 and ran it for a week on my own projects. It never had other users or a hosted version. See [what was tested](#what-was-tested), [what was planned but not finished](#planned-but-not-finished) and [how to ask me to continue](#want-this-to-continue).
 
 ## What it does
 
@@ -95,6 +95,42 @@ Write in the project's chat channel and the agent answers in a thread. To launch
 | Discord template: 120 of 120 permission checks on a live server                | Automatic closing of departments, worktree clean-up |
 | Voice connection held for 30 minutes without a drop                            | Windows installer (never run on Windows)            |
 
+## Planned but not finished
+
+I stopped before these were done. Nothing here is being worked on now.
+
+**Needed before other people could rely on it**
+
+| Plan                                                                                                   | Where it stands                                                                                                               |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| **Approval gate.** Dangerous commands wait for a button in Discord                                     | Not in the current code. An early version was never connected to the live bot and was later removed; it is in the git history |
+| **Permanent address.** Hub on a server with a domain and TLS                                           | Not started. Only a temporary tunnel, whose address changes after a full restart                                              |
+| **Windows.** Launching agents without tmux                                                             | Not started. The plugin installer exists but was never run on Windows                                                         |
+| **Simple installation.** A desktop app or Homebrew package, sign-in through Discord, automatic updates | Not started. Installation is manual                                                                                           |
+
+**The bigger ideas**
+
+| Plan                                                                                               | Where it stands                                                                               |
+| -------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| **Autonomous lead.** You approve one budget, and the lead opens and closes departments within it   | Partly done. The lead proposes plans and departments, but still needs approvals along the way |
+| **Group voice.** Several agents in one voice channel, talking to you and to each other             | Not started. One person talks to one agent at a time                                          |
+| **Teammate feedback.** Agents notice and use comments from your colleagues without being mentioned | Not started. Agents see only messages addressed to them                                       |
+| **Skill pack.** Ready-made guidance for agents on splitting work, budgets and reporting            | One skill, `dishive-department`, is done                                                      |
+| **Team profiles.** For example, a planning lead paired with a technical lead                       | Not started                                                                                   |
+| **Continue in the desktop app.** Move a stuck session from Discord to Claude or Codex Desktop      | Not started                                                                                   |
+| **Monthly limits**, and fair accounting when several people share a project                        | Not started. Budgets are weekly                                                               |
+| **End-to-end tests** against a real Discord server                                                 | Not started. Current tests use a fake Discord                                                 |
+
+## Want this to continue?
+
+If you like the project or need something from the list, [open an issue](https://github.com/gilmetdinov/dis-hive/issues/new) and tell me:
+
+- what you would use it for;
+- which unfinished part matters most to you;
+- whether you would like to help build or test it.
+
+I'm open to developing DisHive as an open-source project if people are interested. I can't promise dates, but this is how I'll decide whether to pick it up again. You are also free to fork it.
+
 ## Development
 
 ```bash
@@ -106,9 +142,9 @@ pnpm format:check
 
 The Hub smoke tests use a fake Discord and a real WebSocket. The Russian text that remains in the code is the interface dictionary, the speech rules and their test data.
 
-## Why it stopped
+## Why I paused it
 
-I planned to turn this into a paid product and checked demand first. Free tools already covered most of it, and I found no teams paying for something similar. The code stays here as a working example.
+I planned to turn this into a paid product and checked demand first. Free tools already covered most of it, and I found no teams paying for something similar. So the paid product is off the table, and the code is open.
 
 ## License
 
